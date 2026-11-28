@@ -172,7 +172,7 @@ export function RiskDataRepairView() {
     <div className="settings-page settings-page--form risk-data-repair-view" data-risk-data-repair-view>
       <div className="settings-page-head risk-repair-hero">
         <div>
-          <Link className="risk-repair-back" to="/settings/risk">
+          <Link className="settings-back-link" to="/settings/risk">
             <ArrowLeft size={ICON_SM} aria-hidden />
             返回风险管理
           </Link>

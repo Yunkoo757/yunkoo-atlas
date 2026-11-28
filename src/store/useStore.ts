@@ -650,6 +650,7 @@ export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, ge
           assignedLiveStageId: request.liveStageId,
         }
         set((state) => {
+          const assigned = applyPendingStageOwnership(state, request)
           if (request.entityType === 'weekly-review') {
             const review = state.weeklyReviews.find((candidate) => candidate.id === request.entityId)
             if (review) {
@@ -661,6 +662,8 @@ export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, ge
                   assignedWeekStart: request.correctedWeeklyPeriod?.weekStart ?? review.weekStart,
                   assignedWeekEnd: request.correctedWeeklyPeriod?.weekEnd ?? review.weekEnd,
                   ...(review.legacyPeriodQuarantine === true ? { legacyPeriodQuarantine: true as const } : {}),
+                  ...(!review.legacyStageBoundaryOverlap && assigned.weeklyReviews.some(item => item.id === review.id && item.legacyStageBoundaryOverlap)
+                    ? { addedBoundaryOverlap: true as const } : {}),
                   pendingPolicyVersionIds: review.riskSnapshot?.policyVersions
                     .filter((policy) => policy.liveStageId === null)
                     .map((policy) => policy.id) ?? [],
@@ -671,7 +674,7 @@ export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, ge
               }
             }
           }
-          return applyPendingStageOwnership(state, request)
+          return assigned
         })
         return rollbackRequest
       },

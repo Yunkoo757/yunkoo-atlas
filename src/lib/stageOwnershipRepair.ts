@@ -1,13 +1,14 @@
 import { isCalendarDay, shiftCalendarDay } from '@/lib/calendarDay'
 import { weeklyReviewTradeReferences } from '@/data/weeklyReviewTradeReferences'
-import type { Trade } from '@/data/trades'
+import { MISS_REASON_META, type Trade } from '@/data/trades'
 import type {
   MonthlyRiskLimit,
   RiskOverrideEvent,
   RiskPolicyVersion,
   WeeklyRiskPreparation,
 } from '@/data/riskManagement'
-import type { WeeklyReview } from '@/data/weeklyReviews'
+import { formatWeeklyReviewRange, type WeeklyReview } from '@/data/weeklyReviews'
+import { fmtFullDateTime } from '@/lib/format'
 import { openedTradingDayKey } from '@/lib/liveCycle'
 import { assertValidLiveStageState, type LiveStage } from '@/lib/liveStages'
 import { closedTradingDayKeyFromClosedAt } from '@/lib/riskBudget'
@@ -71,7 +72,8 @@ export interface PendingStageOwnershipItem {
   title: string
   context: PendingStageOwnershipContext[]
   source?: PendingStageOwnershipSource
-  reason: string
+  summary?: string
+  archiveOriginalWeek?: true
   fingerprint: string
   requiresWeeklyPeriodCorrection?: true
   weeklyPeriod?: { weekStart: string; weekEnd: string }
@@ -84,6 +86,8 @@ export interface AssignPendingStageOwnershipRequest {
   /** UI 捕获待整理项时的完整实体指纹；变化后拒绝覆盖并要求刷新。 */
   expectedFingerprint: string
   correctedWeeklyPeriod?: { weekStart: string; weekEnd: string }
+  /** 用户选择将没有完整覆盖阶段的复盘按原周归档。 */
+  archiveOriginalWeek?: true
 }
 
 export interface RollbackAssignedStageOwnershipRequest {
@@ -97,6 +101,7 @@ export interface RollbackAssignedStageOwnershipRequest {
     assignedWeekStart: string
     assignedWeekEnd: string
     legacyPeriodQuarantine?: true
+    addedBoundaryOverlap?: true
     pendingPolicyVersionIds: string[]
     pendingOverrideEventIds: string[]
   }
@@ -145,9 +150,6 @@ interface LocatedEntity {
   slice: StageOwnedSlice
   entity: StageOwnedEntity
 }
-
-const MIGRATION_REASON = '旧版迁移无法可靠归属；系统保留原始数据，未根据日期猜测目标阶段。'
-const LEGACY_STAGE_BOUNDARY_OVERLAP_REASON = '原始周区间合法，但跨越旧版阶段边界；请选择它应归档到的阶段，日期将保持不变。'
 
 export const STAGE_OWNERSHIP_ENTITY_LABELS: Record<StageOwnershipEntityType, string> = {
   'live-trade': '实盘交易',
@@ -264,6 +266,7 @@ function planStageBoundaryRepair<T extends StageOwnershipRepairState>(state: T, 
   const target = chronological[targetIndex]!
   const previous = chronological[targetIndex - 1]!
   if (
+    (target.endsOn !== null && target.endsOn < review.weekEnd) ||
     previous.endsOn !== shiftCalendarDay(target.startsOn, -1) ||
     review.weekStart <= previous.startsOn ||
     chronological.some((stage, index) => (
@@ -363,10 +366,10 @@ function tradeSource(state: StageOwnershipRepairState, trade: Trade): PendingSta
 
 function tradeContext(trade: Trade): PendingStageOwnershipContext[] {
   return [
-    { label: '开仓/记录日期', value: trade.openedAt },
-    ...(trade.recordedAt ? [{ label: '收录时间', value: trade.recordedAt }] : []),
-    ...(trade.closedAt ? [{ label: '平仓日期', value: trade.closedAt }] : []),
-    ...(trade.status === 'missed' && trade.missReason ? [{ label: '错过原因', value: trade.missReason }] : []),
+    { label: '开仓/记录日期', value: fmtFullDateTime(trade.openedAt) },
+    ...(trade.recordedAt ? [{ label: '收录时间', value: fmtFullDateTime(trade.recordedAt) }] : []),
+    ...(trade.closedAt ? [{ label: '平仓日期', value: fmtFullDateTime(trade.closedAt) }] : []),
+    ...(trade.status === 'missed' && trade.missReason ? [{ label: '错过原因', value: MISS_REASON_META[trade.missReason]?.label ?? '其他' }] : []),
   ]
 }
 
@@ -378,10 +381,10 @@ function tradeItem(state: StageOwnershipRepairState, trade: Exclude<Trade, { tra
     entityType,
     entityId: trade.id,
     reference: trade.ref,
-    title: `${trade.symbol} · ${STAGE_OWNERSHIP_ENTITY_LABELS[entityType]}`,
+    title: trade.symbol,
+    summary: trade.ref,
     context: tradeContext(trade),
     source,
-    reason: MIGRATION_REASON,
     fingerprint: fingerprint(trade, source),
   }
 }
@@ -396,6 +399,13 @@ function sourceById(
   return { label, id, ...(reference ? { reference } : {}), ...(title ? { title } : {}) }
 }
 
+function canArchiveOriginalWeek(stages: readonly LiveStage[], review: WeeklyReview): boolean {
+  return review.liveStageId === null && !review.legacyPeriodQuarantine &&
+    isCanonicalWeeklyReviewPeriod(review.weekStart, review.weekEnd) &&
+    (review.legacyStageBoundaryOverlap === true ||
+      !stages.some(stage => stageContainsWeeklyReviewPeriod(stage, review.weekStart, review.weekEnd)))
+}
+
 function itemForLocated(state: StageOwnershipRepairState, located: LocatedEntity): PendingStageOwnershipItem {
   const { entity, entityType } = located
   if ('tradeKind' in entity) return tradeItem(state, entity)
@@ -406,23 +416,15 @@ function itemForLocated(state: StageOwnershipRepairState, located: LocatedEntity
         entityType,
         entityId: review.id,
         reference: review.id,
-        title: `周复盘 · ${review.weekStart} 至 ${review.weekEnd}`,
-        context: [
-          { label: '周起始', value: review.weekStart },
-          { label: '周结束', value: review.weekEnd },
-          { label: '状态', value: review.status },
-          { label: '最后更新', value: review.updatedAt },
-        ],
-        reason: review.legacyStageBoundaryOverlap === true
-          ? LEGACY_STAGE_BOUNDARY_OVERLAP_REASON
-          : MIGRATION_REASON,
+        title: isCanonicalWeeklyReviewPeriod(review.weekStart, review.weekEnd)
+          ? `${review.weekStart.slice(0, 4)}年 · ${formatWeeklyReviewRange(review.weekStart)}`
+          : `${review.weekStart} 至 ${review.weekEnd}`,
+        summary: review.status === 'completed' ? '已完成' : '草稿',
+        context: [{ label: '最后更新', value: fmtFullDateTime(review.updatedAt) }],
+        weeklyPeriod: { weekStart: review.weekStart, weekEnd: review.weekEnd },
+        ...(canArchiveOriginalWeek(state.liveStages, review) ? { archiveOriginalWeek: true } : {}),
+        ...(review.legacyPeriodQuarantine ? { requiresWeeklyPeriodCorrection: true } : {}),
         fingerprint: fingerprint(review),
-        ...(review.legacyPeriodQuarantine === true
-          ? {
-              requiresWeeklyPeriodCorrection: true as const,
-              weeklyPeriod: { weekStart: review.weekStart, weekEnd: review.weekEnd },
-            }
-          : {}),
       }
     }
     case 'weekly-risk-preparation': {
@@ -431,13 +433,11 @@ function itemForLocated(state: StageOwnershipRepairState, located: LocatedEntity
         entityType,
         entityId: preparation.id,
         reference: preparation.id,
-        title: `周风险准备 · ${preparation.weekStart}`,
+        title: preparation.weekStart,
         context: [
-          { label: '周起始', value: preparation.weekStart },
-          { label: '最后更新', value: preparation.updatedAt },
+          { label: '最后更新', value: fmtFullDateTime(preparation.updatedAt) },
         ],
         source: sourceById('已确认政策版本', preparation.confirmedPolicyVersionId),
-        reason: MIGRATION_REASON,
         fingerprint: fingerprint(preparation),
       }
     }
@@ -447,13 +447,11 @@ function itemForLocated(state: StageOwnershipRepairState, located: LocatedEntity
         entityType,
         entityId: policy.id,
         reference: policy.id,
-        title: `风险政策 · ${policy.effectiveTradingDay}`,
+        title: `${policy.effectiveTradingDay} 生效`,
         context: [
           { label: '来源周', value: policy.sourceWeekStart },
-          { label: '生效交易日', value: policy.effectiveTradingDay },
-          { label: '确认时间', value: policy.confirmedAt },
+          { label: '确认时间', value: fmtFullDateTime(policy.confirmedAt) },
         ],
-        reason: MIGRATION_REASON,
         fingerprint: fingerprint(policy),
       }
     }
@@ -463,13 +461,11 @@ function itemForLocated(state: StageOwnershipRepairState, located: LocatedEntity
         entityType,
         entityId: limit.id,
         reference: limit.id,
-        title: `月度风险限额 · ${limit.monthKey}`,
+        title: limit.monthKey,
         context: [
-          { label: '月份', value: limit.monthKey },
-          { label: '锁定时间', value: limit.lockedAt },
+          { label: '锁定时间', value: fmtFullDateTime(limit.lockedAt) },
         ],
         source: sourceById('来源政策版本', limit.sourcePolicyVersionId),
-        reason: MIGRATION_REASON,
         fingerprint: fingerprint(limit),
       }
     }
@@ -486,15 +482,14 @@ function itemForLocated(state: StageOwnershipRepairState, located: LocatedEntity
         entityType,
         entityId: override.id,
         reference: override.id,
-        title: `风险覆盖 · ${override.tradeIdentityAtDecision.ref}`,
+        title: override.tradeIdentityAtDecision.ref,
         context: [
           { label: '决策交易日', value: override.tradingDayKeyAtDecision },
-          { label: '创建时间', value: override.createdAt },
+          { label: '创建时间', value: fmtFullDateTime(override.createdAt) },
           { label: '覆盖原因', value: override.reason || '未填写理由' },
           ...(override.policyVersionId ? [{ label: '政策版本', value: override.policyVersionId }] : []),
         ],
         source,
-        reason: MIGRATION_REASON,
         fingerprint: fingerprint(override, source),
       }
     }
@@ -625,7 +620,7 @@ function weeklyReviewPeriodForAssignment(
   state: StageOwnershipRepairState,
   located: LocatedEntity,
   request: AssignPendingStageOwnershipRequest,
-): { weekStart: string; weekEnd: string } | undefined {
+): { weekStart: string; weekEnd: string; legacyStageBoundaryOverlap?: true } | undefined {
   if (located.entityType !== 'weekly-review') return undefined
   const review = located.entity as WeeklyReview
   if (review.legacyPeriodQuarantine === true && !request.correctedWeeklyPeriod) {
@@ -645,10 +640,11 @@ function weeklyReviewPeriodForAssignment(
       '修正后的周区间必须是完整的周一至周日',
     )
   }
-  if (
-    review.legacyStageBoundaryOverlap !== true &&
-    !stageContainsWeeklyReviewPeriod(target, period.weekStart, period.weekEnd)
-  ) {
+  if (!stageContainsWeeklyReviewPeriod(target, period.weekStart, period.weekEnd)) {
+    if (!request.correctedWeeklyPeriod && (review.legacyStageBoundaryOverlap === true ||
+      (request.archiveOriginalWeek && canArchiveOriginalWeek(state.liveStages, review)))) {
+      return { ...period, legacyStageBoundaryOverlap: true }
+    }
     throw new StageOwnershipRepairError(
       'weekly-period-crosses-stage-boundary',
       '该周是完整周，但跨越目标阶段边界',
@@ -906,10 +902,10 @@ function replaceTradeOwnership(records: Trade[], entityId: string, liveStageId: 
   ))
 }
 
-export function assignPendingStageOwnership<T extends StageOwnershipRepairState>(
-  state: T,
+export function validatePendingStageOwnership(
+  state: StageOwnershipRepairState,
   request: AssignPendingStageOwnershipRequest,
-): T {
+) {
   const located = locateForAssignment(state, request)
   if (located.entity.liveStageId === undefined) {
     throw new StageOwnershipRepairError('invalid-ownership', '实体仍是未迁移 schema 状态，不能静默修复')
@@ -927,7 +923,14 @@ export function assignPendingStageOwnership<T extends StageOwnershipRepairState>
   const weeklyReviewPeriod = weeklyReviewPeriodForAssignment(state, located, request)
   validateRelationshipGraph(state, located, request.liveStageId)
   validateTargetPeriodAvailability(state, located, request.liveStageId, weeklyReviewPeriod)
+  return { located, weeklyReviewPeriod }
+}
 
+export function assignPendingStageOwnership<T extends StageOwnershipRepairState>(
+  state: T,
+  request: AssignPendingStageOwnershipRequest,
+): T {
+  const { located, weeklyReviewPeriod } = validatePendingStageOwnership(state, request)
   switch (located.slice) {
     case 'trades':
       return { ...state, trades: replaceTradeOwnership(state.trades, request.entityId, request.liveStageId) } as T
@@ -940,6 +943,7 @@ export function assignPendingStageOwnership<T extends StageOwnershipRepairState>
           return {
             ...reviewWithoutQuarantine,
             liveStageId: request.liveStageId,
+            ...(weeklyReviewPeriod?.legacyStageBoundaryOverlap ? { legacyStageBoundaryOverlap: true as const } : {}),
             weekStart: weeklyReviewPeriod?.weekStart ?? review.weekStart,
             weekEnd: weeklyReviewPeriod?.weekEnd ?? review.weekEnd,
             riskSnapshot: review.riskSnapshot
@@ -999,6 +1003,9 @@ export function rollbackAssignedStageOwnership<T extends StageOwnershipRepairSta
           if (review.weekStart !== previous.assignedWeekStart || review.weekEnd !== previous.assignedWeekEnd) {
             throw new StageOwnershipRepairError('rollback-conflict', '回滚目标的周区间已变化，未覆盖最新资料')
           }
+          if (previous.addedBoundaryOverlap && !review.legacyStageBoundaryOverlap) {
+            throw new StageOwnershipRepairError('rollback-conflict', '周复盘的归档状态已变化')
+          }
           const pendingPolicies = new Set(previous.pendingPolicyVersionIds)
           const pendingOverrides = new Set(previous.pendingOverrideEventIds)
           for (const policy of review.riskSnapshot?.policyVersions ?? []) {
@@ -1011,8 +1018,10 @@ export function rollbackAssignedStageOwnership<T extends StageOwnershipRepairSta
               throw new StageOwnershipRepairError('rollback-conflict', '回滚目标的冻结风险覆盖记录已变化，未覆盖最新资料')
             }
           }
+          const restored = { ...review }
+          if (previous.addedBoundaryOverlap) delete restored.legacyStageBoundaryOverlap
           return {
-            ...review,
+            ...restored,
             liveStageId: null,
             weekStart: previous.weekStart,
             weekEnd: previous.weekEnd,

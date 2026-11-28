@@ -127,6 +127,24 @@
   line-height: var(--type-metadata-line-height);
 }
 
+.settings-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--control-height-sm);
+  margin: 0 0 var(--sp-2) calc(-1 * var(--sp-2));
+  padding-inline: var(--sp-2);
+  border-radius: var(--radius-6);
+  color: var(--text-secondary);
+  font-size: var(--type-metadata-size);
+  text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.settings-back-link:hover {
+  background: var(--surface-control-hover);
+  color: var(--text-primary);
+}
+
 .settings-page-head {
   margin-bottom: var(--sp-6);
 }

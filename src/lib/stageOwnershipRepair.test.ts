@@ -170,7 +170,6 @@ export function testListPendingStageOwnershipIsExhaustiveAndHumanReadable(): voi
     assert(item.reference.trim().length > 0, `${item.entityType} 缺少稳定引用`)
     assert(item.title.trim().length > 0, `${item.entityType} 缺少可读标题`)
     assert(item.context.length > 0, `${item.entityType} 缺少原始日期/周期上下文`)
-    assert(item.reason.includes('无法可靠归属') && item.reason.includes('未根据日期猜测'), `${item.entityType} 缺少非猜测原因`)
     assert(item.fingerprint.length > 0, `${item.entityType} 缺少 stale 检查指纹`)
   }
   const caseItem = pending.find((item) => item.entityType === 'case-trade')
@@ -744,6 +743,33 @@ export function testCanonicalLegacyReviewAcrossStageBoundaryCanBeExplicitlyArchi
       review.legacyStageBoundaryOverlap === true,
     '显式归档必须保留合法原始周区间，并记录旧阶段边界重叠事实',
   )
+}
+
+export function testUnmarkedPendingWeekCanBeArchivedByChoiceOnlyWhenNoStageContainsIt(): void {
+  const base = pendingState()
+  const original = { ...base.weeklyReviews[0]!, weekStart: '2026-11-09', weekEnd: '2026-11-15', riskSnapshot: undefined }
+  for (const startsOn of ['2026-11-12', '2026-11-20']) {
+    const target = { ...stages[1]!, sequence: 1, startsOn }
+    const state = { ...base, liveStages: [target], weeklyReviews: [original] }
+    const request = {
+      entityType: 'weekly-review' as const, entityId: original.id,
+      liveStageId: target.id, expectedFingerprint: JSON.stringify(original),
+    }
+    expectRepairError('weekly-period-crosses-stage-boundary', () => assignPendingStageOwnership(state, request))
+    assert(prepareAutomaticStageOwnership(state).snapshot.weeklyReviews[0] === original, '自动整理必须留下未覆盖的完整周')
+    const manual = { ...request, archiveOriginalWeek: true as const }
+    const saved = assignPendingStageOwnership(state, manual)
+    assert(saved.weeklyReviews[0]?.liveStageId === target.id && saved.weeklyReviews[0]?.legacyStageBoundaryOverlap === true, '手动归档须持久记录跨界归属')
+    assert(saved.liveStages === state.liveStages && saved.trades === state.trades, '单条归档不得调整阶段或交易')
+    const { liveStageId: _stage, legacyStageBoundaryOverlap: _overlap, ...facts } = saved.weeklyReviews[0]!
+    const { liveStageId: _oldStage, ...originalFacts } = original
+    assert(JSON.stringify(facts) === JSON.stringify(originalFacts), '原周区间、正文和快照必须保留')
+    const conflict = { ...state, weeklyReviews: [original, { ...original, id: 'occupied', liveStageId: target.id }] }
+    expectRepairError('ownership-conflict', () => assignPendingStageOwnership(conflict, manual))
+  }
+  const covered = { ...base, weeklyReviews: [{ ...original, weekStart: '2026-06-08', weekEnd: '2026-06-14' }] }
+  const wrongTarget = { entityType: 'weekly-review' as const, entityId: original.id, liveStageId: 'stage-current', expectedFingerprint: JSON.stringify(covered.weeklyReviews[0]), archiveOriginalWeek: true as const }
+  expectRepairError('weekly-period-crosses-stage-boundary', () => assignPendingStageOwnership(covered, wrongTarget))
 }
 
 export function testRollbackUsesLatestStateAndOnlyReversesTargetOwnership(): void {

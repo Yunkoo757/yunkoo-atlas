@@ -8,25 +8,29 @@ import { userFacingErrorMessage } from '@/lib/userFacingError'
 import { Button } from '@/components/ui/Button'
 import './StageOwnershipAutoRepair.css'
 
-export function StageOwnershipAutoRepair() {
+export function StageOwnershipAutoRepair({ disabled = false, onBusyChange }: { disabled?: boolean; onBusyChange?: (busy: boolean) => void }) {
   const state = useStore()
   const count = useMemo(() => prepareAutomaticStageOwnership(state).count, [state])
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
   const repair = async () => {
-    if (busy) return
+    if (busy || disabled) return
     setBusy(true)
+    onBusyChange?.(true)
     try {
       const manifest = await getStorage().getManifest()
       const expected = JSON.stringify(captureOrganizationSnapshot())
       await repairLibraryStageOwnership(expected, manifest.libraryId)
-      setFeedback('已修复明确归属的记录，操作前备份已保留。')
+      setFeedback('已归属，备份已保存。')
     } catch (error) { setFeedback(userFacingErrorMessage(error, '自动修复未完成，请重试。')) }
-    finally { setBusy(false) }
+    finally {
+      setBusy(false)
+      onBusyChange?.(false)
+    }
   }
   if (!isElectron() || (!count && !feedback)) return null
   return <div className="stage-ownership-auto">
-    {count > 0 && <><Button variant="bordered" busy={busy} onClick={() => void repair()}>一键修复 {count} 项</Button><span>自动备份后，按明确日期与现有阶段修复；不修改阶段边界。</span></>}
+    {count > 0 && <><Button variant="bordered" busy={busy} disabled={disabled} onClick={() => void repair()}>一键修复 {count} 项</Button><span>按日期归属，操作前自动备份。</span></>}
     {feedback && <span role="status">{feedback}</span>}
   </div>
 }

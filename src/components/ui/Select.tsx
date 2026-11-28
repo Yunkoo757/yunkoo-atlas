@@ -44,6 +44,8 @@ export const Select = forwardRef<
     options: SelectOption[]
     onValueChange: (value: string) => void
     ariaLabel: string
+    ariaDescribedBy?: string
+    ariaInvalid?: boolean
     className?: string
     disabled?: boolean
     placeholder?: string
@@ -54,6 +56,8 @@ export const Select = forwardRef<
     options,
     onValueChange,
     ariaLabel,
+    ariaDescribedBy,
+    ariaInvalid,
     className = '',
     disabled = false,
     placeholder = '请选择',
@@ -252,6 +256,8 @@ export const Select = forwardRef<
         className="ui-select-trigger"
         expanded={open}
         aria-label={ariaLabel}
+        aria-describedby={ariaDescribedBy}
+        aria-invalid={ariaInvalid || undefined}
         aria-haspopup="listbox"
         data-value={value}
         aria-expanded={open}

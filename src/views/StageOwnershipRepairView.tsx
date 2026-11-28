@@ -1,14 +1,15 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { getJournalViewState } from '@/lib/journalQuickViews'
 import { rememberableWorkspaceKind } from '@/lib/workspaceViews'
-import { AlertCircle, CheckCircle, Database } from '@/icons/appIcons'
-import { ICON_MD } from '@/icons/iconSize'
+import { ArrowLeft, CheckCircle } from '@/icons/appIcons'
+import { ICON_MD, ICON_SM } from '@/icons/iconSize'
 import {
   listPendingStageOwnership,
   recommendStageBoundaryRepair,
   StageOwnershipRepairError,
-  STAGE_OWNERSHIP_ENTITY_LABELS,
+  validatePendingStageOwnership,
+  type AssignPendingStageOwnershipRequest,
   type PendingStageOwnershipItem,
   type RecommendedStageBoundaryRepair,
   type RollbackAssignedStageOwnershipRequest,
@@ -19,19 +20,12 @@ import { DurableStorePublishError } from '@/lib/committedPublish'
 import { StorageRevisionConflictError } from '@/storage/adapter'
 import { flushPersistNow } from '@/storage/persist'
 import { useStore } from '@/store/useStore'
-import { Button } from '@/components/ui/Button'
-import { Chip } from '@/components/ui/Chip'
-import { DatePicker } from '@/components/ui/DatePicker'
-import { Select } from '@/components/ui/Select'
+import { StageOwnershipRepairRow, type OwnershipDraft } from './StageOwnershipRepairRow'
 import { StageOwnershipAutoRepair } from '@/components/StageOwnershipAutoRepair'
 import './StageOwnershipRepairView.css'
 
 type Feedback = { kind: 'error' | 'success' | 'progress'; message: string }
 type PageStatus = { kind: 'error' | 'success'; message: string }
-type OwnershipDraft = {
-  liveStageId?: string
-  weeklyPeriod?: { weekStart: string; weekEnd: string }
-}
 
 const OWNERSHIP_DRAFTS_KEY = 'trader-atlas:stage-ownership-drafts:v1'
 
@@ -56,7 +50,7 @@ function writeOwnershipDrafts(drafts: Record<string, OwnershipDraft>): void {
   }
 }
 
-function usePendingOwnership() {
+function useOwnershipState(): StageOwnershipRepairState {
   const liveStages = useStore((state) => state.liveStages)
   const currentLiveStageId = useStore((state) => state.currentLiveStageId)
   const trades = useStore((state) => state.trades)
@@ -66,7 +60,7 @@ function usePendingOwnership() {
   const monthlyRiskLimits = useStore((state) => state.monthlyRiskLimits)
   const riskOverrideEvents = useStore((state) => state.riskOverrideEvents)
   const display = useStore((state) => state.display)
-  return useMemo(() => listPendingStageOwnership({
+  return useMemo(() => ({
     liveStages,
     currentLiveStageId,
     trades,
@@ -93,12 +87,12 @@ function domainFailureMessage(error: StageOwnershipRepairError): string {
   switch (error.code) {
     case 'stale-request': return '待整理项发生变化，请核对最新上下文后重试。'
     case 'target-stage-not-found': return '目标阶段已不存在，请重新选择。'
-    case 'target-stage-invalid': return '目标阶段资料无效，无法保存归属。'
-    case 'ownership-conflict': return '目标阶段已有同周期记录，请核对已有记录或选择其他阶段。'
-    case 'relationship-conflict': return '关联实体与目标阶段不一致或已不存在，请核对关系后重试。'
-    case 'dependency-pending': return '关联实体仍在待整理队列，请先完成其阶段归属。'
-    case 'invalid-weekly-period': return '修正后的周区间必须是完整的周一至周日。'
-    case 'weekly-period-crosses-stage-boundary': return '该周是完整周，但跨越目标阶段边界；请调整阶段边界，或选择能够完整包含该周的阶段。'
+    case 'target-stage-invalid': return '请先核对实盘阶段的名称和日期。'
+    case 'ownership-conflict': return '该阶段已有同周期记录，请先在对应阶段核对已有记录。'
+    case 'relationship-conflict': return '关联记录与此阶段不一致，请核对记录详情后重新选择。'
+    case 'dependency-pending': return '请先为关联记录选择阶段，再处理本条记录。'
+    case 'invalid-weekly-period': return '请选择同一周的周一和周日。'
+    case 'weekly-period-crosses-stage-boundary': return '请选择日期覆盖整周的阶段。'
     case 'recommended-repair-unavailable': return '推荐设置所依据的数据已经变化，请刷新后重新核对。'
     case 'missing-fingerprint': return '缺少待整理项校验信息，请刷新页面后重试。'
     case 'rollback-conflict': return '回滚目标已被其他操作修改，未覆盖最新资料；请重新打开应用核对资料库。'
@@ -106,7 +100,7 @@ function domainFailureMessage(error: StageOwnershipRepairError): string {
     case 'entity-not-found': return '该项目已不存在，请刷新核对。'
     case 'wrong-entity-type': return '该项目类型已经变化，请刷新核对。'
     case 'paper-trade': return '模拟交易不属于实盘阶段，无法分配。'
-    case 'invalid-ownership': return '该项目仍是未迁移 schema 状态，不能静默修复。'
+    case 'invalid-ownership': return '请重新打开资料库后重试。'
   }
 }
 
@@ -123,13 +117,16 @@ export function StageOwnershipRepairView() {
   const fromWorkspace = typeof origin?.pathname === 'string' && origin.pathname.startsWith('/') &&
     !origin.pathname.startsWith('//') && rememberableWorkspaceKind(origin.pathname) === 'trade'
 
-  const pending = usePendingOwnership()
-  const liveStages = useStore((state) => state.liveStages)
+  const state = useOwnershipState()
+  const { liveStages } = state
+  const pending = useMemo(() => listPendingStageOwnership(state), [state])
   const assignOwnership = useStore((state) => state.assignPendingStageOwnership)
   const rollbackOwnership = useStore((state) => state.rollbackAssignedStageOwnership)
-  const [selections, setSelections] = useState<Record<string, string>>({})
+  const [sessionDrafts, setSessionDrafts] = useState<Record<string, OwnershipDraft>>({})
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({})
-  const [weeklyPeriodCorrections, setWeeklyPeriodCorrections] = useState<Record<string, { weekStart: string; weekEnd: string }>>({})
+  const [openRecord, setOpenRecord] = useState<string | null>()
+  const pageRef = useRef<HTMLDivElement>(null)
+  const focusNext = useRef(false)
   const [drafts, setDrafts] = useState<Record<string, OwnershipDraft>>(readOwnershipDrafts)
   const [pageStatus, setPageStatus] = useState<PageStatus | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -142,6 +139,13 @@ export function StageOwnershipRepairView() {
   )
 
   const updateDraft = (item: PendingStageOwnershipItem, patch: OwnershipDraft) => {
+    const row = itemKey(item)
+    setSessionDrafts(current => ({ ...current, [row]: { ...current[row], ...patch } }))
+    setFeedback(current => {
+      const next = { ...current }
+      delete next[row]
+      return next
+    })
     setDrafts((current) => {
       const key = itemDraftKey(item)
       const next = { ...current, [key]: { ...current[key], ...patch } }
@@ -151,6 +155,11 @@ export function StageOwnershipRepairView() {
   }
 
   const clearDraft = (item: PendingStageOwnershipItem) => {
+    setSessionDrafts(current => {
+      const next = { ...current }
+      delete next[itemKey(item)]
+      return next
+    })
     setDrafts((current) => {
       const next = { ...current }
       delete next[itemDraftKey(item)]
@@ -159,15 +168,15 @@ export function StageOwnershipRepairView() {
     })
   }
 
-  async function save(item: PendingStageOwnershipItem): Promise<void> {
+  async function save(item: PendingStageOwnershipItem, request: AssignPendingStageOwnershipRequest): Promise<void> {
     const key = itemKey(item)
-    const liveStageId = selections[key] ?? drafts[itemDraftKey(item)]?.liveStageId ?? ''
+    const { liveStageId } = request
     if (!liveStageId || busyRef.current) return
     busyRef.current = key
     setBusyKey(key)
     setSavingItem(item)
     setPageStatus(null)
-    setFeedback((current) => ({ ...current, [key]: { kind: 'progress', message: '正在保存阶段归属…' } }))
+    setFeedback((current) => ({ ...current, [key]: { kind: 'progress', message: '正在保存…' } }))
     let stageName = liveStageId
     let rollbackRequest: RollbackAssignedStageOwnershipRequest | null = null
     try {
@@ -175,15 +184,7 @@ export function StageOwnershipRepairView() {
       // Store 上 CAS 反向修改本次目标的 ownership，不会用旧数组覆盖并发正文。
       await flushPersistNow()
       stageName = useStore.getState().liveStages.find((stage) => stage.id === liveStageId)?.name ?? liveStageId
-      rollbackRequest = assignOwnership({
-        entityType: item.entityType,
-        entityId: item.entityId,
-        liveStageId,
-        expectedFingerprint: item.fingerprint,
-        ...(item.requiresWeeklyPeriodCorrection
-          ? { correctedWeeklyPeriod: weeklyPeriodCorrections[key] }
-          : {}),
-      })
+      rollbackRequest = assignOwnership(request)
     } catch (error) {
       setFeedback((current) => ({
         ...current,
@@ -204,18 +205,8 @@ export function StageOwnershipRepairView() {
 
     try {
       await flushPersistNow()
-      setPageStatus({ kind: 'success', message: `阶段归属已保存：${item.reference} 已归入 ${stageName}。` })
-      setFeedback((current) => ({ ...current, [key]: { kind: 'success', message: '阶段归属已保存。' } }))
-      setSelections((current) => {
-        const next = { ...current }
-        delete next[key]
-        return next
-      })
-      setWeeklyPeriodCorrections((current) => {
-        const next = { ...current }
-        delete next[key]
-        return next
-      })
+      setPageStatus({ kind: 'success', message: `已归入「${stageName}」。` })
+      focusNext.current = true
       clearDraft(item)
     } catch (saveError) {
       try {
@@ -269,16 +260,15 @@ export function StageOwnershipRepairView() {
     setBusyKey(key)
     setSavingItem(item)
     setPageStatus(null)
-    setFeedback((current) => ({ ...current, [key]: { kind: 'progress', message: '正在按推荐设置修复…' } }))
+    setFeedback((current) => ({ ...current, [key]: { kind: 'progress', message: '正在调整阶段日期…' } }))
 
     try {
       await saveRecommendedStageBoundaryRepair(recommendation)
       setPageStatus({
         kind: 'success',
-        message: `推荐修复已完成：${recommendation.targetStageName} 从 ${recommendation.targetStageStartAfter} 开始，` +
-          `${recommendation.affectedTradeIds.length} 条记录已同步校正。`,
+        message: `阶段日期已调整，周复盘已归入「${recommendation.targetStageName}」。`,
       })
-      setFeedback((current) => ({ ...current, [key]: { kind: 'success', message: '推荐修复已完成。' } }))
+      focusNext.current = true
       clearDraft(item)
     } catch (error) {
       setFeedback((current) => ({
@@ -305,205 +295,67 @@ export function StageOwnershipRepairView() {
     ? [savingItem, ...pending]
     : pending
 
-  return (
-    <div className="settings-page settings-page--standard stage-ownership-repair" data-stage-ownership-repair-view>
-      <header className="settings-page-head stage-ownership-repair-hero">
-        <div>
-          <Link
-            className="stage-ownership-back"
-            to={fromWorkspace ? { pathname: origin.pathname, search: origin.search } : '/settings/data'}
-            state={fromWorkspace ? getJournalViewState(origin) : undefined}
-            replace
-          >
-            {fromWorkspace ? `返回${origin.title || '交易日志'}` : '返回数据设置'}
-          </Link>
-          <h1 className="settings-page-title" tabIndex={-1}>待归属记录</h1>
-          <p className="settings-page-desc">
-            核对记录所属的实盘阶段。
-          </p>
-        </div>
-        {displayedPending.length > 0 ? <div className="stage-ownership-total" aria-label={`待整理 ${pending.length} 项`}>
-          <Database size={ICON_MD} aria-hidden />
-          <span>待整理</span>
-          <strong>{displayedPending.length}</strong>
-        </div> : null}
-      </header>
-      <StageOwnershipAutoRepair />
-      {pageStatus ? (
-        <p
-          className={`stage-ownership-page-status is-${pageStatus.kind}`}
-          data-stage-ownership-page-status
-          role={pageStatus.kind === 'error' ? 'alert' : 'status'}
-          aria-live={pageStatus.kind === 'error' ? 'assertive' : 'polite'}
-        >
-          {pageStatus.message}
-        </p>
-      ) : null}
+  const expandedKey = openRecord === null ? null
+    : displayedPending.some(item => itemKey(item) === openRecord) ? openRecord
+    : displayedPending[0] && itemKey(displayedPending[0])
 
+  useEffect(() => {
+    if (busyKey || !focusNext.current) return
+    focusNext.current = false
+    const root = pageRef.current
+    const next = root?.querySelector<HTMLElement>('[data-stage-ownership-toggle][aria-expanded="true"], .stage-ownership-target [role="combobox"]')
+    const focusTarget = next ?? root?.querySelector<HTMLElement>('h1')
+    focusTarget?.focus()
+  }, [busyKey])
+
+  function validate(request: AssignPendingStageOwnershipRequest) {
+    try {
+      validatePendingStageOwnership(state, request)
+    } catch (error) {
+      if (error instanceof StageOwnershipRepairError) return domainFailureMessage(error)
+      throw error
+    }
+  }
+
+  return (
+    <div ref={pageRef} className="settings-page settings-page--form stage-ownership-repair" data-stage-ownership-repair-view>
+      <header className="settings-page-head">
+        <Link className="settings-back-link"
+          to={fromWorkspace ? { pathname: origin.pathname, search: origin.search } : '/settings/data'}
+          state={fromWorkspace ? getJournalViewState(origin) : undefined} replace>
+          <ArrowLeft size={ICON_SM} aria-hidden />
+          {fromWorkspace ? `返回${origin.title || '交易日志'}` : '返回数据设置'}
+        </Link>
+        <div className="stage-ownership-title">
+          <h1 className="settings-page-title" tabIndex={-1}>待归属记录</h1>
+          {displayedPending.length > 0 && <span>{displayedPending.length} 条</span>}
+        </div>
+      </header>
+      <StageOwnershipAutoRepair disabled={busyKey !== null} onBusyChange={busy => {
+        busyRef.current = busy ? 'auto' : null
+        setBusyKey(busyRef.current)
+      }} />
+      {pageStatus && (displayedPending.length > 0 || pageStatus.kind === 'error') && (
+        <p className={`stage-ownership-page-status is-${pageStatus.kind}`} data-stage-ownership-page-status
+          role={pageStatus.kind === 'error' ? 'alert' : 'status'}>{pageStatus.message}</p>
+      )}
       {displayedPending.length === 0 ? (
-        <section className="stage-ownership-empty" data-stage-ownership-empty role="status">
-          <CheckCircle size={ICON_MD} aria-hidden />
-          <div>
-            <strong>所有迁移数据都已完成阶段归属</strong>
-          </div>
-        </section>
+        <div className="settings-card settings-row stage-ownership-empty" data-stage-ownership-empty role="status">
+          <CheckCircle size={ICON_MD} aria-hidden /><span className="settings-row-title">所有记录已归属</span>
+        </div>
       ) : (
-        <section className="stage-ownership-list" aria-label="待归属记录">
-          {displayedPending.map((item) => {
+        <section className="settings-card stage-ownership-list" aria-label="待归属记录">
+          {displayedPending.map(item => {
             const key = itemKey(item)
-            const remembered = drafts[itemDraftKey(item)]
-            const selected = selections[key]
-              ?? (stages.some((stage) => stage.id === remembered?.liveStageId) ? remembered?.liveStageId : '')
-            const itemFeedback = feedback[key]
-            const busy = busyKey === key
-            const weeklyPeriodCorrection = weeklyPeriodCorrections[key]
-              ?? remembered?.weeklyPeriod
-              ?? { weekStart: '', weekEnd: '' }
-            const correctionComplete = !item.requiresWeeklyPeriodCorrection || (
-              weeklyPeriodCorrection.weekStart.length > 0 && weeklyPeriodCorrection.weekEnd.length > 0
-            )
-            const recommendation = item.entityType === 'weekly-review'
-              ? recommendStageBoundaryRepair(useStore.getState(), item.entityId)
-              : null
-            return (
-              <article
-                className="stage-ownership-row"
-                key={key}
-                data-stage-ownership-id={item.entityId}
-                data-stage-ownership-type={item.entityType}
-                aria-busy={busy || undefined}
-              >
-                <div className="stage-ownership-copy">
-                  <div className="stage-ownership-heading">
-                    <Chip size="sm" variant="soft">{STAGE_OWNERSHIP_ENTITY_LABELS[item.entityType]}</Chip>
-                    <strong>{item.title}</strong>
-                    <code>{item.reference}</code>
-                  </div>
-                  <dl className="stage-ownership-context">
-                    {item.context.map((context) => (
-                      <div key={`${context.label}:${context.value}`}>
-                        <dt>{context.label}</dt>
-                        <dd>{context.value}</dd>
-                      </div>
-                    ))}
-                    {item.source ? (
-                      <div>
-                        <dt>{item.source.label}</dt>
-                        <dd>{[item.source.reference, item.source.title].filter(Boolean).join(' · ') || '来源记录'}</dd>
-                      </div>
-                    ) : null}
-                  </dl>
-                  <p className="stage-ownership-reason">
-                    <AlertCircle size={ICON_MD} aria-hidden />{item.reason}
-                  </p>
-                </div>
-                <div className="stage-ownership-actions">
-                  {recommendation ? (
-                    <section className="stage-ownership-recommendation" data-stage-ownership-recommendation>
-                      <div className="stage-ownership-recommendation-copy">
-                        <strong>建议调整阶段日期</strong>
-                        <span>同步归档 {recommendation.affectedTradeIds.length} 条记录</span>
-                      </div>
-                      <Button
-                        variant="primary"
-                        busy={busy}
-                        disabled={busyKey !== null}
-                        data-stage-ownership-apply-recommended
-                        onClick={() => void applyRecommendation(item, recommendation)}
-                      >应用建议</Button>
-                      <details className="stage-ownership-impact">
-                        <summary>查看影响</summary>
-                        <p>
-                          「{recommendation.targetStageName}」开始日调整为 {recommendation.targetStageStartAfter}，
-                          「{recommendation.previousStageName}」截止日调整为 {recommendation.previousStageEndAfter}。
-                        </p>
-                        <span>有历史来源约束的案例保持原阶段。</span>
-                      </details>
-                    </section>
-                  ) : null}
-                  <details className={`stage-ownership-manual${recommendation ? ' is-secondary' : ''}`} open={!recommendation}>
-                    <summary>{recommendation ? '手动处理' : '设置归属'}</summary>
-                    <div className="stage-ownership-manual-fields">
-                      {item.requiresWeeklyPeriodCorrection ? (
-                        <fieldset className="stage-ownership-period-correction">
-                          <legend>修正周区间</legend>
-                          <p>
-                            当前：<code>{item.weeklyPeriod?.weekStart}</code> 至 <code>{item.weeklyPeriod?.weekEnd}</code>
-                          </p>
-                          <div className="stage-ownership-date-field" role="group" aria-labelledby={`stage-ownership-week-start-label-${key}`}>
-                            <span id={`stage-ownership-week-start-label-${key}`}>周一</span>
-                            <DatePicker
-                              className="stage-ownership-week-start"
-                              ariaLabel={`为 ${item.reference} 选择修正周起始日期`}
-                              value={weeklyPeriodCorrection.weekStart}
-                              disabled={busyKey !== null}
-                              required
-                              onValueChange={(value) => {
-                                const weeklyPeriod = { ...weeklyPeriodCorrection, weekStart: value }
-                                setWeeklyPeriodCorrections((current) => ({ ...current, [key]: weeklyPeriod }))
-                                updateDraft(item, { weeklyPeriod })
-                              }}
-                            />
-                          </div>
-                          <div className="stage-ownership-date-field" role="group" aria-labelledby={`stage-ownership-week-end-label-${key}`}>
-                            <span id={`stage-ownership-week-end-label-${key}`}>周日</span>
-                            <DatePicker
-                              className="stage-ownership-week-end"
-                              ariaLabel={`为 ${item.reference} 选择修正周结束日期`}
-                              value={weeklyPeriodCorrection.weekEnd}
-                              disabled={busyKey !== null}
-                              required
-                              onValueChange={(value) => {
-                                const weeklyPeriod = { ...weeklyPeriodCorrection, weekEnd: value }
-                                setWeeklyPeriodCorrections((current) => ({ ...current, [key]: weeklyPeriod }))
-                                updateDraft(item, { weeklyPeriod })
-                              }}
-                            />
-                          </div>
-                        </fieldset>
-                      ) : null}
-                      <div className="stage-ownership-target-field" role="group" aria-labelledby={`stage-ownership-target-label-${key}`}>
-                        <span id={`stage-ownership-target-label-${key}`}>目标阶段</span>
-                        <Select
-                          className="stage-ownership-target"
-                          ariaLabel={`为 ${item.reference} 选择目标阶段`}
-                          value={selected}
-                          disabled={busyKey !== null}
-                          placeholder="选择阶段"
-                          options={stages.map((stage) => ({
-                            value: stage.id,
-                            label: `${stage.name}${stage.status === 'current' ? '（当前）' : ''}`,
-                          }))}
-                          onValueChange={(liveStageId) => {
-                            setSelections((current) => ({ ...current, [key]: liveStageId }))
-                            updateDraft(item, { liveStageId })
-                            setFeedback((current) => {
-                              const next = { ...current }
-                              delete next[key]
-                              return next
-                            })
-                          }}
-                        />
-                      </div>
-                      <Button
-                        variant="primary"
-                        busy={busy}
-                        disabled={busyKey !== null || !selected || !correctionComplete}
-                        data-stage-ownership-save
-                        onClick={() => void save(item)}
-                      >保存归属</Button>
-                    </div>
-                  </details>
-                  <p
-                    className={`stage-ownership-feedback${itemFeedback ? ` is-${itemFeedback.kind}` : ''}`}
-                    role={itemFeedback?.kind === 'error' ? 'alert' : 'status'}
-                    aria-live="polite"
-                  >
-                    {itemFeedback?.message ?? '选择会自动记住'}
-                  </p>
-                </div>
-              </article>
-            )
+            const single = displayedPending.length === 1
+            const expanded = single || key === expandedKey
+            return <StageOwnershipRepairRow key={key} item={item} stages={stages}
+              single={single} expanded={expanded} busy={key === busyKey} locked={busyKey !== null}
+              draft={{ ...drafts[itemDraftKey(item)], ...sessionDrafts[key] }} feedback={feedback[key]}
+              recommendation={expanded && item.entityType === 'weekly-review' ? recommendStageBoundaryRepair(state, item.entityId) : null}
+              onToggle={() => setOpenRecord(expanded ? null : key)} onDraft={patch => updateDraft(item, patch)}
+              validate={validate} onSave={request => void save(item, request)}
+              onAdjust={plan => void applyRecommendation(item, plan)} />
           })}
         </section>
       )}

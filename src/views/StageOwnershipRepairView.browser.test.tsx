@@ -28,6 +28,7 @@ import {
 } from '@/storage/noteDrafts'
 import '@/styles/tokens.css'
 import '@/styles/global.css'
+import '@/views/settings/SettingsLayout.css'
 
 declare global {
   interface Window {
@@ -196,12 +197,12 @@ function seed(): void {
   })
 }
 
-function Harness() {
+function Harness({ pageKey }: { pageKey?: string }) {
   return (
     <MemoryRouter initialEntries={['/settings/data/stage-ownership-repair']}>
       <aside data-health-fixture><StageOwnershipHealthEntry /></aside>
       <Routes>
-        <Route path="/settings/data/stage-ownership-repair" element={<StageOwnershipRepairView />} />
+        <Route path="/settings/data/stage-ownership-repair" element={<StageOwnershipRepairView key={pageKey} />} />
       </Routes>
     </MemoryRouter>
   )
@@ -213,7 +214,14 @@ function row(entityId: string): HTMLElement {
   return target
 }
 
+async function expandRecord(entityId: string): Promise<void> {
+  const disclosure = row(entityId).querySelector<HTMLButtonElement>('[data-stage-ownership-toggle]')
+  if (disclosure?.getAttribute('aria-expanded') === 'false') disclosure.click()
+  await waitFor(() => Boolean(row(entityId).querySelector('[role="combobox"]')), '展开记录后应可选择阶段')
+}
+
 async function selectStage(entityId: string, liveStageId: string): Promise<void> {
+  await expandRecord(entityId)
   const trigger = row(entityId).querySelector<HTMLButtonElement>('.stage-ownership-target [role="combobox"]')
   assert(trigger, `${entityId} 缺少共享目标阶段选择器`)
   trigger.click()
@@ -287,9 +295,9 @@ async function run(): Promise<void> {
     root.render(<Harness />)
     await waitFor(() => document.querySelector('[data-stage-ownership-repair-view]') !== null, '阶段待整理页面没有渲染')
 
-    const view = document.querySelector<HTMLElement>('[data-stage-ownership-repair-view]')!
+    let view = document.querySelector<HTMLElement>('[data-stage-ownership-repair-view]')!
     assert(view.textContent?.includes('待归属记录'), '页面缺少明确标题')
-    assert(view.textContent?.includes('选择会自动记住'), '页面没有解释选择记忆行为')
+    assert(!view.innerText.includes('选择会自动记住') && !view.innerText.includes('旧版迁移'), '默认界面不重复解释记忆或迁移机制')
     assert(!view.textContent?.includes('推荐阶段'), '页面不得根据日期推荐阶段')
     const healthLink = document.querySelector<HTMLAnchorElement>('[data-stage-ownership-health-entry]')
     assert(healthLink?.getAttribute('href') === '/settings/data/stage-ownership-repair', '数据健康入口链接错误')
@@ -297,12 +305,15 @@ async function run(): Promise<void> {
 
     const labels = ['实盘交易', '错过机会', '案例', '周复盘', '周风险准备', '风险政策版本', '月度风险限额', '风险覆盖记录']
     for (const label of labels) assert(view.textContent?.includes(label), `页面缺少实体类型：${label}`)
+    await expandRecord('case')
     assert(row('case').textContent?.includes('来源交易') && row('case').textContent?.includes('TRD-source'), '案例没有显示原始来源关系')
-    assert(row('review').textContent?.includes('2026-06-08') && row(repairedLimitId).textContent?.includes(currentTradingDayKey.slice(0, 7)), '页面缺少原始周/月上下文')
+    assert(row('review').textContent?.includes('6月8日') && row(repairedLimitId).textContent?.includes(currentTradingDayKey.slice(0, 7)), '页面缺少原始周/月上下文')
+    await expandRecord('override')
     assert(row('override').textContent?.includes(currentTradingDayKey), '风险覆盖缺少原始决策日期')
 
+    await expandRecord('live')
     const stageTriggers = [...view.querySelectorAll<HTMLButtonElement>('.stage-ownership-target [role="combobox"]')]
-    assert(stageTriggers.length === 9, '每条待整理记录都必须使用共享目标阶段选择器')
+    assert(stageTriggers.length === 1, '多条记录一次只展开一个归属表单')
     for (const trigger of stageTriggers) {
       assert(trigger.dataset.value === '', '目标阶段不得有默认或预选值')
       assert(trigger.getAttribute('aria-label')?.includes('选择目标阶段'), '目标阶段选择器缺少可访问标签')
@@ -318,6 +329,7 @@ async function run(): Promise<void> {
     assert(row('review').querySelector('.ui-chip.ui-chip-soft.ui-chip-sm')?.textContent === '周复盘', '实体类型必须使用中性共享 Chip')
     assert(saveButton('live').disabled, '未显式选择阶段时不得保存')
 
+    await expandRecord('invalid-review')
     const invalidReviewRow = row('invalid-review')
     assert(invalidReviewRow.textContent?.includes('修正周区间'), '非法周复盘没有可发现的日期修复入口')
     await selectStage('invalid-review', 'stage-old')
@@ -329,6 +341,11 @@ async function run(): Promise<void> {
     await setDate('invalid-review', 'weekStart', '2026-06-22')
     await setDate('invalid-review', 'weekEnd', '2026-06-28')
     assert(!saveButton('invalid-review').disabled, '填写有效周区间并选择阶段后应允许保存')
+    root.render(<Harness pageKey="restored-draft" />)
+    await waitFor(() => !invalidReviewRow.isConnected, '页面没有重新挂载')
+    view = document.querySelector<HTMLElement>('[data-stage-ownership-repair-view]')!
+    await expandRecord('invalid-review')
+    assert(!saveButton('invalid-review').disabled, '重新打开页面后应能直接提交已记忆的阶段和修正日期')
 
     let invalidRepairAttempts = 0
     saveSnapshot = async (snapshot) => {
@@ -377,7 +394,7 @@ async function run(): Promise<void> {
     assert(saveButton('live').disabled, '耐久保存期间必须禁用重复提交')
     gate.release?.()
     await waitFor(() => document.querySelector('[data-stage-ownership-id="live"]') === null, '成功保存后项目没有立即离开队列')
-    assert(document.querySelector('[data-stage-ownership-page-status].is-success')?.textContent?.includes('阶段归属已保存'), '成功保存后缺少正向状态反馈')
+    assert(document.querySelector('[data-stage-ownership-page-status].is-success')?.textContent?.includes('已归入'), '成功保存后缺少正向状态反馈')
     const savedLive = saved.at(-1)?.trades.find((item) => item.id === 'live')
     assert(savedLive?.tradeKind === 'live' && savedLive.liveStageId === 'stage-old', '正常持久化快照没有写入显式选择的阶段')
     assert(healthLink.textContent?.includes('7'), '成功修复后数据健康计数没有立即更新')
@@ -541,7 +558,7 @@ async function run(): Promise<void> {
     assert(openResult === 'opened' || openResult === 'pending-confirmation', '修复并重载后的风险建档必须允许开仓或进入正常风险确认')
 
     await waitFor(() => document.querySelector('[data-stage-ownership-empty]') !== null, '全部完成后没有显示空状态')
-    assert(view.textContent?.includes('所有迁移数据都已完成阶段归属'), '空状态没有解释所有迁移数据已分配')
+    assert(view.textContent?.includes('所有记录已归属'), '空状态没有解释所有迁移数据已分配')
     assert(document.documentElement.scrollWidth <= document.documentElement.clientWidth, '桌面宽度产生横向溢出')
 
     const boundaryFixture = createFullPersistedSnapshotFixture()
@@ -589,7 +606,10 @@ async function run(): Promise<void> {
     })
     await flushPersistNow()
     await waitFor(() => document.querySelector('[data-stage-ownership-id="boundary-review"] [data-stage-ownership-recommendation]') !== null, '跨阶段完整周没有显示推荐设置')
-    const recommendationCopy = row('boundary-review').textContent ?? ''
+    const impact = row('boundary-review').querySelector<HTMLDetailsElement>('[data-stage-ownership-recommendation]')!
+    assert(!impact.open, '阶段调整应先查看影响再确认')
+    impact.querySelector('summary')!.click()
+    const recommendationCopy = impact.innerText
     assert(
       recommendationCopy.includes('2026-06-29') && recommendationCopy.includes('2026-06-28') && recommendationCopy.includes('1 条'),
       '推荐设置没有清楚预览边界与受影响记录数量',
@@ -632,7 +652,7 @@ async function run(): Promise<void> {
       '撤回候选须把并发编辑与原边界一同写回')
     useStore.setState(state => ({ trades: state.trades.map(t => t.id === 'boundary-recent'
       ? { ...t, recordedAt: '2026-06-29T08:00:00.000Z' } : t) }))
-    await waitFor(() => Boolean(row('boundary-review').textContent?.includes('同步归档 1 条')), '没有刷新恢复日期后的预览')
+    await waitFor(() => Boolean(row('boundary-review').textContent?.includes('另有 1 条记录随之调整')), '没有刷新恢复日期后的预览')
     let rebased = false
     saveSnapshot = async snapshot => {
       saved.push(structuredClone(snapshot))
@@ -657,6 +677,52 @@ async function run(): Promise<void> {
     const constrained = recommendedDurable.trades.find((item) => item.id === 'boundary-linked')
     assert(moved?.tradeKind === 'case' && moved.liveStageId === 'stage-current', '日期明确的记录没有随推荐边界移动')
     assert(constrained?.tradeKind === 'case' && constrained.liveStageId === 'stage-old', '带历史来源的案例不应被推荐修复误移')
+
+    const singleStage = { ...recommendedDurable.liveStages[1]!, sequence: 1, startsOn: '2026-11-12' }
+    const originalWeek = {
+      ...boundaryFixture.weeklyReviews![0]!,
+      id: 'weekly-review:isolated-stage:2026-11-09',
+      liveStageId: null,
+      weekStart: '2026-11-09',
+      weekEnd: '2026-11-15',
+      highlightTradeIds: [], mistakeTradeIds: [], followUpTradeIds: [],
+      updatedAt: '2026-11-15T05:38:47.237Z',
+    }
+    useStore.setState({ liveStages: [singleStage], trades: [], weeklyReviews: [originalWeek] })
+    await flushPersistNow()
+    const weekId = originalWeek.id
+    await waitFor(() => Boolean(document.querySelector('[data-stage-ownership-id="' + weekId + '"]')), '缺少单阶段跨界周复盘')
+    const weekRow = row(weekId)
+    assert(weekRow.innerText.includes('已完成') && !weekRow.innerText.includes(weekId) &&
+      !weekRow.innerText.includes('T05:38'), '摘要须使用中文状态并折叠技术字段')
+    assert(saveButton(weekId).disabled, '归档原日期必须先由用户选择阶段')
+    await selectStage(weekId, singleStage.id)
+    assert(saveButton(weekId).textContent === '按原日期归档' && !saveButton(weekId).disabled, '单阶段不能覆盖整周时必须提供可用的手动归档')
+    let rejectedArchive = false
+    saveSnapshot = async snapshot => {
+      if (!rejectedArchive && snapshot.weeklyReviews?.[0]?.liveStageId === singleStage.id) {
+        rejectedArchive = true
+        throw new Error('repair persistence failure')
+      }
+      saved.push(structuredClone(snapshot))
+    }
+    saveButton(weekId).click()
+    await waitFor(() => rejectedArchive && Boolean(row(weekId).querySelector('[role="alert"]')), '归档落盘失败必须提供重试')
+    const restored = saved.at(-1)?.weeklyReviews?.[0]
+    assert(restored?.liveStageId === null && !Object.prototype.hasOwnProperty.call(restored, 'legacyStageBoundaryOverlap') &&
+      restored.contentHtml === originalWeek.contentHtml, '失败回滚必须恢复原始待归属复盘和标记')
+    saveButton(weekId).click()
+    await waitFor(() => Boolean(document.querySelector('[data-stage-ownership-empty]')), '重试原日期归档后应完成')
+    const archived = saved.at(-1)!
+    assertValidPersistedSnapshot(archived, '单阶段跨界周归档快照')
+    disablePersistWrites()
+    applySnapshotToStore(structuredClone(archived))
+    const reopened = useStore.getState().weeklyReviews[0]!
+    assert(reopened.liveStageId === singleStage.id && reopened.legacyStageBoundaryOverlap === true &&
+      reopened.weekStart === originalWeek.weekStart && reopened.weekEnd === originalWeek.weekEnd &&
+      reopened.contentHtml === originalWeek.contentHtml && reopened.status === originalWeek.status &&
+      reopened.completedAt === originalWeek.completedAt, '重载后须保留用户归属、原始日期和已完成的复盘内容')
+    assert(useStore.getState().liveStages[0]?.startsOn === singleStage.startsOn, '单条归档不能移动实盘阶段的开始日')
   } finally {
     root.unmount()
     setPreFlushCallback(null)

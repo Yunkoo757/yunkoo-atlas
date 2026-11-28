@@ -32,7 +32,7 @@ try {
  await page.getByRole('button',{name:'关闭',exact:true}).first().click()
  await page.evaluate(()=>window.__dataOrganizationTest.seedRepair())
  await page.getByRole('button',{name:'一键修复 1 项',exact:true}).click()
- await page.getByText('已修复明确归属的记录，操作前备份已保留。',{exact:true}).waitFor()
+ await page.getByText('已归属，备份已保存。',{exact:true}).waitFor()
  assert.equal(await page.evaluate(()=>window.__dataOrganizationTest.commits),2)
  assert.deepEqual(errors,[])
  console.log('PASS: preview, verified-backup gating, native bridge commit, completion, interaction unlock')
