@@ -54,7 +54,6 @@
   color: var(--list-text-strong);
   font-weight: var(--type-list-primary-weight);
   background: var(--surface-control-active);
-  box-shadow: var(--surface-control-shadow-active);
 }
 
 .quick-view-saved-label {
