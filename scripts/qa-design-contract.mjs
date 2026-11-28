@@ -365,7 +365,7 @@ const checks = [
   ],
   [
     'trade dates, periods and board metadata consume their respective text roles',
-    /\.trade-row-date\s*\{[^}]*color:\s*var\(--text-content-strong\);/s.test(tradeListStyles) &&
+    /\.trade-row-date\s*\{[^}]*color:\s*var\(--text-content-scan\);/s.test(tradeListStyles) &&
       /\.trade-row-timeframe\s*\{[^}]*color:\s*var\(--text-content-metadata\);/s.test(tradeListStyles) &&
       /\.bd-col-count\s*\{[^}]*color:\s*var\(--text-content-metadata\);/s.test(boardViewStyles) &&
       /\.bd-card-ref\s*\{[^}]*color:\s*var\(--text-content-metadata\);/s.test(boardViewStyles),

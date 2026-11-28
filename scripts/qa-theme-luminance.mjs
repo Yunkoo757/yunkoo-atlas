@@ -58,6 +58,7 @@ const SURFACE_ROLE_TOKENS = Object.freeze({
   inset: '--surface-inset',
   floating: '--surface-floating',
   group: '--surface-group',
+  diagnostic: '--diagnostic-bg',
 })
 
 function listFiles(directory, matcher) {

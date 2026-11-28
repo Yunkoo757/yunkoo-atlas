@@ -640,7 +640,7 @@ button.trade-row-symbol-main {
 }
 
 .trade-row-date {
-  color: var(--text-content-strong);
+  color: var(--text-content-scan);
   font-family: var(--font-ui);
   font-size: var(--type-metadata-size);
   font-weight: var(--type-metadata-weight);

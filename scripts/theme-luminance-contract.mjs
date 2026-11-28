@@ -21,9 +21,12 @@ export const THEME_LUMINANCE_PAGES = Object.freeze([
 
 export const THEME_SURFACE_PROBES = Object.freeze([
   Object.freeze({ id: 'trades-month-group', page: 'trades-list', selector: '.trade-list-group-header', targetSurface: 'group', required: true }),
+  Object.freeze({ id: 'trade-mistake-surface', page: 'trades-list', selector: '.trade-row-context > .is-mistake', targetSurface: 'diagnostic', required: true }),
   Object.freeze({ id: 'trades-board-card', page: 'trades-board', selector: '.bd-card', targetSurface: 'elevated', required: true }),
   Object.freeze({ id: 'review-cases-board-card', page: 'review-cases-board', selector: '.bd-card', targetSurface: 'elevated', required: true }),
 ])
+
+const validTradeDate = '.trade-row-date-detail:not([data-value-state="missing"])'
 
 export const THEME_TEXT_PROBES = Object.freeze([
   Object.freeze({ id: 'sidebar-section', page: 'trades-list', selector: '.sb-primary .sb-section-label', semantic: 'Context', targetRole: 'metadata', required: true }),
@@ -34,7 +37,7 @@ export const THEME_TEXT_PROBES = Object.freeze([
   Object.freeze({ id: 'trade-strategy', page: 'trades-list', selector: '.trade-row-strategy .strategy-label', semantic: 'Scan Metadata', targetRole: 'metadata', expectedToken: '--list-text-secondary', required: true }),
   Object.freeze({ id: 'trade-symbol', page: 'trades-list', selector: '.trade-row-symbol strong', semantic: 'Identity', targetRole: 'strong', required: true }),
   Object.freeze({ id: 'trade-timeframe', page: 'trades-list', selector: '.trade-row-timeframe', semantic: 'Scan Metadata', targetRole: 'metadata', required: true }),
-  Object.freeze({ id: 'trade-date', page: 'trades-list', selector: '.trade-row-date-detail:not([data-value-state="missing"])', semantic: 'Date', targetRole: 'strong', required: true }),
+  Object.freeze({ id: 'trade-date', page: 'trades-list', selector: validTradeDate, semantic: 'Date', targetRole: 'scan', required: true }),
   Object.freeze({ id: 'trade-tag', page: 'trades-list', selector: '.trade-row-context > .is-tag', semantic: 'Scan Metadata', targetRole: 'metadata', required: true }),
   Object.freeze({ id: 'trade-session', page: 'trades-list', selector: '.trade-row-context > .is-session', semantic: 'Scan Metadata', targetRole: 'metadata', expectedToken: '--tag-session-text', required: true }),
   Object.freeze({ id: 'trade-mistake', page: 'trades-list', selector: '.trade-row-context > .is-mistake', semantic: 'Diagnostic', targetRole: 'metadata', expectedToken: '--tag-error-text', required: true }),
@@ -54,7 +57,7 @@ export const THEME_TEXT_PROBES = Object.freeze([
 ])
 
 export const THEME_STATE_CONTRACTS = Object.freeze([
-  Object.freeze({ id: 'trade-row-hover', path: '/list', ready: '.trade-list', kind: 'hover', target: '.trade-row', pseudo: '::after', afterBackgroundToken: '--surface-row-hover', contrastProbe: '.trade-row .trade-row-date-detail', minimumContrast: 6, restore: 'mouse-out' }),
+  Object.freeze({ id: 'trade-row-hover', path: '/list', ready: '.trade-list', kind: 'hover', target: `.trade-row:has(${validTradeDate})`, pseudo: '::after', afterBackgroundToken: '--surface-row-hover', contrastProbe: `.trade-row:hover ${validTradeDate}`, minimumContrast: 6, restore: 'mouse-out' }),
   Object.freeze({ id: 'paper-quick-view-selected', path: '/list?kind=paper', ready: '.quick-view-bar', kind: 'observe', target: '.quick-view-primary [role="tab"][aria-selected="true"]', afterBackgroundToken: '--surface-control-active', restore: 'mouse-out' }),
   Object.freeze({ id: 'quick-view-active-focus', path: '/list', ready: '.quick-view-bar', kind: 'keyboard-focus', target: '.quick-view-primary [role="tab"][aria-selected="true"]', afterBackgroundToken: '--surface-control-active', afterBorderWidth: '0px', afterBoxShadow: 'none', restore: 'blur' }),
   Object.freeze({ id: 'month-collapsed-chevron', path: '/list', ready: '.trade-list', kind: 'click', trigger: '.trade-list-group-toggle', target: '.trade-list-group-header.is-collapsed .trade-list-group-chevron', afterOpacity: '1', contrastProbe: '.trade-list-group-header.is-collapsed .trade-list-group-chevron', minimumContrast: 3, restore: 'mouse-out' }),

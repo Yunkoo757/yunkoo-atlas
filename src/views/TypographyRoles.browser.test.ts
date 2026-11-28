@@ -213,12 +213,11 @@ async function run(): Promise<void> {
   assertComputedTextRole('.ui-field-trigger', '--text-secondary')
   assertComputedTextRole('.ui-date-grid button.is-outside', '--text-tertiary')
   assertComputedTextRole('.trade-row', '--text-list-secondary')
-  assertComputedTextRole('.trade-list-group-header', '--text-content-supporting')
+  assertComputedTextRole('.trade-list-group-header strong', '--text-content-strong')
   assertComputedTextRole('.trade-list-group-count', '--list-group-count')
-  for (const selector of ['.trade-row-date-detail:not([data-value-state="missing"])', '.trade-row-timeframe']) {
-    assertComputedTextRole(selector, '--text-content-scan')
-  }
+  assertComputedTextRole('.trade-row-date-detail:not([data-value-state="missing"])', '--text-content-scan')
   for (const selector of [
+    '.trade-row-timeframe',
     '.trade-row-date-detail[data-value-state="missing"]',
     '.bd-col-count',
     '.bd-card-ref',

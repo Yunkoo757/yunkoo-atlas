@@ -153,7 +153,10 @@ function assertContextHierarchy(row: HTMLElement): void {
   assert(getComputedStyle(ordinary).color === computedColorFor('--list-text-context'), '普通标签必须使用列表上下文灰阶')
   assert(getComputedStyle(ordinary).borderTopColor === 'rgba(0, 0, 0, 0)', '普通标签不得绘制胶囊轮廓')
   assert(getComputedStyle(session).borderTopColor === 'rgba(0, 0, 0, 0)', '时段信息不得绘制胶囊轮廓')
-  assert(getComputedStyle(mistake).borderTopColor !== 'rgba(0, 0, 0, 0)', '诊断标签必须保留低强度语义边界')
+  const mistakeStyle = getComputedStyle(mistake)
+  assert(mistakeStyle.color === computedColorFor('--diagnostic-text'), '诊断标签使用暖色诊断文字')
+  assert(mistakeStyle.backgroundColor === computedColorFor('--diagnostic-bg'), '错误标签使用半透明砖红诊断底色')
+  assert(mistakeStyle.borderTopColor === computedBorderColorFor('--diagnostic-border'), '错误标签使用同色系诊断边框')
   assert(
     getComputedStyle(strategyEntry).borderTopColor === computedBorderColorFor('--list-interactive-border-rest'),
     '策略入口必须消费统一的列表交互边界令牌',
