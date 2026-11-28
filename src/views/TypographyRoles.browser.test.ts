@@ -178,10 +178,10 @@ async function run(): Promise<void> {
 
   const rootStyle = getComputedStyle(document.documentElement)
   for (const [token, value] of [
-    ['--text-primary', 'lch(98% 0.4 272 / 1)'],
-    ['--text-secondary', 'lch(70% 1 272 / 1)'],
-    ['--text-tertiary', 'lch(56% 1.2 272 / 1)'],
-    ['--text-quaternary', 'lch(38% 1.2 272 / 1)'],
+    ['--text-primary', 'lch(99% 0.3 272 / 1)'],
+    ['--text-secondary', 'lch(72% 0.9 272 / 1)'],
+    ['--text-tertiary', 'lch(55% 1.0 272 / 1)'],
+    ['--text-quaternary', 'lch(38% 1.0 272 / 1)'],
     ['--text-disabled', 'lch(34% 1 272 / 1)'],
   ]) assert(rootStyle.getPropertyValue(token).trim() === value, `${token} 必须保留统一的语义文字映射`)
 
@@ -192,7 +192,7 @@ async function run(): Promise<void> {
 
   const navRest = getComputedStyle(document.querySelector<HTMLElement>('[data-nav-state="rest"]')!)
   assert(navRest.fontSize === '14px' && navRest.lineHeight === '20px', '普通导航必须计算为 14px/20px')
-  assert(navRest.fontWeight === '450', '普通导航必须使用真实 450 字重')
+  assert(navRest.fontWeight === '400', '普通导航必须使用清晰纤细的 400 字重')
   assertComputedTextRole('[data-nav-state="rest"]', '--text-nav-rest')
   const navActive = getComputedStyle(document.querySelector<HTMLElement>('[data-nav-state="active"]')!)
   assert(navActive.fontWeight === '500', '选中导航必须使用清晰克制的 500 字重')
@@ -207,18 +207,17 @@ async function run(): Promise<void> {
     chip.fontSize === '12px' && chip.lineHeight === '18px',
     `Chip 必须计算为 12px/18px，实际为 ${chip.fontSize}/${chip.lineHeight}`,
   )
-  assert(chip.fontWeight === '450', 'Chip 必须使用低噪声的 450 字重')
+  assert(chip.fontWeight === '400', 'Chip 必须使用低噪声的 400 字重')
   assertComputedTextRole('.ui-chip', '--text-chip')
 
   assertComputedTextRole('.ui-field-trigger', '--text-secondary')
   assertComputedTextRole('.ui-date-grid button.is-outside', '--text-tertiary')
   assertComputedTextRole('.trade-row', '--text-list-secondary')
-  assertComputedTextRole('.trade-list-group-header', '--text-content-supporting')
+  assertComputedTextRole('.trade-list-group-header', '--text-content-strong')
   assertComputedTextRole('.trade-list-group-count', '--list-group-count')
-  for (const selector of ['.trade-row-date-detail:not([data-value-state="missing"])', '.trade-row-timeframe']) {
-    assertComputedTextRole(selector, '--text-content-scan')
-  }
+  assertComputedTextRole('.trade-row-date-detail:not([data-value-state="missing"])', '--text-content-strong')
   for (const selector of [
+    '.trade-row-timeframe',
     '.trade-row-date-detail[data-value-state="missing"]',
     '.bd-col-count',
     '.bd-card-ref',

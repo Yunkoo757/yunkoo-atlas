@@ -41,7 +41,7 @@
   /* sticky 由虚拟行容器承担，避免双重 sticky */
   position: relative;
   top: auto;
-  width: calc(100% - 16px);
+  width: 100%;
 }
 
 .trade-list-group-header {
@@ -55,10 +55,12 @@
   align-items: center;
   gap: 0;
   height: var(--trade-group-height);
-  margin: 0 var(--sp-2);
-  padding: 0 var(--sp-2) 0 0;
+  margin: 0;
+  padding: 0 var(--sp-3) 0 var(--sp-2);
   color: var(--list-group-title);
-  border-radius: var(--radius-8);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
   background-color: var(--surface-group);
   overflow: hidden;
   isolation: isolate;
@@ -72,12 +74,14 @@
 .trade-list-group-header.is-completed {
   --trade-group-chevron: var(--group-chevron-done);
   --trade-group-add: var(--group-add-done);
+  background-color: var(--surface-group-completed);
 }
 
-/* 日期分组：底色统一，三角/+ 按远近 tint */
+/* 日期分组：当前分组带极淡冷靛微光，三角/+ 按远近 tint */
 .trade-list-group-header.is-recency-current {
   --trade-group-chevron: var(--group-chevron-started);
   --trade-group-add: var(--group-add-started);
+  background-color: var(--surface-group-current);
 }
 
 .trade-list-group-header.is-recency-recent {
@@ -246,7 +250,7 @@
   content: '';
   pointer-events: none;
   background: transparent;
-  border-radius: var(--radius-8);
+  border-radius: var(--radius-6);
   box-shadow: none;
   transition: background-color var(--motion-state);
 }
@@ -419,10 +423,10 @@
   height: auto;
   min-height: var(--chip-height-md);
   margin-right: 0;
-  padding: 0 var(--space-control-gap);
+  padding: 0 var(--sp-2);
   overflow: hidden;
   color: var(--list-text-secondary);
-  background: transparent;
+  background: var(--surface-chip-dark);
   border: 1px solid var(--list-interactive-border-rest);
   border-radius: var(--radius-full);
   box-shadow: none;
@@ -570,9 +574,20 @@ button.trade-row-symbol-main {
 .trade-row-tag.is-mistake {
   flex: 0 0 auto;
   max-width: none;
+  gap: 5px;
+  padding: 0 var(--sp-2);
   color: var(--tag-error-text);
   background: var(--tag-error-bg);
   border-color: var(--tag-error-border);
+}
+
+.trade-row-tag.is-mistake::before {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  background: var(--diagnostic-dot);
+  content: '';
 }
 
 .trade-row-tag.is-review {

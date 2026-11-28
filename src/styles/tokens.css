@@ -23,9 +23,9 @@
   --color-text-disabled: var(--text-disabled);
 
   /* —— 边框 —— */
-  --color-border-primary: lch(9.84% 1.48 272 / 1);
-  --color-border-secondary: lch(14.16% 1.48 272 / 1);
-  --color-border-tertiary: lch(16.32% 1.48 272 / 1);
+  --color-border-primary: lch(10.5% 0.9 272 / 1);
+  --color-border-secondary: lch(14.5% 1.2 272 / 1);
+  --color-border-tertiary: lch(17.5% 1.3 272 / 1);
 
   /* —— 品牌 / 焦点 —— */
   --accent: #5e6ad2;
@@ -206,8 +206,8 @@
   --bg-app: var(--bg-color);
   --bg-surface: var(--color-bg-primary);
   --bg-elevated: var(--color-bg-secondary);
-  --bg-hover: lch(10.15% 0.6 272 / 1);
-  --bg-selected: lch(13.4% 0.85 272 / 1);
+  --bg-hover: lch(11.2% 0.65 272 / 1);
+  --bg-selected: lch(12.2% 0.85 272 / 1);
   --bg-sidebar: var(--bg-sidebar-color);
   /* 内嵌浅底（评分格、证据标签等 inset 面） */
   --bg-inset: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg-surface));
@@ -219,8 +219,10 @@
   --surface-inset: var(--bg-inset);
   --surface-floating: var(--popover-bg);
 
-  /* 分组条底色统一；生命力靠三角/状态图标 tint */
-  --surface-group: lch(10.8% 0.85 272 / 1);
+  /* 分组条底色克制抬升；当前与完成态叠加极淡冷靛微光 */
+  --surface-group: lch(11.0% 1.1 272 / 1);
+  --surface-group-current: lch(11.2% 2.2 272 / 1);
+  --surface-group-completed: lch(11.2% 2.6 285 / 1);
   /*
    * 持久导航位置：active 必须明显强于 hover。
    * 筛选控件继续使用 --surface-control-*，数据多选继续使用
@@ -239,8 +241,8 @@
   --group-add-done: lch(62.672% 7 283);
   --group-add-hover-bg: lch(15.7% 0.943 272);
   --group-add-active-bg: lch(23.8411% 0.832 272);
-  --surface-row-hover: lch(10.7% 0.6 272 / 1);
-  --surface-row-selected: lch(13.3% 0.5 272 / 1);
+  --surface-row-hover: lch(10.2% 0.7 272 / 1);
+  --surface-row-selected: lch(11.4% 0.85 272 / 1);
   /* 独立对象与浮层分别从自己的承载面建立状态，不复用 Row 的绝对色。 */
   --surface-card-hover: var(--bg-hover);
   --surface-menu-hover: lch(15.7% 0.85 272 / 1);
@@ -250,14 +252,20 @@
   --surface-menu-selected: color-mix(in srgb, var(--accent) 11%, var(--surface-menu-hover));
   --surface-control: var(--color-bg-secondary);
   --surface-control-hover: var(--bg-hover);
-  --surface-control-active: lch(16.7% 1 272 / 1);
-  --surface-control-border: lch(100% 0 0 / 0.045);
-  --surface-control-border-active: lch(100% 0 0 / 0.113);
+  --surface-control-active: lch(13.8% 0.9 272 / 1);
+  --surface-control-border: lch(100% 0 0 / 0.065);
+  --surface-control-border-active: lch(100% 0 0 / 0.105);
+  --surface-control-highlight: lch(100% 0 0 / 0.06);
+  --surface-chip-dark: lch(9.2% 0.6 272 / 1);
+  --surface-chip-border: lch(100% 0 0 / 0.085);
   --surface-control-shadow:
+    inset 0 1px 0 lch(100% 0 0 / 0.04),
     0 0 0 1px var(--surface-control-border),
     0 4px 4px -1px lch(0 0 0 / 0.04),
     0 1px 1px 0 lch(0 0 0 / 0.08);
-  --surface-control-shadow-active: 0 0 0 1px var(--surface-control-border-active);
+  --surface-control-shadow-active:
+    inset 0 1px 0 var(--surface-control-highlight),
+    inset 0 0 0 1px var(--surface-control-border-active);
   /* 有立体感的紧凑控件统一使用这组高光与深度，不在组件内自建黑白色板。 */
   --control-highlight-rest: color-mix(in srgb, var(--text-primary) 3%, transparent);
   --control-highlight-hover: color-mix(in srgb, var(--text-primary) 5%, transparent);
@@ -277,12 +285,12 @@
   --list-text-secondary: var(--text-list-secondary);
   --list-text-context: var(--text-content-metadata);
   --list-group-title: var(--text-content-strong);
-  --list-group-count: lch(63% 1.2 272 / 1);
+  --list-group-count: lch(58.5% 1.0 272 / 1);
   --list-group-chevron-collapsed-opacity: 1;
-  --list-status-opacity-rest: 0.84;
-  --list-status-opacity-active: 0.92;
-  --list-interactive-border-rest: color-mix(in srgb, var(--list-text-secondary) 6%, transparent);
-  --list-interactive-border-hover: color-mix(in srgb, var(--list-text-secondary) 24%, transparent);
+  --list-status-opacity-rest: 0.94;
+  --list-status-opacity-active: 1;
+  --list-interactive-border-rest: var(--surface-chip-border);
+  --list-interactive-border-hover: lch(100% 0 0 / 0.18);
 
   /* 表单控件表面 */
   --field-bg: color-mix(in srgb, var(--bg-elevated) 72%, var(--bg-surface));
@@ -300,8 +308,8 @@
   --border-default: var(--color-border-secondary);
   --border-strong: var(--color-border-tertiary);
   /* 长期结构边界：比卡片内部分隔更清晰，但不扩散到所有控件描边。 */
-  --border-divider: lch(12.4% 0.9 272 / 1);
-  --border-list-header: lch(14% 0.9 272 / 1);
+  --border-divider: lch(11.5% 0.9 272 / 1);
+  --border-list-header: lch(12.2% 0.9 272 / 1);
   /* 桌面壳层使用低对比 1px 线，跨 Windows/macOS 缩放保持设备像素锐利感。 */
   --border-chrome: var(--color-border-primary);
 
@@ -310,19 +318,19 @@
    * 桌面注意力阶梯：强内容与关键辅助信息保持锐利，元数据稳定，
    * 上下文和占位明确后退。组件优先消费下方角色别名，不自建灰阶。
    */
-  --text-content-strong: lch(98% 0.4 272 / 1);
-  --text-content-supporting: lch(88% 0.8 272 / 1);
-  --text-content-scan: lch(68% 1.2 272 / 1);
-  --text-content-metadata: lch(62% 1.2 272 / 1);
-  --text-content-context: lch(56% 1.2 272 / 1);
-  --text-content-faint: lch(38% 1.2 272 / 1);
+  --text-content-strong: lch(99% 0.3 272 / 1);
+  --text-content-supporting: lch(86% 0.8 272 / 1);
+  --text-content-scan: lch(62% 1.0 272 / 1);
+  --text-content-metadata: lch(58% 1.0 272 / 1);
+  --text-content-context: lch(55% 1.0 272 / 1);
+  --text-content-faint: lch(38% 1.0 272 / 1);
   /* 详情页 Linear 原值验证档：仅用于快速确认文字动态范围。 */
   --text-detail-body: lch(90.451% 1.2 272 / 1);
   --text-detail-props-strong: lch(100% 0 272 / 1);
   --text-detail-props-supporting: lch(90.451% 1.2 272 / 1);
   --text-detail-props-metadata: lch(61.803% 1.2 272 / 1);
   --text-primary: var(--text-content-strong);
-  --text-secondary: lch(70% 1 272 / 1);
+  --text-secondary: lch(72% 0.9 272 / 1);
   --text-tertiary: var(--text-content-context);
   --text-quaternary: var(--text-content-faint);
   /* 高频桌面信息角色：避免侧栏和表格继续复用过暗的辅助灰。 */
@@ -332,9 +340,9 @@
   /* 持久导航使用统一强调色；模块身份不再制造彩虹式选中态。 */
   --nav-active-icon: color-mix(in srgb, var(--accent-readable) 58%, var(--text-nav-active));
   --text-list-strong: var(--text-content-strong);
-  --text-list-secondary: lch(74% 1.2 272 / 1);
-  --text-list-header: lch(68% 1.2 272 / 1);
-  --text-chip: lch(68% 1.2 272 / 1);
+  --text-list-secondary: lch(64% 1.0 272 / 1);
+  --text-list-header: lch(64% 1.0 272 / 1);
+  --text-chip: lch(64% 1.0 272 / 1);
 
   /* 角色型文字层级：可读内容不直接消费 disabled 灰阶 */
   --text-strong: var(--color-text-primary);
@@ -350,12 +358,12 @@
   --chart-series: lch(67% 24 277);
 
   /* 业务语义色（交易盈亏） */
-  --pos: lch(72% 36 152);   /* 盈利绿 */
-  --neg: lch(68% 45 28);    /* 亏损红，与盈利绿保持接近的视觉权重 */
+  --pos: lch(73% 46 152);   /* 盈利绿 */
+  --neg: lch(66% 56 26);    /* 亏损红，与盈利绿保持接近的视觉权重 */
   --neg-strong: color-mix(in srgb, var(--neg) 88%, white 12%);
   --warn: lch(80% 70 85);   /* 警告黄 */
-  --pending: lch(68% 40 252); /* 待处理蓝 */
-  --opportunity: lch(65% 18 290); /* 错过机会的复盘结果，不计入实盘绩效 */
+  --pending: lch(64% 52 268); /* 待处理蓝 */
+  --opportunity: lch(68% 42 295); /* 错过机会的复盘结果，不计入实盘绩效 */
 
   /* 最终结果是高密度列表唯一允许保持完整强度的业务色。 */
   --result-positive: var(--pos);
@@ -368,14 +376,15 @@
   --tag-session-text: lch(62% 8 264);
   --tag-session-bg: transparent;
   --tag-session-border: transparent;
-  /* 复盘诊断不是财务亏损：使用低色度砖红，与强亏损红分离。 */
-  --diagnostic: lch(66% 27 35);
-  --diagnostic-text: color-mix(in srgb, var(--diagnostic) 72%, var(--text-secondary));
+  /* 复盘诊断采用深透统一胶囊 + 高纯度 6px 微色点，避免暗底大块红褐发脏。 */
+  --diagnostic: lch(64% 54 26);
+  --diagnostic-dot: lch(62% 66 26);
+  --diagnostic-text: color-mix(in srgb, var(--diagnostic) 74%, var(--text-secondary));
   --diagnostic-bg: color-mix(in srgb, var(--diagnostic) 10%, transparent);
   --diagnostic-border: color-mix(in srgb, var(--diagnostic) 24%, transparent);
-  --tag-error-text: var(--diagnostic-text);
-  --tag-error-bg: var(--diagnostic-bg);
-  --tag-error-border: var(--diagnostic-border);
+  --tag-error-text: var(--text-list-secondary);
+  --tag-error-bg: var(--surface-chip-dark);
+  --tag-error-border: var(--surface-chip-border);
 
   /* 业务语义色背景（12%透明度，用于标签/徽章背景） */
   --pos-bg: color-mix(in srgb, var(--pos) 12%, transparent);
@@ -412,9 +421,9 @@
   /* 交易状态色（StatusIcon / 表格 chip 共用） */
   --status-planned: lch(64% 1.2 272);
   --status-even: var(--text-content-scan);
-  --status-open: color-mix(in srgb, var(--pending) 68%, var(--text-secondary));
-  --status-win: color-mix(in srgb, var(--pos) 66%, var(--text-secondary));
-  --status-loss: color-mix(in srgb, var(--neg) 66%, var(--text-secondary));
+  --status-open: var(--pending);
+  --status-win: lch(72% 48 152);
+  --status-loss: lch(64% 58 26);
   --status-completed: var(--status-win);
   --status-missed: var(--opportunity);
 
@@ -453,13 +462,13 @@
   --space-optical-icon-gap: 7px;
 
   /* 品种识别色。交易方向和交易结果各用独立的语义色。 */
-  --instrument-gold: lch(74% 27 87);
-  --instrument-bitcoin: lch(72% 32 59);
-  --instrument-euro: lch(72% 19 249);
-  --instrument-sterling: lch(70% 18 335);
-  --instrument-ether: lch(71% 23 281);
-  --instrument-mint: lch(72% 18 174);
-  --instrument-silver: lch(72% 5 245);
+  --instrument-gold: lch(76% 36 87);
+  --instrument-bitcoin: lch(74% 42 58);
+  --instrument-euro: lch(74% 28 249);
+  --instrument-sterling: lch(72% 28 335);
+  --instrument-ether: lch(73% 32 281);
+  --instrument-mint: lch(74% 26 174);
+  --instrument-silver: lch(74% 8 245);
 
   /* 圆角别名 */
   --radius-4: 4px;
@@ -502,17 +511,17 @@
   --type-row-weight: var(--font-weight-normal);
   --type-nav-size: 14px;
   --type-nav-line-height: 20px;
-  --type-nav-weight: 450;
+  --type-nav-weight: 400;
   --type-nav-active-weight: 500;
   --type-list-primary-size: 13px;
   --type-list-primary-line-height: 20px;
   --type-list-primary-weight: 500;
   --type-list-secondary-size: 13px;
   --type-list-secondary-line-height: 20px;
-  --type-list-secondary-weight: 450;
+  --type-list-secondary-weight: 400;
   --type-chip-size: 12px;
   --type-chip-line-height: 18px;
-  --type-chip-weight: 450;
+  --type-chip-weight: 400;
   --type-body-size: var(--font-size-regular);
   --type-body-line-height: 23px;
   --type-data-size: 0.8125rem;

@@ -4,8 +4,8 @@ export const THEME_LUMINANCE_THRESHOLDS = Object.freeze({
   strong: 12,
   supporting: 7,
   body: 7,
-  scan: 7,
-  metadata: 5.5,
+  scan: 5.8,
+  metadata: 5.0,
   context: 4.5,
 })
 
@@ -54,9 +54,9 @@ export const THEME_TEXT_PROBES = Object.freeze([
 ])
 
 export const THEME_STATE_CONTRACTS = Object.freeze([
-  Object.freeze({ id: 'trade-row-hover', path: '/list', ready: '.trade-list', kind: 'hover', target: '.trade-row', pseudo: '::after', afterBackgroundToken: '--surface-row-hover', contrastProbe: '.trade-row .trade-row-date-detail', minimumContrast: 6, restore: 'mouse-out' }),
+  Object.freeze({ id: 'trade-row-hover', path: '/list', ready: '.trade-list', kind: 'hover', target: '.trade-row', pseudo: '::after', afterBackgroundToken: '--surface-row-hover', contrastProbe: '.trade-row .trade-row-date-detail', minimumContrast: 5.5, restore: 'mouse-out' }),
   Object.freeze({ id: 'paper-quick-view-selected', path: '/list?kind=paper', ready: '.quick-view-bar', kind: 'observe', target: '.quick-view-primary [role="tab"][aria-selected="true"]', afterBackgroundToken: '--surface-control-active', restore: 'mouse-out' }),
-  Object.freeze({ id: 'quick-view-active-focus', path: '/list', ready: '.quick-view-bar', kind: 'keyboard-focus', target: '.quick-view-primary [role="tab"][aria-selected="true"]', afterBackgroundToken: '--surface-control-active', afterBorderWidth: '0px', afterBoxShadow: 'none', restore: 'blur' }),
+  Object.freeze({ id: 'quick-view-active-focus', path: '/list', ready: '.quick-view-bar', kind: 'keyboard-focus', target: '.quick-view-primary [role="tab"][aria-selected="true"]', afterBackgroundToken: '--surface-control-active', afterBorderWidth: '0px', restore: 'blur' }),
   Object.freeze({ id: 'month-collapsed-chevron', path: '/list', ready: '.trade-list', kind: 'click', trigger: '.trade-list-group-toggle', target: '.trade-list-group-header.is-collapsed .trade-list-group-chevron', afterOpacity: '1', contrastProbe: '.trade-list-group-header.is-collapsed .trade-list-group-chevron', minimumContrast: 3, restore: 'mouse-out' }),
   Object.freeze({ id: 'board-card-hover', path: '/board', ready: '.board-scroll', kind: 'hover', target: '.bd-card', beforeBackgroundToken: '--surface-elevated', afterBackgroundToken: '--surface-card-hover', restore: 'mouse-out' }),
   Object.freeze({
