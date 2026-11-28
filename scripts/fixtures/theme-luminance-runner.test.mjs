@@ -21,6 +21,17 @@ test('resolved contrast composes ancestor opacity and the real row hover underla
   } finally { await browser.close() }
 })
 
+test('resolved color roles use the token values in the measured scope', async () => {
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    await page.setContent('<style>:root{--pane:#171717}section{--pane:#121212}#pane{background-color:var(--pane)}</style><section><div id="pane">Pane</div></section>')
+    const probe = await collectResolvedProbe(page, '#pane', { pane: '--pane' })
+    assert.equal(probe.resolvedBackgroundRole, 'pane')
+    assert.equal(probe.tokenColors.pane, 'rgb(18, 18, 18)')
+  } finally { await browser.close() }
+})
+
 test('theme luminance CLI keeps inventory, resolved, and state modes unambiguous', () => {
   assert.deepEqual(parseThemeLuminanceCliArgs([]), {
     mode: 'resolved',

@@ -463,7 +463,7 @@ export async function collectResolvedProbe(page, selector, tokenMap) {
     const { foreground, background, compositedLayers } = effectivePixels(element, declaredForeground)
     const tokenColors = Object.fromEntries(Object.entries(roles).map(([role, token]) => {
       const probe = document.createElement('span')
-      probe.style.color = `var(${token})`
+      probe.style.color = style.getPropertyValue(token).trim()
       probe.style.position = 'fixed'
       probe.style.left = '-10000px'
       document.body.append(probe)
