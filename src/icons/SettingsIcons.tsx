@@ -21,8 +21,10 @@ export const StrategiesNavIcon = createLucideIcon('AtlasStrategies', [
   ['circle', { ...ink, cx: '6.75', cy: '18.25', r: '2.5', key: 'origin' }],
 ])
 
+export const RISK_DIAL_ARC = 'M5.75 18a8.25 8.25 0 1 1 12.5 0'
+
 export const RiskNavIcon = createLucideIcon('AtlasRisk', [
-  ['path', { ...outline, d: 'M5.75 18a8.25 8.25 0 1 1 12.5 0', key: 'dial' }],
+  ['path', { ...outline, d: RISK_DIAL_ARC, key: 'dial' }],
   ['path', { ...outline, d: 'm11.5 14.25 3.75-4.5', key: 'needle' }],
 ])
 

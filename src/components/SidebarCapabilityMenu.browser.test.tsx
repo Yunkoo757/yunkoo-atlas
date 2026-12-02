@@ -2,6 +2,7 @@ import { nextFrame as frame, waitFor } from '../test/browserTiming'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
+import type { Trade } from '@/data/trades'
 import type { SidebarWorkspaceItem } from '@/lib/sidebarWorkspace'
 import { useStore } from '@/store/useStore'
 import '@/styles/tokens.css'
@@ -90,6 +91,8 @@ async function run(): Promise<void> {
       weeklyRiskPreparations: [],
       display: {
         ...state.display,
+        tradingDayStartHour: 0,
+        sidebarRiskScope: 'day',
         sidebarWorkspaceItems: sidebarItems,
         sidebarPrimaryOrder: [
           'dashboard',
@@ -191,7 +194,8 @@ async function run(): Promise<void> {
       '配置生效后风险入口应自动切换为额度摘要',
     )
     const riskTrigger = document.querySelector<HTMLButtonElement>('button.sb-risk-summary')
-    assert(riskTrigger && riskTrigger.textContent?.includes('今日余 2R') && riskTrigger.querySelector('.sb-risk-value strong')?.textContent === '2R' && riskTrigger.querySelector('svg.lucide-atlas-risk'), '未使用的额度应显示当前周期余额')
+    const gauge = riskTrigger?.querySelector<SVGSVGElement>('.sb-risk-gauge')
+    assert(riskTrigger && gauge?.dataset.empty === 'true' && riskTrigger.textContent?.includes('今日余 2R') && riskTrigger.querySelector('.sb-risk-value strong')?.textContent === '2R', '未使用的额度应显示零进度和当前周期余额')
     assert(riskTrigger.getAttribute('aria-expanded') === 'false', '明细应默认关闭')
     riskTrigger.click()
     await waitFor(() => !!document.querySelector('.sb-risk-popover[role="dialog"]'), '点击额度没有打开明细')
@@ -211,6 +215,27 @@ async function run(): Promise<void> {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await waitFor(() => !document.querySelector('.sb-risk-popover[role="dialog"]'), 'Escape 没有收起风险明细')
     assert(document.activeElement === riskTrigger, 'Escape 关闭后应把焦点还给风险入口')
+
+    const loss: Trade = {
+      id: 'sidebar-gauge-loss', ref: 'TRD-001', symbol: 'BTCUSDT', side: 'long', status: 'loss',
+      conviction: 'medium', strategyId: 'navigation-1', tags: [], mistakeTags: [],
+      reviewStatus: 'unreviewed', reviewCategory: 'normal', tradeKind: 'live', liveStageId: stageId,
+      entry: 100, exit: 90, size: 10, pnl: -100, rMultiple: null, resultSource: 'pnl',
+      openedAt: today, closedAt: today, closedTradingDayKey: today, note: '',
+    }
+    const hasProgress = (scope: string, offset: number) => riskTrigger.dataset.riskScope === scope
+      && Number(gauge.style.getPropertyValue('--sb-risk-arc-offset')) === offset
+    useStore.setState({ trades: [loss] })
+    await waitFor(() => hasProgress('day', 0.5), '当前周期的交易变化应立即更新图标到一半')
+    assert(gauge.style.getPropertyValue('--sb-risk-needle-angle') === '270deg', '指针对准进度弧的中点')
+    useStore.getState().setDisplay({ sidebarRiskScope: 'week' })
+    await waitFor(() => hasProgress('week', 0.8), '表盘随当前展示周期同步切换')
+    useStore.setState({ trades: [{ ...loss, pnl: -220 }] })
+    await waitFor(() => hasProgress('day', 0) && riskTrigger.dataset.sidebarRiskState === 'triggered', '触线时图标应表达实际超限的周期，进度封顶')
+    useStore.setState({ trades: [{ ...loss, pnl: null, resultSource: undefined }] })
+    await waitFor(() => !riskTrigger.querySelector('.sb-risk-gauge') && !!riskTrigger.querySelector('svg.lucide-atlas-risk'), '无法核算时应回到静态表盘')
+    useStore.setState((state) => ({ trades: [], display: { ...state.display, sidebarRiskScope: 'day' } }))
+    await waitFor(() => !!riskTrigger.querySelector('.sb-risk-gauge[data-empty="true"]'), '额度恢复时应回到已知零进度')
 
     const primary = document.querySelector<HTMLAnchorElement>('a[data-primary-id="trades"]')
     assert(primary, '缺少交易日志主导航')

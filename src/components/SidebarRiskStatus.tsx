@@ -1,10 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { PopoverSurface } from '@/components/ui/PopoverSurface'
 import { useExitClone } from '@/components/ui/useExitClone'
 import type { RiskPeriodOutcomeSnapshot, RiskPeriodScope } from '@/data/riskManagement'
 import { ChevronRight } from '@/icons/appIcons'
-import { RiskNavIcon } from '@/icons/SettingsIcons'
+import { RISK_DIAL_ARC, RiskNavIcon } from '@/icons/SettingsIcons'
 import { ICON_MD, ICON_SM } from '@/icons/iconSize'
 import { DisclosureIcon } from '@/icons/StateIcons'
 import { fmtR } from '@/lib/format'
@@ -77,6 +77,30 @@ function SidebarRiskPeriod({ row }: { row: SidebarRiskRow }) {
   )
 }
 
+function SidebarRiskGauge({ row }: { row: SidebarRiskRow }) {
+  const { kind } = row.presentation
+  if (kind !== 'normal' && kind !== 'near' && kind !== 'triggered') {
+    return <RiskNavIcon size={ICON_MD} aria-hidden="true" />
+  }
+
+  const { progress } = row.outcome
+  // The needle follows the arc clockwise from 139° through a 262° sweep.
+  const style = {
+    '--sb-risk-arc-offset': 1 - progress,
+    '--sb-risk-needle-angle': `${139 + 262 * progress}deg`,
+  } as CSSProperties
+
+  return (
+    <svg className="sb-risk-gauge" data-empty={progress === 0} style={style}
+      width={ICON_MD} height={ICON_MD} viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeLinecap="round" aria-hidden="true">
+      <path className="sb-risk-gauge-track" d={RISK_DIAL_ARC} />
+      <path className="sb-risk-gauge-progress" d={RISK_DIAL_ARC} pathLength={1} />
+      <path className="sb-risk-gauge-needle" d="M12 12.6h5.5" />
+    </svg>
+  )
+}
+
 function SidebarRiskDisclosure({ rows, scope }: { rows: SidebarRiskRow[]; scope: RiskPeriodScope }) {
   const panelId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -131,7 +155,7 @@ function SidebarRiskDisclosure({ rows, scope }: { rows: SidebarRiskRow[]; scope:
         aria-controls={open ? panelId : undefined}
         onClick={() => setOpen(wasOpen => !wasOpen)}
       >
-        <RiskNavIcon size={ICON_MD} aria-hidden="true" />
+        <SidebarRiskGauge row={row} />
         <span className="sb-risk-reading">
           <span className="sb-risk-label">风险额度{row.presentation.kind === 'near' && ' · 接近限额'}</span>
           <span className="sb-risk-value"><span>{prefix}</span><strong>{detail}</strong></span>

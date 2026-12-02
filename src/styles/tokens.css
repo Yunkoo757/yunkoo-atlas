@@ -312,6 +312,7 @@
    */
   --text-content-strong: lch(98% 0.4 272 / 1);
   --text-content-supporting: lch(88% 0.8 272 / 1);
+  /* 列表的有效日期用于逐行扫描。缺失日期和周期使用 metadata。 */
   --text-content-scan: lch(68% 1.2 272 / 1);
   --text-content-metadata: lch(62% 1.2 272 / 1);
   --text-content-context: lch(56% 1.2 272 / 1);
@@ -369,6 +370,7 @@
   --tag-session-bg: transparent;
   --tag-session-border: transparent;
   /* 复盘诊断不是财务亏损：使用低色度砖红，与强亏损红分离。 */
+  /* 已记录的错因以暖色文字、底色和边框提示。页面通过 tag-error 角色取用。 */
   --diagnostic: lch(66% 27 35);
   --diagnostic-text: color-mix(in srgb, var(--diagnostic) 72%, var(--text-secondary));
   --diagnostic-bg: color-mix(in srgb, var(--diagnostic) 10%, transparent);

@@ -487,6 +487,46 @@ html[data-ui-settled='1'] .sb-item {
   background: var(--surface-nav-active);
 }
 
+.sb-risk-gauge-track {
+  stroke: var(--text-content-context);
+}
+
+.sb-risk-gauge-progress,
+.sb-risk-gauge-needle {
+  stroke: var(--sb-risk-ink, var(--accent-readable));
+}
+
+.sb-risk-gauge-progress {
+  stroke-width: calc(var(--icon-stroke-width) + .5);
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: var(--sb-risk-arc-offset);
+}
+
+.sb-risk-gauge-needle {
+  transform-box: view-box;
+  transform-origin: 50% 52.5%;
+  transform: rotate(var(--sb-risk-needle-angle));
+}
+
+.sb-risk-gauge[data-empty='true'] .sb-risk-gauge-progress {
+  opacity: 0;
+}
+
+.sb-risk-gauge[data-empty='true'] .sb-risk-gauge-needle {
+  stroke: var(--sb-text);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sb-risk-gauge-progress {
+    transition: stroke-dashoffset var(--motion-panel) var(--ease-out),
+      opacity var(--motion-state) var(--ease-out), stroke var(--motion-state) var(--ease-out);
+  }
+
+  .sb-risk-gauge-needle {
+    transition: transform var(--motion-panel) var(--ease-out), stroke var(--motion-state) var(--ease-out);
+  }
+}
+
 .sb-risk-reading {
   flex: 1 1 auto;
   display: grid;
