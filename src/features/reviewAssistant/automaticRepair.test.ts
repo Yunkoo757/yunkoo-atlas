@@ -164,7 +164,12 @@ export function testNormalReconciliationPreservesOpeningStopEvidenceForLaterUse(
   assert.equal(report.results[0]?.settlement.executions[0].attachedStopPrice, 60300)
   const evidence = report.results[0]
   const preview = previewBrokerCorrection(seeded, evidence, 6)
-  assert.equal(preview.executions.updated, 1)
+  assert.deepEqual(preview.fields, ['executions'])
+  assert.deepEqual(preview.executionChanges, [{
+    action: 'updated', execution: { kind: 'open', id: 'O1' },
+    fields: [{ field: 'attachedStopPrice', before: null, after: 60300 }],
+  }])
+  assert.equal(preview.after.initialStopLoss, null)
   assert.equal(plan([preview.after], [preview.after], []).previews[0]?.after.initialStopLoss, 60300)
 }
 

@@ -154,10 +154,35 @@ export function testBrokerPreviewShowsTheSameChangesTheSaveWillApply() {
   const { trades: [saved] } = applyTradeUpsertsToSlice({ trades: [current], strategies: [], symbolCatalog: [] },
     [applyBrokerResult(current, evidence, 6)], 6, 'stage')
   assert(saved && preview.fields.join(',') === 'pnl,commission,closedAt,rMultiple,reviewStatus,executions', '列出金额、时间、R、复盘和逐笔成交的真实变化')
-  assert(preview.executions.updated === 1, '逐笔变更要显示实际受影响的成交数')
+  assert(JSON.stringify(preview.executionChanges) === JSON.stringify([{
+    action: 'updated', execution: { id: '101', kind: 'open' },
+    fields: [{ field: 'commission', before: 4.8, after: 5.2 }],
+  }]), '预览定位到受影响的开仓订单并给出佣金前后值')
   assert(preview.after.pnl === saved.pnl && preview.after.closedAt === saved.closedAt &&
     preview.after.rMultiple === null && saved.rMultiple === null && saved.reviewStatus === 'unreviewed' &&
     preview.after.reviewStatus === saved.reviewStatus && saved.note === current.note, '保存和预览使用相同的结果与复盘规则')
+}
+
+export function testExecutionPreviewDistinguishesReplacedFillsAndEquivalentLabels() {
+  const evidence = readBrokerReport(combinedCsv).results[0]!
+  const verified = applyBrokerResult(base, evidence, 6)
+  const [opening, firstClose, finalClose] = evidence.settlement.executions
+  assert(opening && firstClose && finalClose, '样例需要开仓及两次平仓')
+  const current = { ...verified, settlement: { ...evidence.settlement, executions: [
+    { ...opening, at: '2026-12-02T23:11:27.000+08:00' },
+    { ...firstClose, id: 'replaced-fill' },
+    { ...finalClose, at: '2026-12-02T15:22:45.500Z', reason: 'Stop Loss' },
+  ] } }
+  const [added, updated, removed] = previewBrokerCorrection(current, evidence, 6).executionChanges
+  assert(added?.action === 'added' && added.execution.id === firstClose.id &&
+    added.fields.some(field => field.field === 'price' && field.before === null && field.after === firstClose.price),
+  '新成交单列为新增，显示来源成交价')
+  assert(updated?.action === 'updated' && updated.execution.id === finalClose.id && updated.fields.length === 1 &&
+    updated.fields[0]?.field === 'at' && updated.fields[0]?.before === '2026-12-02T15:22:45.500Z' &&
+    updated.fields[0]?.after === finalClose.at, '毫秒变化保留，等价时区及中英文止损描述不计变更')
+  assert(removed?.action === 'removed' && removed.execution.id === 'replaced-fill' &&
+    removed.fields.some(field => field.field === 'price' && field.before === firstClose.price && field.after === null),
+  '旧成交单列为移除，显示将移除的值')
 }
 
 const secondRows: Record<string, string>[] = [

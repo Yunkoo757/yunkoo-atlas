@@ -10,7 +10,7 @@ import { DisclosureIcon } from '@/icons/StateIcons'
 import { ICON_2XL, ICON_SM } from '@/icons/iconSize'
 import {
   hasCompleteBrokerOpening, previewBrokerCorrection, readBrokerReport, reconcileBrokerWeek,
-  type BrokerCorrectionField, type BrokerReport, type BrokerWeekScope,
+  type BrokerCorrectionField, type BrokerExecutionField, type BrokerReport, type BrokerWeekScope,
 } from '@/lib/brokerReconciliation'
 import { formatTradeCashPnl } from '@/lib/cashCurrency'
 import { commitBrokerReconciliation } from '@/lib/commitBrokerReconciliation'
@@ -34,11 +34,16 @@ interface WeeklyReconciliationProps {
 
 const sourceLabel: Record<TradeSettlement['source'], string> = { oanda: 'OANDA', ctrader: 'cTrader' }
 const empty = '—'
-const fieldLabel: Record<BrokerCorrectionField, string> = {
+const fieldLabel: Record<Exclude<BrokerCorrectionField, 'executions'>, string> = {
   pnl: '净盈亏', commission: '开平仓佣金', openedAt: '开仓时间', closedAt: '平仓时间', rMultiple: 'R 倍数',
   status: '交易状态', closedTradingDayKey: '平仓归属日', reviewStatus: '复盘状态', gross: '扣费前盈亏',
-  financing: '融资／隔夜利息', settlement: '券商结算', executions: '逐笔成交', cashCurrency: '盈亏币种',
+  financing: '融资／隔夜利息', settlement: '券商结算', cashCurrency: '盈亏币种',
 }
+const executionFieldLabel: Record<BrokerExecutionField, string> = {
+  at: '成交时间', quantity: '成交数量', price: '成交价', commission: '佣金',
+  attachedStopPrice: '开仓附带止损价', reason: '平仓原因',
+}
+const executionActionLabel = { added: '新增', updated: '', removed: '移除' }
 
 function settlementMoney(amount: number | null | undefined, masked: boolean, commission = false) {
   if (amount == null) return '未提供'
@@ -68,33 +73,53 @@ function correctionValue(field: Exclude<BrokerCorrectionField, 'executions'>, tr
   }
 }
 
+function executionCorrectionValue(field: BrokerExecutionField, value: string | number | null, masked: boolean): string {
+  if (value === null) return empty
+  if (typeof value === 'string') return field === 'at' ? fmtFullDateTime(value, 'second') : value
+  if (field === 'commission') return settlementMoney(value, masked, true)
+  if (field === 'quantity' && masked) return '****'
+  const formatted = fmtPrice(value)
+  return Number(formatted.replace(/,/g, '')) === value ? formatted : String(value)
+}
+
 function CorrectionPreview({ trade, preview, masked }: {
   trade: Trade
   preview: ReturnType<typeof previewBrokerCorrection>
   masked: boolean
 }) {
-  const { after, fields, executions } = preview
+  const { after, fields, executionChanges } = preview
   if (!fields.length) return <p className="weekly-reconcile-meta">当前记录已与本行账单一致。</p>
-  const executionChanges = [
-    executions.added ? '新增 ' + executions.added + ' 笔' : null,
-    executions.updated ? '更新 ' + executions.updated + ' 笔' : null,
-    executions.removed ? '移除 ' + executions.removed + ' 笔' : null,
-  ].filter(Boolean).join(' · ')
+  const tradeFields = fields.filter(field => field !== 'executions')
   return (
     <>
       <table className="weekly-reconcile-comparison" aria-label={trade.ref + ' 保存变更'}>
         <thead><tr><th scope="col">变更项</th><th scope="col">Atlas 当前</th><th scope="col">保存后</th></tr></thead>
-        <tbody>{fields.map(field => (
-          <tr key={field}>
-            <th scope="row">{fieldLabel[field]}</th>
-            <td>{field === 'executions'
-              ? (trade.settlement?.executions.length ? trade.settlement.executions.length + ' 笔' : empty)
-              : correctionValue(field, trade, masked)}</td>
-            <td><ArrowRight size={ICON_SM} aria-hidden />
-              <strong>{field === 'executions' ? executionChanges : correctionValue(field, after, masked)}</strong>
-            </td>
-          </tr>
-        ))}</tbody>
+        {tradeFields.length > 0 && (
+          <tbody>{tradeFields.map(field => (
+            <tr key={field}>
+              <th scope="row">{fieldLabel[field]}</th>
+              <td>{correctionValue(field, trade, masked)}</td>
+              <td><ArrowRight size={ICON_SM} aria-hidden /><strong>{correctionValue(field, after, masked)}</strong></td>
+            </tr>
+          ))}</tbody>
+        )}
+        {executionChanges.map(({ action, execution, fields: changes }) => (
+          <tbody key={execution.kind + ':' + execution.id}>
+            <tr className="weekly-reconcile-execution">
+              <th scope="rowgroup" colSpan={3}>
+                {executionActionLabel[action]}{execution.kind === 'open' ? '开仓成交' : '平仓成交'}
+                <span>{execution.kind === 'open' ? '订单' : '成交编号'} {execution.id}</span>
+              </th>
+            </tr>
+            {changes.map(({ field, before, after }) => (
+              <tr key={field}>
+                <th scope="row">{executionFieldLabel[field]}</th>
+                <td>{executionCorrectionValue(field, before, masked)}</td>
+                <td><ArrowRight size={ICON_SM} aria-hidden /><strong>{executionCorrectionValue(field, after, masked)}</strong></td>
+              </tr>
+            ))}
+          </tbody>
+        ))}
       </table>
       {fields.includes('rMultiple') && after.rMultiple === null && (
         <p className="weekly-reconcile-meta">缺少开仓时的风险金额，保存后 R 留空。</p>

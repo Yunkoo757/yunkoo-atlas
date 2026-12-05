@@ -474,6 +474,30 @@ const tradeFields = ['rMultiple', 'status', 'closedTradingDayKey', 'reviewStatus
 export type BrokerCorrectionField = (typeof settlementFields)[number] | (typeof tradeFields)[number] |
   'pnl' | 'cashCurrency' | 'openedAt' | 'closedAt' | 'settlement' | 'executions'
 
+const executionFields = ['at', 'quantity', 'price', 'commission', 'attachedStopPrice', 'reason'] as const
+export type BrokerExecutionField = (typeof executionFields)[number]
+type ExecutionValue = string | number | null
+export interface BrokerExecutionChange {
+  action: 'added' | 'updated' | 'removed'
+  execution: Pick<TradeExecution, 'id' | 'kind'>
+  fields: { field: BrokerExecutionField; before: ExecutionValue; after: ExecutionValue }[]
+}
+
+function executionFieldValue(fill: TradeExecution | null, field: BrokerExecutionField): ExecutionValue {
+  if (!fill) return null
+  if (field === 'reason') return fill.kind === 'close' ? tradeExecutionLabel(fill) : null
+  return fill[field] ?? null
+}
+
+function compareExecutionFields(before: TradeExecution | null, after: TradeExecution | null): BrokerExecutionChange['fields'] {
+  return executionFields.flatMap(field => {
+    const current = executionFieldValue(before, field)
+    const next = executionFieldValue(after, field)
+    const same = field === 'at' && before && after ? sameBrokerInstant(before.at, after.at) : current === next
+    return same ? [] : [{ field, before: current, after: next }]
+  })
+}
+
 export function previewBrokerCorrection(trade: Trade, evidence: BrokerResult, startHour: number) {
   const after = projectTradeUpsert(trade, applyBrokerResult(trade, evidence, startHour), startHour)
   const previous = trade.settlement
@@ -496,16 +520,16 @@ export function previewBrokerCorrection(trade: Trade, evidence: BrokerResult, st
 
   const keyOf = (fill: TradeExecution) => fill.kind + ':' + fill.id
   const oldFills = new Map(previous?.executions.map(fill => [keyOf(fill), fill]))
-  const changes = { added: 0, updated: 0, removed: 0 }
+  const executionChanges: BrokerExecutionChange[] = []
   for (const fill of settlement.executions) {
-    const old = oldFills.get(keyOf(fill))
-    if (!old) changes.added += 1
-    else if (!sameBrokerInstant(old.at, fill.at) || old.quantity !== fill.quantity || old.price !== fill.price ||
-      old.commission !== fill.commission || old.attachedStopPrice !== fill.attachedStopPrice ||
-      tradeExecutionLabel(old) !== tradeExecutionLabel(fill)) changes.updated += 1
+    const old = oldFills.get(keyOf(fill)) ?? null
+    const changes = compareExecutionFields(old, fill)
+    if (changes.length) executionChanges.push({ action: old ? 'updated' : 'added', execution: { id: fill.id, kind: fill.kind }, fields: changes })
     oldFills.delete(keyOf(fill))
   }
-  changes.removed = oldFills.size
-  if (changes.added || changes.updated || changes.removed) fields.push('executions')
-  return { after, fields, executions: changes }
+  for (const fill of oldFills.values()) {
+    executionChanges.push({ action: 'removed', execution: { id: fill.id, kind: fill.kind }, fields: compareExecutionFields(fill, null) })
+  }
+  if (executionChanges.length) fields.push('executions')
+  return { after, fields, executionChanges }
 }
