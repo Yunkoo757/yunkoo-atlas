@@ -5,6 +5,7 @@ import { useValueMotion } from '@/hooks/useValueMotion'
 import { buildWeeklyReviewHistory } from '@/lib/weeklyReviewHistory'
 import { WindowToolbarHost } from '@/components/ui/Toolbar'
 import { Button } from '@/components/ui/Button'
+import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { PerformanceDataNotice } from '@/components/PerformanceDataNotice'
 import { SaveStatusIndicator } from '@/components/SaveStatusIndicator'
 import { PopoverSurface } from '@/components/ui/PopoverSurface'
@@ -23,6 +24,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
   RotateCcw,
   X,
 } from '@/icons/appIcons'
@@ -771,13 +773,6 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
           <SaveStatusIndicator />
           {tab === 'review' ? (
             <nav className="wr-view-switch" aria-label="周期复盘视图">
-              {window.journalBridge?.isElectron && (
-                <Button variant="ghost" size="sm" onClick={() => {
-                  dispatchEvent(new CustomEvent('atlas:ai-open', {
-                    detail: { prompt: '结合本周实盘成交与历史周复盘承诺，验收上周承诺并对比本周各策略与时段表现，给出下周唯一重点行动和验收标准。' },
-                  }))
-                }}>AI 复盘初稿</Button>
-              )}
               <Button id="weekly-review-tab-year" variant="ghost" size="sm" onClick={() => changeTab('year')}>年度趋势</Button>
             </nav>
           ) : null}
@@ -853,11 +848,97 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                 />
               ) : null}
 
-              <header className="wr-page-head"><h1>本周判断</h1></header>
+              <section className="wr-metrics" data-weekly-section="facts" aria-labelledby="weekly-facts-title">
+                <header className="wr-page-head wr-overview-head">
+                  <h1 id="weekly-facts-title">本周交易</h1>
+                  <Button ref={reconcileButtonRef} variant="bordered" size="sm" onClick={() => setReconcileReviewId(review.id)}>
+                    <FileSpreadsheet size={ICON_SM} aria-hidden />核对券商账单
+                  </Button>
+                </header>
+                {metrics.tradeCount > 0 ? (
+                  <div className="wr-metric-grid">
+                    <Metric primary label="净盈亏" value={metrics.pnlCount ? fmtMoney(metrics.totalPnl, 'USD', privacyMode) : '—'} tone={privacyMode ? undefined : metrics.totalPnl > 0 ? 'positive' : metrics.totalPnl < 0 ? 'negative' : undefined} hint={metrics.pnlCount < metrics.tradeCount ? `${metrics.pnlCount}/${metrics.tradeCount} 笔含盈亏` : undefined} />
+                    <Metric label="平均 R" value={fmtR(metrics.averageR)} tone={(metrics.averageR ?? 0) > 0 ? 'positive' : (metrics.averageR ?? 0) < 0 ? 'negative' : undefined} hint={metrics.rCount < metrics.tradeCount ? `${metrics.rCount}/${metrics.tradeCount} 笔含 R` : undefined} />
+                    <Metric label="平仓交易" value={`${metrics.tradeCount}`} hint={`已复盘 ${metrics.reviewedCount} 笔`} />
+                    <Metric label="胜率" value={metrics.winRate === null ? '—' : `${metrics.winRate.toFixed(0)}%`} hint={`${metrics.winCount} 赢 · ${metrics.lossCount} 亏 · ${metrics.breakevenCount} 平`} />
+                  </div>
+                ) : <p className="wr-facts-empty">{evidenceTrades.length ? '本周暂无计入统计的平仓交易' : '本周暂无平仓交易'}</p>}
+                {resultIssueCount > 0 && (
+                  <PerformanceDataNotice
+                    key={review.id}
+                    ref={resultNoticeRef}
+                    label={`${usesCompleteSnapshot ? '完成时 ' : ''}${resultIssueCount} 笔结果未计入`}
+                    attention
+                  >
+                    {metrics.conflictCount > 0 && (
+                      <WeeklyResultIssue
+                        kind="conflict"
+                        label={`${metrics.conflictCount} 笔结果冲突`}
+                        tradeId={weekTradeSelection.conflictResultIds[0]}
+                        trades={weekTrades}
+                        detailFrom={detailFrom}
+                      />
+                    )}
+                    {metrics.pendingResultCount > 0 && (
+                      <WeeklyResultIssue
+                        kind="pending"
+                        label={`${metrics.pendingResultCount} 笔待补结果`}
+                        tradeId={weekTradeSelection.missingResultIds[0]}
+                        trades={weekTrades}
+                        detailFrom={detailFrom}
+                      />
+                    )}
+                  </PerformanceDataNotice>
+                )}
+                <div className="wr-facts-footer">
+                  {((locked && usesCompleteSnapshot) || metrics.missedCount > 0) && (
+                    <div className="wr-facts-meta">
+                      {locked && usesCompleteSnapshot && (
+                        <p className="wr-facts-date">完成周复盘时的数据{review.completedAt && ` · ${new Date(review.completedAt).toLocaleDateString('zh-CN')}`}</p>
+                      )}
+                      {metrics.missedCount > 0 && (
+                        <details className="wr-missed-summary">
+                          <DisclosureSummary>错过机会 {metrics.missedCount}</DisclosureSummary>
+                          <small>单独复盘，不计入平仓、胜率、盈亏与平均 R</small>
+                          <p>{Object.entries(metrics.missedReasonCounts)
+                            .sort((left, right) => right[1] - left[1])
+                            .map(([reason, count]) => (
+                              <span key={reason}>{MISS_REASON_META[reason as MissReason]?.label ?? '其他'} ×{count}</span>
+                            ))}</p>
+                        </details>
+                      )}
+                    </div>
+                  )}
+                  <div className="wr-document-links">
+                    {evidenceCount > 0 && (
+                      <Button ref={evidenceButtonRef} size="sm" aria-controls="weekly-trade-evidence" onClick={() => openEvidence('evidence')}>
+                        查看 {evidenceCount} 笔交易<ChevronRight size={ICON_SM} aria-hidden />
+                      </Button>
+                    )}
+                    <Button ref={riskButtonRef} size="sm" aria-controls="weekly-risk-evidence" onClick={() => openEvidence('risk')}>
+                      风控明细{usesCompleteSnapshot && review.riskSnapshot ? ` · ${getWeeklyRiskStatus(review.riskSnapshot.weeklyOutcome).label}` : ''}<ChevronRight size={ICON_SM} aria-hidden />
+                    </Button>
+                  </div>
+                </div>
+              </section>
+
               <div className="wr-workspace">
                 <div className="wr-writing">
-                  <section data-weekly-section="judgment" aria-label="本周判断">
-                    <div className="wr-editor-wrap" data-weekly-field="review-content" data-invalid={sectionHasIssue('judgment')}>
+                  <section data-weekly-section="judgment" aria-labelledby="weekly-judgment-title">
+                    <header className="wr-judgment-head">
+                      <h2 id="weekly-judgment-title">本周判断</h2>
+                      {window.journalBridge?.isElectron && (
+                        <Button variant="ghost" size="sm" onClick={() => {
+                          dispatchEvent(new CustomEvent('atlas:ai-open', {
+                            detail: { prompt: '结合本周实盘成交与历史周复盘承诺，验收上周承诺并对比本周各策略与时段表现，给出下周唯一重点行动和验收标准。' },
+                          }))
+                        }}>
+                          AI 复盘初稿
+                        </Button>
+                      )}
+                    </header>
+                    <div className="wr-editor-wrap" data-completed={locked || undefined}
+                      data-weekly-field="review-content" data-invalid={sectionHasIssue('judgment')}>
                       {!load ? <InlineStatus tone="progress" title="正在载入周复盘" compact /> : <>
                         {load.status === 'error' && <NoteLoadRecovery
                           missingImages={load.reason === 'incomplete'}
@@ -873,24 +954,6 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                           placeholder="写下本周判断，或粘贴截图…"
                         />
                       </>}
-                    </div>
-                  </section>
-
-                  <section className="wr-scores" data-weekly-section="scores" data-invalid={sectionHasIssue('scores')} aria-labelledby="weekly-score-title">
-                    <h2 id="weekly-score-title" className="wr-subheading">本周自评</h2>
-                    <div className="wr-score-grid">
-                      {SCORE_FIELDS.map(({ key, fieldId, label }) => (
-                        <div className="wr-score-row" key={key} data-weekly-field={fieldId} data-invalid={visualIssues.some((issue) => issue.fieldId === fieldId)}>
-                          <span>{label}</span>
-                          <Select
-                            ariaLabel={label}
-                            value={review[key] === null ? '' : String(review[key])}
-                            placeholder="选择评分"
-                            onValueChange={(value) => commitPatch({ [key]: Number(value) })}
-                            options={SCORE_LEVELS.map((level) => ({ value: String(level.value), label: `${level.value} · ${level.label}` }))}
-                          />
-                        </div>
-                      ))}
                     </div>
                   </section>
 
@@ -923,70 +986,22 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                   </section>
                 </div>
 
-                <aside className="wr-context" aria-label="复盘参考">
-                  <section className="wr-metrics" data-weekly-section="facts" aria-labelledby="weekly-facts-title">
-                    <h2 id="weekly-facts-title" className="wr-subheading">本周交易</h2>
-                    {metrics.tradeCount > 0 ? (
-                      <div className="wr-metric-grid">
-                        <Metric label="平仓交易" value={`${metrics.tradeCount}`} hint={`已复盘 ${metrics.reviewedCount} 笔`} />
-                        <Metric label="胜率" value={metrics.winRate === null ? '—' : `${metrics.winRate.toFixed(0)}%`} hint={`${metrics.winCount} 赢 · ${metrics.lossCount} 亏 · ${metrics.breakevenCount} 平`} />
-                        <Metric label="净盈亏" value={metrics.pnlCount ? fmtMoney(metrics.totalPnl, 'USD', privacyMode) : '—'} tone={privacyMode ? undefined : metrics.totalPnl > 0 ? 'positive' : metrics.totalPnl < 0 ? 'negative' : undefined} hint={metrics.pnlCount < metrics.tradeCount ? `${metrics.pnlCount}/${metrics.tradeCount} 笔含盈亏` : undefined} />
-                        <Metric label="平均 R" value={fmtR(metrics.averageR)} tone={(metrics.averageR ?? 0) > 0 ? 'positive' : (metrics.averageR ?? 0) < 0 ? 'negative' : undefined} hint={metrics.rCount < metrics.tradeCount ? `${metrics.rCount}/${metrics.tradeCount} 笔含 R` : undefined} />
-                      </div>
-                    ) : <p className="wr-facts-empty">{evidenceTrades.length ? '本周暂无计入统计的平仓交易' : '本周暂无平仓交易'}</p>}
-                    {locked && usesCompleteSnapshot && (
-                      <p className="wr-facts-date">完成周复盘时的数据{review.completedAt && ` · ${new Date(review.completedAt).toLocaleDateString('zh-CN')}`}</p>
-                    )}
-                    {metrics.missedCount > 0 && (
-                      <div className="wr-missed-summary">
-                        <strong>错过机会 {metrics.missedCount}</strong>
-                        <small>单独复盘，不计入平仓、胜率、盈亏与平均 R</small>
-                        <p>{Object.entries(metrics.missedReasonCounts)
-                          .sort((left, right) => right[1] - left[1])
-                          .map(([reason, count]) => (
-                            <span key={reason}>{MISS_REASON_META[reason as MissReason]?.label ?? '其他'} ×{count}</span>
-                          ))}</p>
-                      </div>
-                    )}
-                    {resultIssueCount > 0 && (
-                      <PerformanceDataNotice
-                        key={review.id}
-                        ref={resultNoticeRef}
-                        label={`${usesCompleteSnapshot ? '完成时 ' : ''}${resultIssueCount} 笔结果未计入`}
-                        attention
-                      >
-                        {metrics.conflictCount > 0 && (
-                          <WeeklyResultIssue
-                            kind="conflict"
-                            label={`${metrics.conflictCount} 笔结果冲突`}
-                            tradeId={weekTradeSelection.conflictResultIds[0]}
-                            trades={weekTrades}
-                            detailFrom={detailFrom}
+                <aside className="wr-context" aria-label="自评与上次行动">
+                  <section className="wr-scores" data-weekly-section="scores" data-invalid={sectionHasIssue('scores')} aria-labelledby="weekly-score-title">
+                    <h2 id="weekly-score-title" className="wr-subheading">本周自评</h2>
+                    <div className="wr-score-grid">
+                      {SCORE_FIELDS.map(({ key, fieldId, label }) => (
+                        <div className="wr-score-row" key={key} data-weekly-field={fieldId} data-invalid={visualIssues.some((issue) => issue.fieldId === fieldId)}>
+                          <span>{label}</span>
+                          <Select
+                            ariaLabel={label}
+                            value={review[key] === null ? '' : String(review[key])}
+                            placeholder="选择评分"
+                            onValueChange={(value) => commitPatch({ [key]: Number(value) })}
+                            options={SCORE_LEVELS.map((level) => ({ value: String(level.value), label: `${level.value} · ${level.label}` }))}
                           />
-                        )}
-                        {metrics.pendingResultCount > 0 && (
-                          <WeeklyResultIssue
-                            kind="pending"
-                            label={`${metrics.pendingResultCount} 笔待补结果`}
-                            tradeId={weekTradeSelection.missingResultIds[0]}
-                            trades={weekTrades}
-                            detailFrom={detailFrom}
-                          />
-                        )}
-                      </PerformanceDataNotice>
-                    )}
-                    <div className="wr-document-links">
-                      {evidenceCount > 0 && (
-                        <Button ref={evidenceButtonRef} size="sm" aria-controls="weekly-trade-evidence" onClick={() => openEvidence('evidence')}>
-                          查看 {evidenceCount} 笔交易<ChevronRight size={ICON_SM} aria-hidden />
-                        </Button>
-                      )}
-                      <Button ref={riskButtonRef} size="sm" aria-controls="weekly-risk-evidence" onClick={() => openEvidence('risk')}>
-                        风控明细{usesCompleteSnapshot && review.riskSnapshot ? ` · ${getWeeklyRiskStatus(review.riskSnapshot.weeklyOutcome).label}` : ''}<ChevronRight size={ICON_SM} aria-hidden />
-                      </Button>
-                      <Button ref={reconcileButtonRef} size="sm" onClick={() => setReconcileReviewId(review.id)}>
-                        核对券商账单<ChevronRight size={ICON_SM} aria-hidden />
-                      </Button>
+                        </div>
+                      ))}
                     </div>
                   </section>
 
@@ -1163,9 +1178,11 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   )
 }
 
-function Metric({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: 'positive' | 'negative' }) {
+function Metric({ label, value, hint, tone, primary }: {
+  label: string; value: string; hint?: string; tone?: 'positive' | 'negative'; primary?: boolean
+}) {
   const numberRef = useValueMotion<HTMLElement>(value)
-  const body = <div className="wr-metric"><span>{label}</span><strong ref={numberRef} className={tone ? `is-${tone}` : ''}>{value}</strong></div>
+  const body = <div className="wr-metric" data-primary={primary || undefined}><span>{label}</span><strong ref={numberRef} className={tone ? `is-${tone}` : ''}>{value}</strong></div>
   return hint ? <Tooltip content={hint} label={`${label} ${value}，${hint}`} focusable>{body}</Tooltip> : body
 }
 

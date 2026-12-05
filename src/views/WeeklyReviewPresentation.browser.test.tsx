@@ -92,6 +92,7 @@ async function run(): Promise<void> {
     const contentRect = content.getBoundingClientRect()
     assert(Math.abs(pageHeadRect.left - contentRect.left) < 1, '页头与正文左轨没有对齐')
     assert(Math.abs(pageHeadRect.width - contentRect.width) < 1, '页头与正文宽度没有对齐')
+    assert(content.scrollWidth <= content.clientWidth + 1, '完成态正文不得越出阅读轨道')
     const elevatedSections = [...document.querySelectorAll<HTMLElement>('.wr-section')].filter((section) => {
       const style = getComputedStyle(section)
       return style.borderTopWidth !== '0px' && style.borderRadius !== '0px'

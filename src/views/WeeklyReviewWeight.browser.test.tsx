@@ -30,6 +30,10 @@ async function run() {
     await waitFor(() => Boolean(document.querySelector('.wr-evidence-toggle')), '大量证据缺少展开入口')
     assert(document.querySelectorAll('.wr-trade-row').length === 1, '默认应突出已标记证据')
     const documentBefore = document.querySelector('.wr-editor-wrap')!.getBoundingClientRect()
+    const overview = document.querySelector('.wr-metrics')!
+    const reconcile = overview.querySelector<HTMLButtonElement>('.wr-overview-head button')
+    assert(reconcile?.textContent?.includes('核对券商账单'), '账单核对必须直接位于本周交易概览标题旁')
+    assert(overview.getBoundingClientRect().bottom < documentBefore.top, '交易概览必须出现在正文之前')
     assert(!document.querySelector('.wr-section-nav'), '默认页面不得保留多层章节导航')
     const evidence = document.querySelector<HTMLDetailsElement>('.wr-disclosure:has([data-weekly-section="evidence"])')!
     assert(!evidence.open, '交易明细默认按需展开')
