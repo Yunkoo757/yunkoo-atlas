@@ -20,6 +20,14 @@ export interface ReviewActionPreview {
 }
 
 type ReviewActionState = Pick<ReturnType<typeof useStore.getState>, 'librarySession' | 'weeklyReviews' | 'liveStages'>
+type WeekendFields = Pick<WeeklyReview, 'contentHtml' | 'commitmentText' | 'commitmentCriteria'>
+
+export interface WeekendReviewPreview {
+  target: ReviewAssistantTarget
+  reportTrades: ReturnType<typeof useStore.getState>['trades']
+  before: WeekendFields
+  after: WeekendFields
+}
 
 function getOwnedReview(state: ReviewActionState, target: ReviewAssistantTarget): WeeklyReview | undefined {
   if (state.librarySession !== target.librarySession) throw new Error('资料库已切换，请重新打开复盘助手。')
@@ -64,23 +72,18 @@ export function previewReviewAction(state: ReviewActionState, target: ReviewAssi
   return { target, reviewId: review?.id ?? null, before, addition, after, status: review?.status ?? 'new' }
 }
 
-/** Apply only the two reviewed fields, preserving the review's status, evidence and frozen metrics. */
-async function writeReviewAction(
-  target: ReviewAssistantTarget, expectedId: string | null, before: ReviewActionDraft, after: ReviewActionDraft,
-  expectedStatus?: ReviewActionPreview['status'],
-): Promise<string> {
+async function writeReviewPatch(target: ReviewAssistantTarget, patch: (
+  state: ReturnType<typeof useStore.getState>, current: WeeklyReview | undefined,
+) => Partial<WeekendFields>): Promise<string> {
   const storage = getStorage()
   const { id } = await commitSnapshotBatch({
     source: 'ReviewAssistant', beforeCommit: flushStorageBeforeCutover, persist: snapshot => storage.saveSnapshot(snapshot),
   }, async writer => {
     const revision = capturePersistedStateRevision()
     const current = getOwnedReview(revision.state, target)
-    if ((current?.id ?? null) !== expectedId || !sameFields(readFields(current), before) ||
-      (expectedStatus && (current?.status ?? 'new') !== expectedStatus)) {
-      throw new Error('下周行动或复盘状态已变化，请重新查看预览后再确认。')
-    }
+    const changes = patch(revision.state, current)
     const base = current ?? createWeeklyReview(target.weekStart, target.stageId)
-    const updated = { ...base, commitmentText: after.action, commitmentCriteria: after.criteria, updatedAt: new Date().toISOString() }
+    const updated = { ...base, ...changes, updatedAt: new Date().toISOString() }
     const weeklyReviews = current
       ? revision.state.weeklyReviews.map(item => item.id === updated.id ? updated : item)
       : [...revision.state.weeklyReviews, updated]
@@ -94,6 +97,31 @@ async function writeReviewAction(
     return { result: { id: updated.id } }
   })
   return id
+}
+
+/** Apply only the two reviewed fields, preserving the review's status, evidence and frozen metrics. */
+function writeReviewAction(
+  target: ReviewAssistantTarget, expectedId: string | null, before: ReviewActionDraft, after: ReviewActionDraft,
+  expectedStatus?: ReviewActionPreview['status'],
+): Promise<string> {
+  return writeReviewPatch(target, (_state, current) => {
+    if ((current?.id ?? null) !== expectedId || !sameFields(readFields(current), before) ||
+      (expectedStatus && (current?.status ?? 'new') !== expectedStatus)) {
+      throw new Error('下周行动或复盘状态已变化，请重新查看预览后再确认。')
+    }
+    return { commitmentText: after.action, commitmentCriteria: after.criteria }
+  })
+}
+
+export function saveWeekendReviewDraft({ target, reportTrades, before, after }: WeekendReviewPreview): Promise<string> {
+  return writeReviewPatch(target, (state, current) => {
+    if (current?.status === 'completed' || state.trades !== reportTrades ||
+      (current?.contentHtml ?? '') !== before.contentHtml ||
+      (current?.commitmentText ?? '') !== before.commitmentText || (current?.commitmentCriteria ?? '') !== before.commitmentCriteria) {
+      throw new Error('交易或周复盘内容已变化，请重新核对账单和草稿。')
+    }
+    return { contentHtml: after.contentHtml, commitmentText: after.commitmentText, commitmentCriteria: after.commitmentCriteria }
+  })
 }
 
 export function appendReviewAction(preview: ReviewActionPreview): Promise<string> {

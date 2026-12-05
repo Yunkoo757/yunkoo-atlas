@@ -82,6 +82,7 @@ export interface WeeklyTradesEvidence {
   usdNet: number | null
   usdCount: number
   averageR: number | null
+  winRate?: number | null
   rCount: number
   unresolved: number
   largestLossR: number | null
@@ -118,6 +119,7 @@ export interface WorkbenchEvidence {
   missed: number
   usdNet: number | null
   averageR: number | null
+  winRate?: number | null
   readiness: WeeklyReadinessEvidence
 }
 

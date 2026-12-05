@@ -2,7 +2,7 @@ import type { ReviewAnswer, ReviewAnswerBlock, ReviewProposedAction } from './co
 import type {
   AgentContentPart, AgentExecutionMode, AgentMessage, AgentStepRequest, AgentStepResponse, AgentThinkingMode, RichReviewAnswer,
 } from './agentContracts'
-import type { AssistantContext } from './conversationEvidence'
+import type { AssistantContext, AssistantScope } from './conversationEvidence'
 import {
   ASSISTANT_AGENT_TOOLS, executeAssistantTool, TOOL_STEP_LABELS,
   type ToolExecutionEnv, type ToolExecutionSideEffects,
@@ -10,6 +10,8 @@ import {
 import { executeAgentActionPlan, type AgentActionPlan, type AgentExecutionReceipt } from './agentActionPlan'
 import { buildTraderMemorySummary } from './traderMemory'
 import { hasStopLineEvidence, stopLineDraft } from './stopLinePolicy'
+import { answerDirectAgentMetric, filterModelFinancialClaims } from './verifiedAgentFacts'
+import { weekEndFor } from '@/data/weeklyReviews'
 
 const MAX_TOOL_ROUNDS = 10
 
@@ -18,6 +20,7 @@ export interface AgentLoopParams {
   question: string
   scopeLabel: string
   context: AssistantContext
+  scope?: AssistantScope
   history: { question: string; answer: string }[]
   customPrompt?: string
   playbook?: string
@@ -93,9 +96,21 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   mergedContext: AssistantContext
 }> {
   const {
-    requestId, question, scopeLabel, context, history, customPrompt, playbook, visionImages,
+    requestId, question, scopeLabel, context, scope, history, customPrompt, playbook, visionImages,
     thinkingMode = 'fast', executionMode = 'confirm', env, callStep, onProgress, isAborted,
   } = params
+
+  if (isAborted()) throw new Error('已取消本次提问。')
+  const exact = !visionImages?.length ? answerDirectAgentMetric(question, context) : undefined
+  if (exact) return { answer: { blocks: [exact], actions: [] }, mergedContext: context }
+
+  const offeredRecords = context.records.slice(0, 14)
+  const scopedEnv: ToolExecutionEnv = scope?.kind === 'week'
+    ? { ...env, readScope: { stageId: scope.target.stageId, fromDay: scope.target.weekStart,
+        toDay: weekEndFor(scope.target.weekStart), symbol: scope.symbol || undefined } }
+    : scope?.kind === 'workbench' && scope.visibleIds
+      ? { ...env, readScope: { recordIds: (context.auditedTrades?.map(trade => trade.id) ?? scope.visibleIds) } }
+      : env
 
   const memorySummary = buildTraderMemorySummary({
     trades: env.trades,
@@ -123,7 +138,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       selectedRefs.length ? `用户在列表页当前勾选中的记录（共 ${selectedRefs.length} 条）：${selectedRefs.join('、')}` : '',
       `当前权限模式：${executionMode === 'auto-light' ? '高效模式（L1 轻量可逆操作自动执行并附带撤销回执；L2 操作需确认）' : '确认模式（所有写操作均汇总至执行计划卡待确认）'}`,
       `默认上下文摘要：${JSON.stringify(context.summary)}`,
-      `范围内代表性样本（共 ${context.eligibleCount} 条，当前列出 ${context.records.length} 条）：${JSON.stringify(context.records.slice(0, 14))}`,
+      `范围内代表性样本（共 ${context.eligibleCount} 条，当前列出 ${offeredRecords.length} 条）：${JSON.stringify(offeredRecords)}`,
     ].filter(Boolean).join('\n'),
     customPrompt ? `用户自定义诊断偏好：\n${customPrompt}` : '',
     '完成所有必要的查库和 `plan_*` 规划后，用清晰简洁的中文总结你的发现与已规划好的操作。如需给出单条周复盘行动草稿或追问建议，可返回 JSON：{"blocks":[{"title":"结论","text":"正文","evidence":["TRD-368"]}],"actions":[{"action":"行动","criteria":"验收标准","evidence":["TRD-368"]}],"followUps":["直接可发送的追问"]}。若已通过 `plan_*` 工具生成执行计划，actions 保持空数组避免重复。',
@@ -182,7 +197,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
         output = JSON.stringify({ error: '重复调用了相同参数的工具，请基于已有结果继续下一步或直接总结回复。' })
       } else {
         seenSignatures.add(signature)
-        output = executeAssistantTool(call.function.name, call.function.arguments, env, sideEffects)
+        output = executeAssistantTool(call.function.name, call.function.arguments, scopedEnv, sideEffects)
       }
       messages.push({
         role: 'tool',
@@ -208,22 +223,15 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     aliasByDisplayRef.set(key, alias)
     return alias
   }
-  for (const trade of sideEffects.referencedTrades) registerTrade(trade)
-
-  const mentionedTokens = [...new Set((finalText.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []).map(s => s.toUpperCase()))]
-  for (const token of mentionedTokens) {
-    if (!aliasByDisplayRef.has(token)) {
-      const found = env.trades.find(t => !t.deletedAt && t.ref.toUpperCase() === token)
-      if (found) registerTrade(found)
-    }
-  }
+  const offeredAliases = new Set(offeredRecords.map(row => row.ref))
+  for (const trade of sideEffects.referencedTrades) offeredAliases.add(registerTrade(trade))
 
   const resolveRefs = (rawRefs: string[] | undefined, text: string): string[] => {
     const out: string[] = []
     const add = (token: string) => {
       const upper = token.toUpperCase()
       const alias = mergedTradesByAlias[token] ? token : aliasByDisplayRef.get(upper)
-      if (alias && !out.includes(alias) && out.length < 12) out.push(alias)
+      if (alias && offeredAliases.has(alias) && !out.includes(alias) && out.length < 12) out.push(alias)
     }
     for (const r of rawRefs ?? []) add(r)
     for (const m of text.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []) add(m)
@@ -253,6 +261,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       evidence: resolveRefs([], `${b.title ?? ''} ${b.text}`),
     }))
   }
+  blocks = blocks.map(block => filterModelFinancialClaims(block, offeredRecords))
 
   if (hasStopLineEvidence(context.summary) && /停做线|连亏|重进/.test(question) && actions.length) {
     const stopRefs = context.records.filter(r => r.afterStop).map(r => r.ref).slice(0, 8)

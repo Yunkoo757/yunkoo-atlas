@@ -22,7 +22,7 @@ export function buildWeeklyDiagnosis(trades: Trade[], scope: ReviewDiagnosisScop
   const evidence: WeeklyTradesEvidence = {
     type: 'weekly-trades', weekStart: scope.weekStart, closed: selection.trades.length, missed: missed.length,
     usdNet: metrics.pnlCount ? metrics.totalPnl : null, usdCount: metrics.pnlCount,
-    averageR: metrics.averageR, rCount: metrics.rCount,
+    averageR: metrics.averageR, rCount: metrics.rCount, winRate: metrics.winRate,
     unresolved: metrics.conflictCount + metrics.pendingResultCount, largestLossR: largestLoss?.rMultiple ?? null,
     reentry: makeReentryDraftEvidence(scope, { ...reentry, closed: selection.trades.length }),
   }

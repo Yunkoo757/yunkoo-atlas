@@ -7,6 +7,8 @@ import type { BacktestProject } from '@/lib/backtestProjects'
 import { resolveTradeCashCurrencyFact } from '@/lib/cashCurrency'
 import { fmtPrice } from '@/lib/format'
 import { listHistoricalTags, previewTagRename } from '@/lib/tagLibrary'
+import { getTradingDayKey } from '@/lib/periods'
+import { closedTradingDayKey } from '@/lib/riskBudget'
 import { isExecutedClosed, isMissed } from '@/lib/tradeStatus'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
 import { resolveTradeTruth } from '@/lib/tradeTruth'
@@ -373,6 +375,7 @@ export interface ToolExecutionEnv {
   selectedIds?: readonly string[]
   librarySession: number
   stageId: string
+  readScope?: { stageId?: string; fromDay?: string; toDay?: string; symbol?: string; recordIds?: readonly string[] }
   currentTradingDayKey: string
   startHour: number
   legacyCurrency: LegacyCashCurrencyAssumption | null
@@ -447,6 +450,18 @@ export function executeAssistantTool(
   const strategyNames = new Map(env.strategies.map(s => [s.id, s.name]))
   const activeTrades = env.trades.filter(trade => !trade.deletedAt)
   const tradeByRef = new Map(activeTrades.map(t => [t.ref.toUpperCase(), t]))
+  const readScope = env.readScope
+  const visibleIds = readScope?.recordIds ? new Set(readScope.recordIds) : undefined
+  const stageId = readScope?.stageId ?? env.stageId
+  const readTradingDay = (trade: Trade) => closedTradingDayKey(trade, env.startHour) ??
+    getTradingDayKey(new Date(trade.openedAt), env.startHour)
+  const inReadScope = (trade: Trade) => (
+    (!visibleIds || visibleIds.has(trade.id)) &&
+    (!readScope?.stageId || (trade.tradeKind === 'live' && trade.liveStageId === readScope.stageId)) &&
+    (!readScope?.fromDay || readTradingDay(trade) >= readScope.fromDay) &&
+    (!readScope?.toDay || readTradingDay(trade) <= readScope.toDay) &&
+    (!readScope?.symbol || trade.symbol.toUpperCase() === readScope.symbol.toUpperCase())
+  )
 
   const findStrategyByName = (keyword?: string) => {
     if (!keyword?.trim()) return undefined
@@ -494,8 +509,9 @@ export function executeAssistantTool(
     let matched = activeTrades.filter(trade => {
       if (selectedOnly && !selectedSet.has(trade.id)) return false
       if (kind !== 'all' && trade.tradeKind !== kind) return false
-      if (trade.tradeKind === 'live' && kind === 'live' && trade.liveStageId !== env.stageId) return false
+      if (!visibleIds && trade.tradeKind === 'live' && kind === 'live' && trade.liveStageId !== stageId) return false
       const day = tradeDayKey(trade)
+      if (!inReadScope(trade)) return false
       if (fromDay && day < fromDay) return false
       if (toDay && day > toDay) return false
       if (!matchSymbol(trade, symbol)) return false
@@ -534,8 +550,10 @@ export function executeAssistantTool(
     const groupBy = typeof args.groupBy === 'string' ? args.groupBy : 'none'
 
     const pool = activeTrades.filter(trade => {
-      if (trade.tradeKind !== 'live' || trade.liveStageId !== env.stageId) return false
+      if (visibleIds ? (trade.tradeKind !== 'live' && trade.tradeKind !== 'paper')
+        : trade.tradeKind !== 'live' || trade.liveStageId !== stageId) return false
       const day = tradeDayKey(trade)
+      if (!inReadScope(trade)) return false
       if (fromDay && day < fromDay) return false
       if (toDay && day > toDay) return false
       if (!matchSymbol(trade, symbol)) return false
@@ -617,9 +635,14 @@ export function executeAssistantTool(
       return JSON.stringify({ error: `未找到编号 ${ref}`, hint: '请先调用 query_trades 获取准确编号。' })
     }
     sideEffects.referencedTrades.push(trade)
-    const prices = tradePriceEvidence(trade)
-    const position = tradePositionEvidence(trade)
-    const times = recordedReentryTimes(trade)
+    const original = trade.tradeKind === 'case' && activeTrades.find(item => item.id === trade.sourceTradeId && item.tradeKind !== 'case')
+    const execution = original || trade
+    const prices = tradePriceEvidence(execution)
+    const position = tradePositionEvidence(trade, original || undefined)
+    const times = recordedReentryTimes(execution)
+    const truth = resolveTradeTruth(execution)
+    const verifiedResult = (trade.tradeKind !== 'case' || Boolean(original)) && truth.isResultComplete && !truth.hasConflict
+    const usdEligible = resolveTradeCashCurrencyFact(execution).isUsdEligible
     const plainNote = stripNoteToPlainText(trade.note).trim().slice(0, 1200)
     const imageIds = extractTradeAssetIds(trade.note)
     return JSON.stringify({
@@ -633,10 +656,10 @@ export function executeAssistantTool(
       session: getTradeSessionMeta(trade)?.label ?? null,
       openedAt: times.openedAt,
       closedAt: times.closedAt,
-      netUsd: resolveTradeCashCurrencyFact(trade).isUsdEligible ? trade.pnl : null,
-      rMultiple: trade.rMultiple,
-      commissionUsd: trade.settlement?.commission ?? null,
-      plannedRiskUsd: trade.openingRisk?.amountUsd ?? null,
+      netUsd: verifiedResult && usdEligible ? execution.pnl : null,
+      rMultiple: verifiedResult ? execution.rMultiple : null,
+      commissionUsd: verifiedResult && execution.settlement?.currency === 'USD' ? execution.settlement.commission ?? null : null,
+      plannedRiskUsd: execution.openingRisk?.amountUsd ?? null,
       position,
       prices: {
         brokerEntry: prices.brokerEntry !== null ? fmtPrice(prices.brokerEntry) : null,
@@ -647,7 +670,7 @@ export function executeAssistantTool(
         actualStopPips: prices.actualStopPips,
         quoteStopPoints: prices.quoteStopPoints ?? null,
       },
-      journal: journalFacts(trade),
+      journal: journalFacts(trade, original || undefined),
       noteText: plainNote || null,
       imageCount: imageIds.length,
     })
@@ -656,13 +679,13 @@ export function executeAssistantTool(
   if (name === 'get_weekly_reviews') {
     const limit = Math.min(8, Math.max(1, typeof args.limit === 'number' ? Math.round(args.limit) : 4))
     const reviews = env.weeklyReviews
-      .filter(r => r.liveStageId === env.stageId && !r.legacyPeriodQuarantine)
+      .filter(r => r.liveStageId === stageId && !r.legacyPeriodQuarantine)
       .sort((a, b) => b.weekStart.localeCompare(a.weekStart))
       .slice(0, limit)
     const verifications = verifyRecentCommitments({
       trades: env.trades,
       weeklyReviews: env.weeklyReviews,
-      stageId: env.stageId,
+      stageId,
       currentTradingDayKey: env.currentTradingDayKey,
       startHour: env.startHour,
       limit,
@@ -696,8 +719,9 @@ export function executeAssistantTool(
       if (strategyName && matchStrategy(item, strategyName)) score += 3
       if (side && item.side === side) score += 1
       const plain = stripNoteToPlainText(item.note).toLowerCase()
+      const original = stripNoteToPlainText(item.sourceNoteHtml ?? '').toLowerCase()
       const allTags = [...(item.tags ?? []), ...(item.mistakeTags ?? [])].join(' ').toLowerCase()
-      if (keyword && (plain.includes(keyword) || allTags.includes(keyword))) score += 4
+      if (keyword && (plain.includes(keyword) || original.includes(keyword) || allTags.includes(keyword))) score += 4
       return { item, score }
     })
       .filter(entry => entry.score > 0 || (!symbol && !strategyName && !keyword))
@@ -714,6 +738,7 @@ export function executeAssistantTool(
         tags: item.tags ?? [],
         mistakeTags: item.mistakeTags ?? [],
         noteExcerpt: stripNoteToPlainText(item.note).trim().slice(0, 320),
+        sourceExcerpt: stripNoteToPlainText(item.sourceNoteHtml ?? '').trim().slice(0, 320) || null,
         imageCount: extractTradeAssetIds(item.note).length,
       })),
     })

@@ -2,13 +2,19 @@ import { createQuickNote, type QuickNote } from '@/data/quickNotes'
 import type { Conviction, MissReason, ReviewStatus, Trade, TradeSide } from '@/data/trades'
 import { createWeeklyReview, formatWeeklyReviewRange, weekEndFor, type WeeklyReview } from '@/data/weeklyReviews'
 import { commitTagLibraryChange } from '@/lib/commitTagLibraryChange'
+import { commitSnapshotBatch, DurableStorePublishError } from '@/lib/committedPublish'
 import { previewTagRename } from '@/lib/tagLibrary'
 import type { TagKind } from '@/lib/tags'
 import { stageContainsWeeklyReviewPeriod } from '@/lib/weeklyReviewPeriod'
+import { flushStorageBeforeCutover } from '@/storage/cutover'
 import { flushPersistNow } from '@/storage/persist'
+import { getStorage } from '@/storage/provider'
 import { getJournalBridge } from '@/storage/runtime'
+import { pickPersisted } from '@/storage/snapshotProjection'
+import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/store/persistedRevision'
 import { useStore } from '@/store/useStore'
 import { RECORD_ACTION_SAVED } from './contracts'
+import { agentUndoDelta, agentUndoState, applyAgentUndo, type AgentUndoDelta } from './agentUndo'
 
 export type AgentActionRiskLevel = 'L1' | 'L2'
 
@@ -139,13 +145,8 @@ export interface AgentExecutionReceipt {
   createdQuickNoteIds: string[]
   /** 仅保存本轮涉及变更前的回滚状态，不持久化进 localStorage */
   rollback?: {
-    trades: Trade[]
-    weeklyReviews: WeeklyReview[]
-    quickNotes: QuickNote[]
-    starredIds: string[]
-    tagPresets: string[]
-    mistakeTagPresets: string[]
-    previousPlaybook?: string
+    deltas: AgentUndoDelta[]
+    playbook?: { before: string; after: string }
     hasTagRename?: boolean
   }
 }
@@ -189,7 +190,7 @@ function mergeTags(existing: readonly string[] | undefined, add?: readonly strin
   return merged
 }
 
-/** 原子执行用户已选（或 L1 自动模式）的 Agent 操作计划，返回带整批撤销能力的回执。 */
+/** 执行用户已选的 Agent 操作，并记录本批可撤销的变更。 */
 export async function executeAgentActionPlan(
   plan: AgentActionPlan,
   selectedIds: readonly string[],
@@ -203,15 +204,12 @@ export async function executeAgentActionPlan(
   const items = plan.items.filter(item => chosenSet.has(item.id))
   if (!items.length) throw new Error('请至少勾选一项要执行的操作。')
 
-  const rollback = {
-    trades: stateBefore.trades.map(t => ({ ...t })),
-    weeklyReviews: stateBefore.weeklyReviews.map(r => ({ ...r })),
-    quickNotes: stateBefore.quickNotes.map(n => ({ ...n })),
-    starredIds: [...stateBefore.starredIds],
-    tagPresets: [...stateBefore.tagPresets],
-    mistakeTagPresets: [...stateBefore.mistakeTagPresets],
-    previousPlaybook: options.currentPlaybook,
-    hasTagRename: false,
+  const rollback: NonNullable<AgentExecutionReceipt['rollback']> = { deltas: [] }
+  let undoStart = agentUndoState(stateBefore)
+  const recordUndoSegment = () => {
+    const end = agentUndoState(useStore.getState())
+    rollback.deltas.push(agentUndoDelta(undoStart, end))
+    undoStart = end
   }
 
   const summaryLines: string[] = []
@@ -222,6 +220,7 @@ export async function executeAgentActionPlan(
 
   for (const item of items) {
     const state = useStore.getState()
+    if (state.librarySession !== plan.librarySession) throw new Error('资料库已切换，请重新生成执行计划。')
     const payload = item.payload
 
     if (payload.kind === 'update_trades') {
@@ -344,6 +343,7 @@ export async function executeAgentActionPlan(
 
     if (payload.kind === 'fill_weekly_review') {
       const existing = state.weeklyReviews.find(r => r.weekStart === payload.weekStart && r.liveStageId === payload.stageId && !r.legacyPeriodQuarantine)
+      if (existing?.status === 'completed') throw new Error('本周复盘已完成，请重新打开后再更新草稿。')
       if (!existing) {
         const stage = state.liveStages.find(s => s.id === payload.stageId)
         if (!stage || !stageContainsWeeklyReviewPeriod(stage, payload.weekStart, weekEndFor(payload.weekStart))) {
@@ -393,6 +393,7 @@ export async function executeAgentActionPlan(
       const preview = previewTagRename(useStore.getState(), payload.tagKind, payload.from, payload.to)
       await commitTagLibraryChange({ type: 'rename', preview }, plan.librarySession)
       rollback.hasTagRename = true
+      undoStart = agentUndoState(useStore.getState())
       summaryLines.push(`已合并/重命名标签「${payload.from} → ${payload.to}」`)
       continue
     }
@@ -439,17 +440,27 @@ export async function executeAgentActionPlan(
     if (payload.kind === 'update_playbook') {
       const api = getJournalBridge()?.reviewAssistant
       if (!api?.savePlaybook) throw new Error('当前环境无法保存交易系统手册。')
-      const prev = options.currentPlaybook?.trim() ?? ''
+      recordUndoSegment()
+      const settings = await api.getSettings()
+      if (!settings.ok) throw new Error(settings.error)
+      const prev = settings.value.playbook?.trim() ?? ''
+      const expected = rollback.playbook?.after ?? options.currentPlaybook?.trim() ?? ''
+      if (prev !== expected || useStore.getState().librarySession !== plan.librarySession) {
+        throw new Error('交易系统手册或资料库已变化，请重新预览。')
+      }
       const nextText = payload.mode === 'replace'
         ? payload.content.trim()
         : (prev ? `${prev}\n${payload.content.trim()}` : payload.content.trim())
       const reply = await api.savePlaybook(nextText)
       if (!reply.ok) throw new Error(reply.error)
+      rollback.playbook = { before: rollback.playbook?.before ?? prev, after: nextText }
+      undoStart = agentUndoState(useStore.getState())
       summaryLines.push(payload.mode === 'replace' ? '已更新交易系统手册（Playbook）' : '已将新规则记入交易系统手册（Playbook）')
       continue
     }
   }
 
+  if (!rollback.hasTagRename) recordUndoSegment()
   if (storeMutated) {
     await flushPersistNow()
     if (typeof window !== 'undefined') {
@@ -473,29 +484,67 @@ export async function executeAgentActionPlan(
   }
 }
 
-/** 整批撤销由 Agent 执行的变更（还原交易、周复盘、随记、星标、重点案例与 Playbook）。 */
+/** 先核对本批改动的值，其他记录和字段继续使用当前值。 */
 export async function undoAgentActionPlan(receipt: AgentExecutionReceipt): Promise<void> {
   if (!receipt.rollback) throw new Error('该历史批次不支持撤销（已超出本次运行会话）。')
-  const state = useStore.getState()
-  if (state.librarySession !== receipt.librarySession) {
-    throw new Error('资料库已切换，无法撤销该批次。')
-  }
   if (receipt.rollback.hasTagRename) {
     throw new Error('含全局标签合并的批次请在设置页标签库中核对或通过备份恢复。')
   }
-  useStore.setState({
-    trades: receipt.rollback.trades,
-    weeklyReviews: receipt.rollback.weeklyReviews,
-    quickNotes: receipt.rollback.quickNotes,
-    starredIds: receipt.rollback.starredIds,
-    tagPresets: receipt.rollback.tagPresets,
-    mistakeTagPresets: receipt.rollback.mistakeTagPresets,
-  })
-  await flushPersistNow()
-  if (receipt.rollback.previousPlaybook !== undefined) {
-    const api = getJournalBridge()?.reviewAssistant
-    if (api?.savePlaybook) {
-      await api.savePlaybook(receipt.rollback.previousPlaybook)
+  if (receipt.undone) return
+  const { deltas, playbook } = receipt.rollback
+  const restore = (state: ReturnType<typeof useStore.getState>) => {
+    if (state.librarySession !== receipt.librarySession) throw new Error('资料库已切换，无法撤销该批次。')
+    return applyAgentUndo(agentUndoState(state), deltas)
+  }
+  const bridge = getJournalBridge()
+  if (!bridge) {
+    if (playbook) throw new Error('当前环境无法撤销交易系统手册。')
+    useStore.setState(restore(useStore.getState()))
+    await flushPersistNow()
+    return
+  }
+  const storage = getStorage()
+  const api = bridge.reviewAssistant
+  const savePlaybook = api?.savePlaybook
+  let playbookReverted = false
+  try {
+    await commitSnapshotBatch({
+      source: 'ReviewAssistant', beforeCommit: flushStorageBeforeCutover, persist: snapshot => storage.saveSnapshot(snapshot),
+    }, async writer => {
+      const revision = capturePersistedStateRevision()
+      const next = restore(revision.state)
+      if (playbook) {
+        if (!api || !savePlaybook) throw new Error('当前环境无法撤销交易系统手册。')
+        const settings = await api.getSettings()
+        if (!settings.ok) throw new Error(settings.error)
+        if ((settings.value.playbook?.trim() ?? '') !== playbook.after) throw new Error('交易系统手册后来有改动，请手动核对。')
+        if (!hasSamePersistedStateRevision(revision, capturePersistedStateRevision())) throw new Error('资料已变化，请重新核对。')
+        const reply = await savePlaybook(playbook.before)
+        if (!reply.ok) throw new Error(reply.error)
+        playbookReverted = true
+      }
+      await writer.commit(pickPersisted({ ...revision.state, ...next }, revision.shortcutBindings))
+      const latest = capturePersistedStateRevision()
+      if (!hasSamePersistedStateRevision(revision, latest)) {
+        await writer.compensate(pickPersisted(latest.state, latest.shortcutBindings))
+        throw new Error('保存期间资料已变化，请重新核对。')
+      }
+      writer.publish(() => useStore.setState(next))
+      return { result: {} }
+    })
+  } catch (error) {
+    if (playbook && api && savePlaybook && playbookReverted && !(error instanceof DurableStorePublishError)) {
+      const currentSettings = await api.getSettings()
+      if (currentSettings.ok && (currentSettings.value.playbook?.trim() ?? '') === playbook.before) {
+        const recovered = await savePlaybook(playbook.after)
+        if (!recovered.ok) throw new Error('撤销未能完整保存，请在设置中核对交易系统手册。')
+      }
     }
+    throw error
+  }
+  for (const id of new Set(deltas.flatMap(delta => delta.trades
+    .filter(change => change.before?.note !== change.after?.note && change.before && change.after)
+    .map(change => change.id)))) {
+    window.dispatchEvent(new CustomEvent(RECORD_ACTION_SAVED, { detail: id }))
   }
 }

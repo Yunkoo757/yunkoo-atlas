@@ -23,6 +23,7 @@ import { closedTradingDayKey } from '@/lib/riskBudget'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import { useStore } from '@/store/useStore'
 import './WeeklyReconciliationDialog.css'
+import type { WeekendReconciliationSummary } from '@/features/reviewAssistant/weekendReview'
 
 interface WeeklyReconciliationProps {
   scope: BrokerWeekScope
@@ -30,6 +31,7 @@ interface WeeklyReconciliationProps {
   readOnly: boolean
   opener: HTMLElement | null
   onClose: () => void
+  onPrepareDraft?: (report: WeekendReconciliationSummary) => Promise<void>
 }
 
 const sourceLabel: Record<TradeSettlement['source'], string> = { oanda: 'OANDA', ctrader: 'cTrader' }
@@ -161,7 +163,7 @@ function OpeningPreview({ records, showNewRefs, masked, label }: {
   )
 }
 
-export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, opener, onClose }: WeeklyReconciliationProps) {
+export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, opener, onClose, onPrepareDraft }: WeeklyReconciliationProps) {
   const trades = useStore(state => state.trades)
   const strategies = useStore(state => state.strategies)
   const currentStage = useStore(state => state.currentLiveStageId)
@@ -173,7 +175,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const [newStrategies, setNewStrategies] = useState<Record<string, string>>({})
   const [issue, setIssue] = useState('')
   const [receipt, setReceipt] = useState(0)
-  const [activity, setActivity] = useState<'reading' | 'saving' | null>(null)
+  const [activity, setActivity] = useState<'reading' | 'saving' | 'drafting' | null>(null)
   const working = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const busy = activity !== null
@@ -262,10 +264,9 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
     working.current = true
     setActivity('saving')
     setIssue('')
-    setReceipt(0)
     try {
       const result = await commitBrokerReconciliation(plan, report.results, scope, librarySession)
-      setReceipt(result.count)
+      setReceipt(count => count + result.count)
       if (result.trailingSaveFailed) setIssue('核对结果已保存，但仍有其他编辑待保存。')
     } catch (error) {
       setIssue(error instanceof Error ? error.message : '保存失败，请重试。')
@@ -274,6 +275,18 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
 
   const chooseFiles = () => fileInput.current?.click()
   const canSave = selectedCount > 0 && !plan.issue && !busy && !readOnly
+  const canDraft = !readOnly && Boolean(onPrepareDraft && report && rows.length && !selectedCount)
+  const prepareDraft = async () => {
+    if (!canDraft || !onPrepareDraft || !report || working.current) return
+    working.current = true
+    setActivity('drafting')
+    setIssue('')
+    try {
+      await onPrepareDraft({ matched: matched.length, pending: pendingCount + localOnly.length + report.unmatched.length, saved: receipt })
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : '无法预览周复盘草稿，请重试。')
+    } finally { working.current = false; setActivity(null) }
+  }
   return (
     <ModalShell title="核对券商账单" description={scope.weekStart + ' 至 ' + scope.weekEnd} size="wide"
       busy={busy} dismissible={!busy} returnFocusTo={opener} onClose={onClose} onDropFiles={files => void load(files)} footer={(
@@ -285,7 +298,9 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
             ].filter(Boolean).join(' · ')}
           </div>}
           <Button variant="bordered" size="lg" disabled={busy} onClick={onClose}>关闭</Button>
-          {pendingCount > 0 && !readOnly
+          {canDraft ? <Button variant="primary" size="lg" disabled={busy} busy={activity === 'drafting'} onClick={() => void prepareDraft()}>
+            预览周复盘草稿
+          </Button> : pendingCount > 0 && !readOnly
             ? <Button variant="primary" size="lg" disabled={!canSave} busy={activity === 'saving'} onClick={() => void save()}>
                 {selectedCount ? '保存 ' + selectedCount + ' 笔核对结果' : '保存核对结果'}
               </Button>

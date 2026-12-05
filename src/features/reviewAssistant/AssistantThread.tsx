@@ -163,7 +163,7 @@ export function AssistantThread({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const copyTimer = useRef<number>()
 
-  const targetByRef = useMemo(() => {
+  const targetById = useMemo(() => {
     const active = allTrades.filter(trade => trade.deletedAt === undefined)
     const caseBySource = new Map<string, Trade>()
     for (const trade of active) {
@@ -176,7 +176,7 @@ export function AssistantThread({
     const targets = new Map<string, Trade>()
     for (const trade of active) {
       const linkedCase = trade.tradeKind === 'case' ? undefined : caseBySource.get(trade.id)
-      targets.set(trade.ref.toUpperCase(), linkedCase ?? trade)
+      targets.set(trade.id, linkedCase ?? trade)
     }
     return targets
   }, [allTrades])
@@ -286,27 +286,35 @@ export function AssistantThread({
                 </p>
               )}
               <div className="assistant-answer-content">
-                {turn.answer.blocks.map((block, index) => <div className="assistant-answer-block" key={index} data-text-selectable="true">
-                  {block.title && <h4 className="assistant-answer-title">{block.title}</h4>}
-                  {parseReadingBlocks(block.text).map((item, idx) => {
-                    if (item.kind === 'ul') {
-                      return <ul className="assistant-answer-list" key={idx}>
-                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, targetByRef, referenceLink)}</li>)}
-                      </ul>
-                    }
-                    if (item.kind === 'ol') {
-                      return <ol className="assistant-answer-list" key={idx}>
-                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, targetByRef, referenceLink)}</li>)}
-                      </ol>
-                    }
-                    return <p key={idx}>{inlineRichText(item.text, targetByRef, referenceLink)}</p>
-                  })}
-                  {block.facts?.length ? <dl className="assistant-facts">
-                    {block.facts.map((fact, index) => <div key={index}>
-                      <dt>{fact.label}</dt><dd>{fact.private && masked ? '••••' : fact.value}</dd>
-                    </div>)}
-                  </dl> : null}
-                </div>)}
+                {turn.answer.blocks.map((block, index) => {
+                  const blockTargets = new Map<string, Trade>()
+                  for (const alias of block.evidence) {
+                    const cited = turn.context.tradesByAlias[alias]
+                    const target = cited && targetById.get(cited.id)
+                    if (target) blockTargets.set(cited.ref.toUpperCase(), target)
+                  }
+                  return <div className="assistant-answer-block" key={index} data-text-selectable="true">
+                    {block.title && <h4 className="assistant-answer-title">{inlineRichText(block.title, blockTargets, referenceLink)}</h4>}
+                    {parseReadingBlocks(block.text).map((item, idx) => {
+                      if (item.kind === 'ul') {
+                        return <ul className="assistant-answer-list" key={idx}>
+                          {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, blockTargets, referenceLink)}</li>)}
+                        </ul>
+                      }
+                      if (item.kind === 'ol') {
+                        return <ol className="assistant-answer-list" key={idx}>
+                          {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, blockTargets, referenceLink)}</li>)}
+                        </ol>
+                      }
+                      return <p key={idx}>{inlineRichText(item.text, blockTargets, referenceLink)}</p>
+                    })}
+                    {block.facts?.length ? <dl className="assistant-facts">
+                      {block.facts.map((fact, index) => <div key={index}>
+                        <dt>{inlineRichText(fact.label, blockTargets, referenceLink)}</dt><dd>{fact.private && masked ? '••••' : fact.value}</dd>
+                      </div>)}
+                    </dl> : null}
+                  </div>
+                })}
               </div>
             </div>
             {rich?.charts?.map((chart, idx) => (

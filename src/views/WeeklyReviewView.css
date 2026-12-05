@@ -264,6 +264,33 @@
   gap: var(--sp-3);
   padding-block: var(--sp-1);
 }
+.wr-weekend-check {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+}
+.wr-weekend-draft-preview {
+  display: grid;
+  gap: var(--sp-4);
+}
+.wr-weekend-draft-preview section {
+  display: grid;
+  gap: var(--sp-2);
+}
+.wr-weekend-draft-preview section + section {
+  border-block-start: 1px solid var(--border-subtle);
+  padding-block-start: var(--sp-4);
+}
+.wr-weekend-draft-preview h3,
+.wr-weekend-draft-preview p {
+  margin: 0;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line-height);
+}
+.wr-weekend-draft-preview p {
+  color: var(--text-body);
+  overflow-wrap: anywhere;
+}
 .wr-previous-action {
   margin-block-start: var(--sp-1);
   color: var(--text-body);

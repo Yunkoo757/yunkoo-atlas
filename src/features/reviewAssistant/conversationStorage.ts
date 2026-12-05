@@ -40,6 +40,7 @@ export interface PersistedTurn {
   answer: ReviewAnswer
   source: 'atlas' | 'deepseek'
   plan: AssistantQuestionPlan
+  evidenceTradeIds?: Record<string, string>
   scopeHint?: string
   readinessFilter?: ReadinessFilter
 }

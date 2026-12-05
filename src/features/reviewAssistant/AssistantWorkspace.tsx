@@ -561,7 +561,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
   const handleUndoActionPlan = async (turn: AssistantTurn, receipt: AgentExecutionReceipt) => {
     await undoAgentActionPlan(receipt)
     updateTurnExecutionReceipt(turn.id, { ...receipt, undone: true })
-    if (receipt.rollback?.previousPlaybook !== undefined) {
+    if (receipt.rollback?.playbook) {
       refreshSettings()
     }
   }

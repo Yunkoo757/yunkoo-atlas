@@ -90,6 +90,8 @@ import {
   getWeeklyVisualIssues,
   type WeeklyVisualIssue,
 } from '@/lib/weeklyReviewVisualState'
+import type { WeekendReviewPreview } from '@/features/reviewAssistant/commitReviewAction'
+import { evaluateWeekendReviewCommitment, prepareWeekendReviewDraft, type WeekendReconciliationSummary } from '@/features/reviewAssistant/weekendReview'
 import { useDraftNoteEditor } from './useDraftNoteEditor'
 import { withLibrarySession } from './withLibrarySession'
 import './WeeklyReviewView.css'
@@ -251,6 +253,8 @@ type WeeklyReviewProps = { header?: ReactNode }
 
 const WeeklyReconciliationDialog = lazy(() => import('@/components/WeeklyReconciliationDialog')
   .then(module => ({ default: module.WeeklyReconciliationDialog })))
+const WeekendReviewDraftDialog = lazy(() => import('@/features/reviewAssistant/WeekendReviewDraftDialog')
+  .then(module => ({ default: module.WeekendReviewDraftDialog })))
 
 export const WeeklyReviewView = withLibrarySession<WeeklyReviewProps>(WeeklyReviewWorkspace)
 
@@ -374,6 +378,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   }, [])
   const [overrideEventsOpen, setOverrideEventsOpen] = useState(false)
   const [reconcileReviewId, setReconcileReviewId] = useState<string | null>(null)
+  const [weekendDraft, setWeekendDraft] = useState<(WeekendReviewPreview & { paragraphs: string[] }) | null>(null)
   const [trendLiveStageId, setTrendLiveStageId] = useState<string | undefined>(allStages ? undefined : selectedReviewStageId)
   useEffect(() => setTrendLiveStageId(allStages ? undefined : selectedReviewStageId), [allStages, selectedReviewStageId])
   const [visualIssues, setVisualIssues] = useState<WeeklyVisualIssue[]>([])
@@ -526,6 +531,12 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
     criteria: previousReview.commitmentCriteria,
     evidence: [],
   })
+  const previousMatches = previousCommitment?.weekStart === previousReview?.weekStart &&
+    previousCommitment?.text === previousReview?.commitmentText && previousCommitment?.criteria === previousReview?.commitmentCriteria
+  const weekendCheck = useMemo(() => previousMatches ? evaluateWeekendReviewCommitment(
+    previousReview, selectedWeek, trades, tradingDayStartHour, businessDateAnchor.currentTradingDayKey,
+  ) : undefined, [previousMatches, previousReview, selectedWeek, trades, tradingDayStartHour, businessDateAnchor.currentTradingDayKey])
+  const weekendCheckLabel = COMMITMENT_RESULTS.find(option => option.value === weekendCheck?.result)?.label
   const commitmentResultLabel = COMMITMENT_RESULTS.find((option) => option.value === review.previousCommitmentResult)?.label
   const commitmentEvidenceIds = new Set(previousCommitment?.evidence.map((item) => item.id))
   const hasPreviousCommitment = Boolean(previousCommitment)
@@ -535,6 +546,8 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
     reviewLiveStageId,
   ) : [], [evidenceMissedTrades, evidenceTrades, hasPreviousCommitment, reviewLiveStageId, trades])
   const commitmentOptions = commitmentCandidates.filter((item) => !commitmentEvidenceIds.has(item.id))
+  const weekendMissingIds = new Set(weekendCheck?.missing.map(trade => trade.id))
+  const weekendEvidence = commitmentOptions.filter(item => weekendMissingIds.has(item.id))
 
   const selectedHistoryIndex = historyItems.findIndex((item) => selectedReviewId
     ? item.routeId === selectedReviewId
@@ -579,6 +592,28 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
 
   const draftId = noteDraftKey('weeklyReview', review.id)
   const { load, html: editorHtml, write, flush: flushDraft, retry } = useDraftNoteEditor(draftId, review.contentHtml, librarySession, reportWeeklyDraftFailure)
+  const prepareWeekendDraft = async (summary: WeekendReconciliationSummary) => {
+    const isCurrent = navigationIntent.capture()
+    if (locked || !await flushDraft()) throw new Error('请先保存周复盘正文，再生成草稿。')
+    const state = useStore.getState()
+    if (!isCurrent() || state.librarySession !== librarySession || state.trades !== trades) {
+      throw new Error('交易或复盘范围已变化，请重新核对账单。')
+    }
+    const current = state.weeklyReviews.find(item => !item.legacyPeriodQuarantine &&
+      item.liveStageId === reviewLiveStageId && item.weekStart === selectedWeek)
+    if (current?.status === 'completed') throw new Error('请先重新打开已完成的周复盘。')
+    const before = {
+      contentHtml: current?.contentHtml ?? '',
+      commitmentText: current?.commitmentText ?? '',
+      commitmentCriteria: current?.commitmentCriteria ?? '',
+    }
+    const { paragraphs, ...after } = prepareWeekendReviewDraft(before, liveMetrics, summary, privacyMode)
+    setWeekendDraft({
+      target: { librarySession, stageId: reviewLiveStageId, weekStart: selectedWeek },
+      reportTrades: state.trades, before, after, paragraphs,
+    })
+    setReconcileReviewId(null)
+  }
   const onEditorChange = useCallback((html: string) => {
     if (!write(html)) return
     const existing = useStore.getState().weeklyReviews.find((item) =>
@@ -1018,6 +1053,39 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                           <p className="wr-previous-action">{previousCommitment.text}</p>
                           {previousCommitment.criteria && <p className="wr-previous-criteria"><span className="wr-previous-criteria-label">验收标准</span>{previousCommitment.criteria}</p>}
                         </div>
+                        {weekendCheck && !locked && !review.previousCommitmentResult && (
+                          <div className="wr-weekend-check">
+                            <InlineStatus tone="info" title={weekendCheckLabel ? '建议 · ' + weekendCheckLabel : '本周进行中'}
+                              detail={`已检查 ${weekendCheck.checked} 笔平仓交易，${weekendCheck.missing.length} 笔缺少复盘正文。`} />
+                            {weekendEvidence.length > 0 && (
+                              <details className="wr-disclosure">
+                                <summary>
+                                  <span>查看缺少正文的交易</span>
+                                  <DisclosureIcon size={ICON_SM} />
+                                </summary>
+                                <ul className="wr-commitment-evidence">
+                                  {weekendCheck.missing.map(trade => {
+                                    const from = detailFrom(`weekly-commitment:${trade.id}`)
+                                    return <li key={trade.id} data-trade-id={from.anchorTradeId}>
+                                      <Link to={tradeDetailPath(trade)} state={tradeDetailNavState(from)}
+                                        onClick={() => rememberTradeReturnAnchor(from)} data-trade-primary-action>
+                                        {trade.symbol} · {trade.ref}
+                                      </Link>
+                                    </li>
+                                  })}
+                                </ul>
+                              </details>
+                            )}
+                            {weekendCheck.result && (
+                              <Button size="sm" variant="bordered" onClick={() => {
+                                commitPatch({
+                                  previousCommitmentResult: weekendCheck.result,
+                                  previousCommitment: { ...previousCommitment, evidence: [...previousCommitment.evidence, ...weekendEvidence] },
+                                })
+                              }}>采用验收建议</Button>
+                            )}
+                          </div>
+                        )}
                         <Select
                           ariaLabel="上次行动验收"
                           value={review.previousCommitmentResult ?? ''}
@@ -1171,9 +1239,21 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
         <Suspense fallback={null}>
           <WeeklyReconciliationDialog scope={{
             stageId: reviewLiveStageId, weekStart: review.weekStart, weekEnd: review.weekEnd, startHour: tradingDayStartHour,
-          }} librarySession={librarySession} readOnly={locked} opener={reconcileButtonRef.current} onClose={() => setReconcileReviewId(null)} />
+          }} librarySession={librarySession} readOnly={locked} opener={reconcileButtonRef.current}
+            onClose={() => setReconcileReviewId(null)} onPrepareDraft={prepareWeekendDraft} />
         </Suspense>
       )}
+      {weekendDraft?.target.librarySession === librarySession && weekendDraft.target.weekStart === selectedWeek &&
+        weekendDraft.target.stageId === reviewLiveStageId && (
+          <Suspense fallback={null}>
+            <WeekendReviewDraftDialog preview={weekendDraft} opener={reconcileButtonRef.current}
+              onClose={() => setWeekendDraft(null)} onSaved={() => {
+                setWeekendDraft(null)
+                retry()
+                toast('已写入周复盘草稿')
+              }} />
+          </Suspense>
+        )}
     </>
   )
 }

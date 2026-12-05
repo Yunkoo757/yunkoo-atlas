@@ -13,6 +13,7 @@ import {
   loadPersistedConversations, savePersistedConversations, type PersistedConversation,
 } from './conversationStorage'
 import { runReviewAgentLoop } from './agentLoop'
+import { filterModelFinancialClaims } from './verifiedAgentFacts'
 import type { ToolExecutionEnv } from './assistantTools'
 import type { AgentExecutionMode, AgentThinkingMode, RichReviewAnswer } from './agentContracts'
 import type { AgentExecutionReceipt } from './agentActionPlan'
@@ -129,12 +130,17 @@ export function useAssistantConversation(options: {
     loadedLibraryRef.current = libraryKey
     const stored = loadPersistedConversations(libraryKey)
     const restored: Record<string, Conversation> = {}
+    const activeTrades = new Map(agentEnvRef.current.trades.filter(trade => !trade.deletedAt).map(trade => [trade.id, trade]))
     for (const [key, item] of Object.entries(stored)) {
       const turns: AssistantTurn[] = []
       for (const turn of item.turns) {
         const ctx = rebuildRef.current(turn.plan.scope, turn.plan)
         if (!ctx) continue
-        turns.push({ ...turn, context: ctx })
+        const tradesByAlias = turn.evidenceTradeIds ? Object.fromEntries(Object.entries(turn.evidenceTradeIds).flatMap(([alias, id]) => {
+          const trade = activeTrades.get(id)
+          return trade ? [[alias, trade]] : []
+        })) : turn.source === 'deepseek' ? {} : ctx.tradesByAlias
+        turns.push({ ...turn, context: { ...ctx, tradesByAlias } })
       }
       if (turns.length || item.chosen) {
         restored[key] = {
@@ -170,6 +176,14 @@ export function useAssistantConversation(options: {
           answer: turn.answer,
           source: turn.source,
           plan: turn.plan,
+          evidenceTradeIds: Object.fromEntries([...new Set([
+            ...turn.answer.blocks.flatMap(block => block.evidence),
+            ...turn.answer.actions.flatMap(action => action.evidence),
+            ...(turn.answer.relatedEvidence ?? []),
+          ])].flatMap(alias => {
+            const trade = turn.context.tradesByAlias[alias]
+            return trade ? [[alias, trade.id]] : []
+          })),
           ...(turn.scopeHint ? { scopeHint: turn.scopeHint } : {}),
           ...(turn.readinessFilter ? { readinessFilter: turn.readinessFilter } : {}),
         })),
@@ -290,6 +304,14 @@ export function useAssistantConversation(options: {
     try {
       let answer: ReviewAnswer
       let finalContext = attempt.context
+      const askWithoutTools = async () => {
+        const reply = await api.ask(attempt.request)
+        if (!reply.ok) throw new Error(reply.error)
+        return {
+          ...reply.value,
+          blocks: reply.value.blocks.map(block => filterModelFinancialClaims(block, attempt.request.records)),
+        }
+      }
 
       if (api.agentStep) {
         try {
@@ -298,6 +320,7 @@ export function useAssistantConversation(options: {
             question: attempt.question,
             scopeLabel: attempt.scopeLabel,
             context: attempt.context,
+            scope: attempt.plan.scope,
             history: attempt.request.history,
             customPrompt: attempt.customPrompt,
             playbook: attempt.playbook,
@@ -330,17 +353,13 @@ export function useAssistantConversation(options: {
           // 如果目标端点不支持 tool-calling（例如特定兼容代理报 400）且未附带图片，优雅降级到传统 ask
           const msg = agentError instanceof Error ? agentError.message : ''
           if (!attempt.visionImages?.length && /拒绝了请求|模型名称/.test(msg) && active.current === attempt) {
-            const fallback = await api.ask(attempt.request)
-            if (!fallback.ok) throw new Error(fallback.error)
-            answer = fallback.value
+            answer = await askWithoutTools()
           } else {
             throw agentError
           }
         }
       } else {
-        const reply = await api.ask(attempt.request)
-        if (!reply.ok) throw new Error(reply.error)
-        answer = reply.value
+        answer = await askWithoutTools()
       }
 
       if (active.current !== attempt) return
@@ -349,7 +368,7 @@ export function useAssistantConversation(options: {
         question: attempt.question,
         answer,
         context: finalContext,
-        source: 'deepseek',
+        source: answer.blocks.every(block => block.verified) ? 'atlas' : 'deepseek',
         plan: attempt.plan,
         scopeHint: attempt.scopeHint,
         readinessFilter: attempt.readinessFilter,

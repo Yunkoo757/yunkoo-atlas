@@ -80,7 +80,7 @@ function buildRecords(trades: Trade[], eligibleCount: number, summary: ReviewDia
       closed: result.executionState === 'closed' && !isCaseWithoutSource ? localTime(closedAt) : null,
       netUsd: isVerified && resolveTradeCashCurrencyFact(execution).isUsdEligible ? finiteNumber(execution.pnl) : null,
       r: isVerified ? finiteNumber(execution.rMultiple) : null,
-      feeUsd: isCaseWithoutSource ? null : finiteNumber(execution.settlement?.commission),
+      feeUsd: isVerified && execution.settlement?.currency === 'USD' ? finiteNumber(execution.settlement.commission) : null,
       plannedRiskUsd: isCanonicalIsoInstant(execution.openingRisk?.confirmedAt) && !isCaseWithoutSource
         ? finiteNumber(execution.openingRisk?.amountUsd) : null,
       position: tradePositionEvidence(trade, original),
@@ -142,7 +142,7 @@ function buildWorkbenchContext(
   const readiness = { checked: rows.length, affected: flagged.length, provisional: 0, counts }
   const summary: WorkbenchEvidence = {
     type: 'workbench', kind: scope.mode, total: rows.length, closed: closed.length, missed: missed.length,
-    usdNet: metrics.pnlCount ? metrics.totalPnl : null, averageR: metrics.averageR, readiness,
+    usdNet: metrics.pnlCount ? metrics.totalPnl : null, averageR: metrics.averageR, winRate: metrics.winRate, readiness,
   }
   const topic = query?.topic
   const performance = journal && topic?.kind === 'performance'
