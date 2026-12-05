@@ -3832,11 +3832,12 @@ export function testBatchTradeLifecycleCommitsOnceAndUndoesAsOneAction(): void {
   }
 }
 
-export function testCaseTagEditingDoesNotMutateGlobalPresets(): void {
-  const prevTrades = useStore.getState().trades
-  const prevTags = useStore.getState().tagPresets
-  const prevMistakes = useStore.getState().mistakeTagPresets
-  const editable = { ...trade, id: 'case-tag-scope', tags: [], mistakeTags: [] }
+export function testCaseTagEditingUpdatesSharedPresets(): void {
+  const previous = useStore.getState()
+  const editable = buildReviewCaseFromTrade({ ...trade, tags: [], mistakeTags: [] }, {
+    id: 'case-tag-scope',
+    ref: 'CAS-TAG-SCOPE',
+  })
 
   try {
     useStore.setState({
@@ -3845,26 +3846,26 @@ export function testCaseTagEditingDoesNotMutateGlobalPresets(): void {
       mistakeTagPresets: ['全局错误'],
     })
     useStore.getState().addTag(editable.id, '当前案例标签')
-    useStore.getState().updateTradeData(editable.id, { mistakeTags: ['当前案例错误'] })
+    useStore.getState().addTag(editable.id, '当前案例错误', 'mistake')
 
     const state = useStore.getState()
     assert(state.trades[0]?.tags.includes('当前案例标签'), '自定义标签应写入当前案例')
     assert(state.trades[0]?.mistakeTags.includes('当前案例错误'), '自定义错误应写入当前案例')
     assert(
-      JSON.stringify(state.tagPresets) === JSON.stringify(['全局标签']),
-      '自定义标签不得修改全局预置',
+      state.tagPresets.length === 2 && state.tagPresets.includes('当前案例标签'),
+      '自定义普通标签应加入共用候选库',
     )
     assert(
-      JSON.stringify(state.mistakeTagPresets) === JSON.stringify(['全局错误']),
-      '自定义错误不得修改全局预置',
+      state.mistakeTagPresets.length === 2 && state.mistakeTagPresets.includes('当前案例错误'),
+      '自定义错误标签应加入共用错因候选库',
     )
   } finally {
     useStore.setState({
-      trades: prevTrades,
-      tagPresets: prevTags,
-      mistakeTagPresets: prevMistakes,
-      undoStack: [],
-      redoStack: [],
+      trades: previous.trades,
+      tagPresets: previous.tagPresets,
+      mistakeTagPresets: previous.mistakeTagPresets,
+      undoStack: previous.undoStack,
+      redoStack: previous.redoStack,
     })
   }
 }

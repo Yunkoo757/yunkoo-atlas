@@ -101,6 +101,7 @@ export function resolveTrustedBudgetPnl(trade: Trade): number | null {
   const truth = resolveTradeTruth(trade)
   if (
     (source === 'pnl' || source === 'imported') &&
+    (trade.cashCurrency === undefined || trade.cashCurrency === 'USD') &&
     typeof trade.pnl === 'number' &&
     Number.isFinite(trade.pnl) &&
     truth.isResultComplete &&

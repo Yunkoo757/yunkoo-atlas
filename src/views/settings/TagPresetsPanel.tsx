@@ -1,14 +1,17 @@
 import { isComposingKey } from '@/lib/keyboardComposition'
 import { ICON_SM } from '@/icons/iconSize'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useStore } from '@/store/useStore'
-import { X, Plus } from '@/icons/appIcons'
+import { Pencil, X, Plus } from '@/icons/appIcons'
+import { listHistoricalTags } from '@/lib/tagLibrary'
+import type { TagKind } from '@/lib/tags'
 import { toast } from '@/lib/toast'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { SearchField } from '@/components/ui/SearchField'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { Button } from '@/components/ui/Button'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
+import { HistoricalTagsDialog, TagRenameDialog } from './TagLibraryDialogs'
 import './TagPresetsPanel.css'
 
 export function TagPresetsPanel() {
@@ -18,14 +21,38 @@ export function TagPresetsPanel() {
   const removeTagPreset = useStore((s) => s.removeTagPreset)
   const addMistakeTagPreset = useStore((s) => s.addMistakeTagPreset)
   const removeMistakeTagPreset = useStore((s) => s.removeMistakeTagPreset)
+  const trades = useStore(s => s.trades)
+  const librarySession = useStore(s => s.librarySession)
+  const historyCounts = useMemo(() => {
+    const state = { trades, tagPresets, mistakeTagPresets }
+    return { normal: listHistoricalTags(state, 'normal').length, mistake: listHistoricalTags(state, 'mistake').length }
+  }, [trades, tagPresets, mistakeTagPresets])
+  const [dialog, setDialog] = useState<{
+    kind: TagKind; session: number
+  } & ({ type: 'rename'; name: string } | { type: 'history' }) | null>(null)
+  const [receipt, setReceipt] = useState('')
+  const openDialog = (next: NonNullable<typeof dialog>) => {
+    setReceipt('')
+    setDialog(next)
+  }
+  const dialogActions = {
+    onClose: () => setDialog(null),
+    onSaved: (message: string) => {
+      setReceipt(message)
+      setDialog(null)
+    },
+  }
 
   const removePreset = (tag: string, mistake: boolean) => {
     const remove = mistake ? removeMistakeTagPreset : removeTagPreset
     const add = mistake ? addMistakeTagPreset : addTagPreset
     remove(tag)
-    toast(`已移除${mistake ? '错误' : '普通'}标签「${tag}」`, { tone: 'success', actionLabel: '撤销', onAction: () => add(tag) })
+    toast(`已从候选移除「${tag}」`, {
+      tone: 'success', actionLabel: '撤销',
+      onAction: () => { if (useStore.getState().librarySession === librarySession) add(tag) },
+    })
   }
-  const [category, setCategory] = useState<'normal' | 'mistake'>('normal')
+  const [category, setCategory] = useState<TagKind>('normal')
   return (
     <div className="settings-page settings-page--form tag-presets-panel">
       <div className="settings-page-head tag-presets-head">
@@ -40,12 +67,16 @@ export function TagPresetsPanel() {
           ]}
         />
       </div>
+      {receipt && <p className="tag-library-receipt" role="status">{receipt}</p>}
       <div hidden={category !== 'normal'}>
         <TagSection
           title="普通标签"
           presets={tagPresets}
           onAdd={addTagPreset}
           onRemove={tag => removePreset(tag, false)}
+          onRename={name => openDialog({ type: 'rename', kind: 'normal', name, session: librarySession })}
+          historyCount={historyCounts.normal}
+          onHistory={() => openDialog({ type: 'history', kind: 'normal', session: librarySession })}
         />
       </div>
       <div hidden={category !== 'mistake'}>
@@ -54,8 +85,16 @@ export function TagPresetsPanel() {
           presets={mistakeTagPresets}
           onAdd={addMistakeTagPreset}
           onRemove={tag => removePreset(tag, true)}
+          onRename={name => openDialog({ type: 'rename', kind: 'mistake', name, session: librarySession })}
+          historyCount={historyCounts.mistake}
+          onHistory={() => openDialog({ type: 'history', kind: 'mistake', session: librarySession })}
         />
       </div>
+      {dialog?.session === librarySession && (dialog.type === 'rename' ? (
+        <TagRenameDialog kind={dialog.kind} name={dialog.name} {...dialogActions} />
+      ) : (
+        <HistoricalTagsDialog kind={dialog.kind} {...dialogActions} />
+      ))}
     </div>
   )
 }
@@ -65,11 +104,17 @@ function TagSection({
   presets,
   onAdd,
   onRemove,
+  onRename,
+  historyCount,
+  onHistory,
 }: {
   title: string
   presets: string[]
   onAdd: (tag: string) => void
   onRemove: (tag: string) => void
+  onRename: (tag: string) => void
+  historyCount: number
+  onHistory: () => void
 }) {
   const [input, setInput] = useState('')
   const [batch, setBatch] = useState('')
@@ -152,11 +197,21 @@ function TagSection({
             {matches.map((t) => (
               <span className="settings-tag-chip" key={t}>
                 <span className="settings-tag-chip-label">{t}</span>
-                <Tooltip content="删除" label={`删除「${t}」`}>
+                <Tooltip content="重命名" label={`重命名「${t}」`}>
+                  <button
+                    type="button"
+                    className="settings-tag-chip-action"
+                    aria-label={`重命名「${t}」`}
+                    onClick={() => onRename(t)}
+                  >
+                    <Pencil size={ICON_SM} />
+                  </button>
+                </Tooltip>
+                <Tooltip content="从候选移除" label={`从候选移除「${t}」`}>
                   <button
                     type="button"
                     className="settings-tag-chip-remove"
-                    aria-label={`删除「${t}」`}
+                    aria-label={`从候选移除「${t}」`}
                     onClick={() => onRemove(t)}
                   >
                     <X size={ICON_SM} />
@@ -171,6 +226,11 @@ function TagSection({
         ) : null}
       </div>
 
+      {historyCount > 0 && (
+        <div className="tag-history-action">
+          <Button variant="bordered" size="sm" onClick={onHistory}>预览 {historyCount} 个历史标签</Button>
+        </div>
+      )}
       <details className="settings-card-disclosure tag-batch">
         <DisclosureSummary>批量导入</DisclosureSummary>
         <div className="tag-batch-body">

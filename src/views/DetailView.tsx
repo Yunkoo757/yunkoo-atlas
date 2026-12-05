@@ -10,6 +10,7 @@ import {
   ArrowRight,
   Circle,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Link2,
   MoreHorizontal,
@@ -34,6 +35,9 @@ import { Button } from '@/components/ui/Button'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ShortcutTooltip } from '@/components/ShortcutTooltip'
 import { ModalShell } from '@/components/ui/ModalShell'
+import { TradeSettlementDialog } from '@/components/TradeSettlementDialog'
+import { activeRiskPolicy } from '@/lib/riskPolicy'
+import { estimateInitialStopRiskUsd, isPositiveUsd, resultRFromOpeningRisk } from '@/lib/openingRisk'
 import { CaseDecisionImageModal } from '@/components/CaseDecisionImageModal'
 import { matchesReviewCaseScope } from '@/lib/reviewCaseScope'
 import { DatePicker } from '@/components/ui/DatePicker'
@@ -179,6 +183,10 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
   const privacyMode = useStore((s) => s.display.privacyMode)
   const tradingDayStartHour = useStore((s) => s.display.tradingDayStartHour)
   const businessDateAnchor = useBusinessDateAnchor()
+  const defaultRiskUsd = useStore((state) => activeRiskPolicy(
+    state.riskPolicyVersions, businessDateAnchor.currentTradingDayKey, state.currentLiveStageId,
+  )?.riskAmount)
+  const [settlementTradeId, setSettlementTradeId] = useState<string | null>(null)
   const performanceSelection = useMemo(
     () => buildPerformanceSelection(trade ? [trade] : [], {
       scope: { kind: 'all', range: 'all' },
@@ -487,6 +495,20 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
 
   const requestTradeDataUpdate = (patch: Partial<Trade>) => {
     updateTradeData(trade.id, patch)
+  }
+  const plannedRiskUsd = trade.openingRisk?.amountUsd ?? defaultRiskUsd
+  const formatRiskUsd = (amount: number | null) => amount === null
+    ? '未设置'
+    : fmtMoney(amount, 'USD', privacyMode).replace(/^\+/, '')
+  const saveOpeningRisk = (amount: number | null, stopRiskUsd = trade.openingRisk?.stopRiskUsd ?? null,
+    usdPerPriceUnit = trade.openingRisk?.usdPerPriceUnit ?? null) => {
+    if ((amount !== null && !isPositiveUsd(amount)) || (stopRiskUsd !== null && !isPositiveUsd(stopRiskUsd))) {
+      toast('风险金额需为正数，最多保留两位小数', { tone: 'error' })
+      return
+    }
+    updateTradeData(trade.id, { openingRisk: amount === null ? undefined : {
+      amountUsd: amount, stopRiskUsd: stopRiskUsd ?? undefined, usdPerPriceUnit: usdPerPriceUnit ?? undefined,
+    } })
   }
 
   const copyLink = async () => {
@@ -815,6 +837,7 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
       disabled: contentCopying || activeNoteLoad.status === 'loading' },
     { value: 'copy-link', label: '复制链接', icon: <Link2 size={ICON_MD} /> },
     { value: 'copy-ref', label: '复制编号', icon: <Copy size={ICON_MD} /> },
+    ...(trade.settlement ? [{ value: 'settlement', label: '成交明细' }] : []),
     { type: 'separator' },
     ...(deleteAction
       ? [{ value: 'delete', label: deleteAction.label, icon: recordActionIcon('delete'), danger: true }]
@@ -844,6 +867,7 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
         else if (v === 'copy-content') void copyContent()
         else if (v === 'copy-link') copyLink()
         else if (v === 'copy-ref') copyRef()
+        else if (v === 'settlement') setSettlementTradeId(trade.id)
         else if (v === 'delete') onDelete()
       }}
       trigger={
@@ -1368,6 +1392,35 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
           </Section>
 
           <Section title="交易数据">
+            {trade.tradeKind === 'live' && trade.status === 'planned' && !trade.openingRisk?.confirmedAt && (
+              <>
+                <EditableDataRow
+                  label="计划风险" value={trade.openingRisk?.amountUsd ?? null} nullable inputType="number"
+                  format={(value) => value === null && defaultRiskUsd !== undefined
+                    ? `沿用 ${formatRiskUsd(defaultRiskUsd)}` : formatRiskUsd(value as number | null)}
+                  onSave={(value) => saveOpeningRisk(value as number | null)}
+                  masked={privacyMode}
+                />
+                {plannedRiskUsd !== undefined && (
+                  <EditableDataRow
+                    label="止损风险估算" value={trade.openingRisk?.stopRiskUsd ?? null} nullable inputType="number"
+                    format={(value) => value == null ? formatRiskUsd(estimateInitialStopRiskUsd(trade) ?? null) : formatRiskUsd(value as number)}
+                    onSave={(value) => saveOpeningRisk(plannedRiskUsd, value as number | null)}
+                    masked={privacyMode}
+                  />
+                )}
+                {plannedRiskUsd !== undefined && trade.entry !== 0 && trade.stopLoss != null && trade.size > 0 && (
+                  <EditableDataRow label="每手每价位 USD" value={trade.openingRisk?.usdPerPriceUnit ?? null}
+                    nullable inputType="number" format={(value) => value == null ? '可用于估算' : String(value)}
+                    onSave={(value) => {
+                      if (value === null || (typeof value === 'number' && Number.isFinite(value) && value > 0)) {
+                        saveOpeningRisk(plannedRiskUsd, null, value)
+                      } else toast('请填写券商合约规格里的正数', { tone: 'error' })
+                    }} />
+                )}
+              </>
+            )}
+            {trade.openingRisk?.confirmedAt && <DataRow label="开仓时计划风险" value={formatRiskUsd(trade.openingRisk.amountUsd)} />}
             <EditableDataRow
               label="仓位"
               value={trade.size}
@@ -1390,7 +1443,7 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
               })}
             />
             <EditableDataRow
-              label="盈亏"
+              label={trade.settlement ? '净盈亏' : '盈亏'}
               value={trade.pnl}
               format={(v) =>
                 trade.status === 'planned' || trade.status === 'open'
@@ -1407,7 +1460,9 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
                 value: v as number | null,
               })}
             />
-            <EditableDataRow
+            {resultRFromOpeningRisk(trade, trade.pnl) !== null ? (
+              <DataRow label="R 倍数" value={fmtR(trade.rMultiple)} />
+            ) : <EditableDataRow
               label="R 倍数"
               value={trade.rMultiple}
               format={(v) =>
@@ -1424,7 +1479,14 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
                 source: 'r',
                 value: v as number | null,
               })}
-            />
+            />}
+            {trade.settlement && (
+              <>
+                <DataRow label="开平仓佣金" value={trade.settlement.commission === null
+                  ? '未提供' : fmtMoney(trade.settlement.commission, trade.settlement.currency, privacyMode).replace(/^\+/, '')} />
+                <Button type="button" size="sm" onClick={() => setSettlementTradeId(trade.id)}>成交明细<ChevronRight size={ICON_SM} aria-hidden /></Button>
+              </>
+            )}
           </Section>
 
           <Section title="补充信息">
@@ -1481,13 +1543,7 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
               tags={trade.mistakeTags}
               suggestions={mistakeTagPresets}
               presets={mistakeTagPresets}
-              onAdd={(tag) =>
-                updateTradeData(trade.id, {
-                  mistakeTags: trade.mistakeTags.includes(tag)
-                    ? trade.mistakeTags
-                    : [...trade.mistakeTags, tag],
-                })
-              }
+              onAdd={(tag) => addTag(trade.id, tag, 'mistake')}
               onRemove={(tag) =>
                 updateTradeData(trade.id, {
                   mistakeTags: trade.mistakeTags.filter((t) => t !== tag),
@@ -1500,6 +1556,9 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
         </>
       )}
       />
+      {settlementTradeId === trade.id && (
+        <TradeSettlementDialog trade={trade} masked={privacyMode} onClose={() => setSettlementTradeId(null)} />
+      )}
       {decisionImageCaseId === trade.id && (
         <CaseDecisionImageModal
           key={trade.id}

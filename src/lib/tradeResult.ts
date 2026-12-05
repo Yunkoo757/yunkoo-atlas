@@ -2,6 +2,7 @@ import { isReviewCompleted, type Trade, type TradeStatus } from '@/data/trades'
 import { calcPriceResult, calcRFromFrozenPriceRisk, pnlToStatus } from '@/lib/tradeCalc'
 import { resolveTradeResultSource } from '@/lib/tradeTruth'
 import { isExecutedClosed } from '@/lib/tradeStatus'
+import { resultRFromOpeningRisk } from '@/lib/openingRisk'
 
 const EXECUTION_RESULT_KEYS = ['side', 'entry', 'exit', 'stopLoss', 'size'] as const
 type ExecutionPatch = Partial<Pick<Trade, (typeof EXECUTION_RESULT_KEYS)[number]>>
@@ -60,6 +61,15 @@ export function prepareTradeResultEdit(
         patch: edit.source === 'pnl'
           ? { pnl: null, resultSource: remaining == null ? undefined : 'r' }
           : { rMultiple: null, resultSource: remaining == null ? undefined : 'pnl' },
+      }
+    }
+    if (edit.source === 'pnl') {
+      const r = resultRFromOpeningRisk(trade, value)
+      if (r !== null) return {
+        patch: { pnl: value, rMultiple: r, resultSource: 'imported' },
+        status: isExecutedClosed(trade.status)
+          ? trade.status === 'breakeven' ? 'breakeven' : pnlToStatus(value)
+          : undefined,
       }
     }
     const pairedValue = edit.source === 'pnl' ? trade.rMultiple : trade.pnl

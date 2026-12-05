@@ -584,3 +584,16 @@ export function testStoredRiskFingerprintCompatibility(): void {
   assert(result.kind === 'confirmation-required', '历史样例应触发风控确认')
   assert(result.request.fingerprint === 'fnv1a64:2612f93982c4326f', result.request.fingerprint)
 }
+
+export function testFirstOpenFreezesPolicyRiskAndWarnsBeforeProjectedBreach(): void {
+  const state = triggeredState('planned')
+  state.trades = [state.trades[0]!, trade('prior-loss', 'loss', -1_500)]
+  const requested = requestTradeOpenCandidate(state, 'target')
+  assert(requested.kind === 'confirmation-required' && requested.request.decisionType === 'triggered', '亏损尚未触线，但应预留新单风险')
+  assert(requested.request.openingExposure?.projectedPeriods.includes('day'), '需记录触及的预算周期')
+  const changed = { ...state, trades: [{ ...state.trades[0]!, openingRisk: { amountUsd: 400 } }, state.trades[1]!] }
+  const accepted = requestTradeOpenCandidate(changed, 'target', { now: () => '2026-07-27T12:00:00.000Z' })
+  assert(accepted.kind === 'opened' && accepted.trade.openingRisk?.amountUsd === 400 && accepted.trade.openingRisk.confirmedAt, '按计划金额冻结')
+  const safe = requestTradeOpenCandidate({ ...state, trades: [state.trades[0]!] }, 'target', { now: () => '2026-07-27T12:00:00.000Z' })
+  assert(safe.kind === 'opened' && safe.trade.openingRisk?.amountUsd === policy.riskAmount, '默认金额沿用风控政策')
+}

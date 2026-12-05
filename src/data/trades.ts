@@ -130,6 +130,8 @@ interface TradeBase {
   /** 现金盈亏的来源币种；大写 ISO 4217 三字母代码，null 表示来源无法确认。 */
   cashCurrency?: string | null
   rMultiple: number | null // R 倍数；null 表示尚未填写，0 表示真实保本
+  openingRisk?: TradeOpeningRisk
+  settlement?: TradeSettlement
   resultSource?: TradeResultSource // 用户确认的结果依据；旧数据在载入时推断
   openedAt: string // ISO date
   recordedAt?: string // 记录收录时间；案例排序不受来源交易日期影响
@@ -144,6 +146,36 @@ interface TradeBase {
   /** 每次移入回收站都会生成新代次，永久删除据此拒绝 restore -> re-delete 的过期确认。 */
   deletionId?: string
   deletedBy?: string // 删除操作来源（可选，用于审计）
+}
+
+export interface TradeOpeningRisk {
+  amountUsd: number
+  stopRiskUsd?: number
+  /** Confirmed USD value of a one-point price change for one recorded unit of size. */
+  usdPerPriceUnit?: number
+  confirmedAt?: string
+}
+
+export interface TradeExecution {
+  id: string
+  kind: 'open' | 'close'
+  at: string
+  quantity: number
+  price: number
+  commission: number | null
+  reason?: string
+}
+
+/** Origin amounts are retained so reconciling a net statement never deducts fees twice. */
+export interface TradeSettlement {
+  source: 'oanda' | 'ctrader'
+  symbol: string
+  currency: 'USD'
+  net: number
+  gross: number | null
+  commission: number | null
+  financing?: number | null
+  executions: TradeExecution[]
 }
 
 /** 实盘交易的 v12 阶段归属；undefined 仅在解码 v1-v11 时接受。 */

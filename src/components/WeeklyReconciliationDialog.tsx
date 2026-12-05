@@ -1,0 +1,431 @@
+import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowRight, FileSpreadsheet, FolderOpen } from 'lucide-react'
+import { SymbolIcon } from '@/components/SymbolIcon'
+import { Button } from '@/components/ui/Button'
+import { InlineStatus } from '@/components/ui/InlineStatus'
+import { ModalShell } from '@/components/ui/ModalShell'
+import { Select } from '@/components/ui/Select'
+import { STATUS_META, type Trade, type TradeSettlement } from '@/data/trades'
+import { DisclosureIcon } from '@/icons/StateIcons'
+import { ICON_2XL, ICON_SM } from '@/icons/iconSize'
+import {
+  appendBrokerReportFiles, hasCompleteBrokerOpening, previewBrokerCorrection, reconcileBrokerWeek,
+  type BrokerCorrectionField, type BrokerReportSelection, type BrokerWeekScope, type OandaReportKind,
+} from '@/lib/brokerReconciliation'
+import { formatTradeCashPnl } from '@/lib/cashCurrency'
+import { commitBrokerReconciliation } from '@/lib/commitBrokerReconciliation'
+import {
+  prepareBrokerReconciliationPlan, type BrokerReconciliationSelection, type PlannedBrokerTrade,
+} from '@/lib/brokerReconciliationPlan'
+import { fmtDateTime, fmtFullDateTime, fmtMoney, fmtR } from '@/lib/format'
+import { toMoneyCents } from '@/lib/money'
+import { closedTradingDayKey } from '@/lib/riskBudget'
+import { isExecutedClosed } from '@/lib/tradeStatus'
+import { useStore } from '@/store/useStore'
+import './WeeklyReconciliationDialog.css'
+
+interface WeeklyReconciliationProps {
+  scope: BrokerWeekScope
+  librarySession: number
+  readOnly: boolean
+  opener: HTMLElement | null
+  onClose: () => void
+}
+
+const sourceLabel: Record<TradeSettlement['source'], string> = { oanda: 'OANDA', ctrader: 'cTrader' }
+const oandaFileLabel: Record<OandaReportKind, string> = { 'oanda-deals': '已平仓交易', 'oanda-orders': '订单历史' }
+const emptyFiles: BrokerReportSelection = { files: [], missingOanda: null, report: null }
+const empty = '—'
+const fieldLabel: Record<BrokerCorrectionField, string> = {
+  pnl: '净盈亏', commission: '开平仓佣金', openedAt: '开仓时间', closedAt: '平仓时间', rMultiple: 'R 倍数',
+  status: '交易状态', closedTradingDayKey: '平仓归属日', reviewStatus: '复盘状态', gross: '扣费前盈亏',
+  financing: '融资／隔夜利息', settlement: '券商结算', executions: '逐笔成交', cashCurrency: '盈亏币种',
+}
+
+function settlementMoney(amount: number | null | undefined, masked: boolean, commission = false) {
+  if (amount == null) return '未提供'
+  const value = fmtMoney(amount, 'USD', masked)
+  return commission ? value.replace(/^\+/, '') : value
+}
+
+function correctionValue(field: Exclude<BrokerCorrectionField, 'executions'>, trade: Trade, masked: boolean): string {
+  switch (field) {
+    case 'pnl': return formatTradeCashPnl(trade, null, masked)
+    case 'cashCurrency': return trade.cashCurrency ?? (trade.cashCurrency === null ? '未确认' : 'USD（默认）')
+    case 'commission': return settlementMoney(trade.settlement?.commission, masked, true)
+    case 'gross': return settlementMoney(trade.settlement?.gross, masked)
+    case 'financing': return settlementMoney(trade.settlement?.financing, masked)
+    case 'openedAt': return fmtFullDateTime(trade.openedAt, 'second')
+    case 'closedAt': return trade.closedAt ? fmtFullDateTime(trade.closedAt, 'second') : empty
+    case 'rMultiple': return fmtR(trade.rMultiple, 4)
+    case 'status': return STATUS_META[trade.status].label
+    case 'closedTradingDayKey': return trade.closedTradingDayKey ?? empty
+    case 'reviewStatus': return trade.reviewStatus === 'unreviewed' ? '待复盘' : '已复盘'
+    case 'settlement': {
+      const settlement = trade.settlement
+      return settlement
+        ? sourceLabel[settlement.source] + ' ' + settlement.symbol + ' · ' + fmtMoney(settlement.net, settlement.currency, masked)
+        : '未关联'
+    }
+  }
+}
+
+function CorrectionPreview({ trade, preview, masked }: {
+  trade: Trade
+  preview: ReturnType<typeof previewBrokerCorrection>
+  masked: boolean
+}) {
+  const { after, fields, executions } = preview
+  if (!fields.length) return <p className="weekly-reconcile-meta">当前记录已与本行账单一致。</p>
+  const executionChanges = [
+    executions.added ? '新增 ' + executions.added + ' 笔' : null,
+    executions.updated ? '更新 ' + executions.updated + ' 笔' : null,
+    executions.removed ? '移除 ' + executions.removed + ' 笔' : null,
+  ].filter(Boolean).join(' · ')
+  return (
+    <>
+      <table className="weekly-reconcile-comparison" aria-label={trade.ref + ' 保存变更'}>
+        <thead><tr><th scope="col">变更项</th><th scope="col">Atlas 当前</th><th scope="col">保存后</th></tr></thead>
+        <tbody>{fields.map(field => (
+          <tr key={field}>
+            <th scope="row">{fieldLabel[field]}</th>
+            <td>{field === 'executions'
+              ? (trade.settlement?.executions.length ? trade.settlement.executions.length + ' 笔' : empty)
+              : correctionValue(field, trade, masked)}</td>
+            <td><ArrowRight size={ICON_SM} aria-hidden />
+              <strong>{field === 'executions' ? executionChanges : correctionValue(field, after, masked)}</strong>
+            </td>
+          </tr>
+        ))}</tbody>
+      </table>
+      {fields.includes('rMultiple') && after.rMultiple === null && (
+        <p className="weekly-reconcile-meta">缺少开仓时的风险金额，保存后 R 留空。</p>
+      )}
+    </>
+  )
+}
+
+function ReportDisclosure({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <details className="weekly-reconcile-disclosure">
+      <summary><DisclosureIcon kind="menu" size={ICON_SM} />{label}</summary>
+      {children}
+    </details>
+  )
+}
+
+function OpeningPreview({ records, showNewRefs, masked, label }: {
+  records: readonly PlannedBrokerTrade[]
+  showNewRefs: boolean
+  masked: boolean
+  label: string
+}) {
+  return (
+    <table className="weekly-reconcile-comparison weekly-reconcile-openings" aria-label={label}>
+      <thead><tr><th scope="col">保存操作</th><th scope="col">开仓／平仓</th><th scope="col">净盈亏／佣金</th><th scope="col">R 倍数</th></tr></thead>
+      <tbody>{records.map(({ before, after, evidence }) => (
+        <tr key={evidence.id}>
+          <th scope="row"><strong>{before ? before.ref : showNewRefs ? after.ref : '新记录'}</strong>
+            <small>{before ? '更新原记录' : '新增已平仓记录'}</small></th>
+          <td><strong>{fmtFullDateTime(after.openedAt, 'second')}</strong>
+            <small>{fmtFullDateTime(evidence.closedAt, 'second')}</small></td>
+          <td><strong>{formatTradeCashPnl(after, null, masked)}</strong>
+            <small>{settlementMoney(after.settlement?.commission, masked, true)}</small></td>
+          <td>{fmtR(after.rMultiple, 4)}</td>
+        </tr>
+      ))}</tbody>
+    </table>
+  )
+}
+
+export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, opener, onClose }: WeeklyReconciliationProps) {
+  const trades = useStore(state => state.trades)
+  const strategies = useStore(state => state.strategies)
+  const currentStage = useStore(state => state.currentLiveStageId)
+  const riskPolicies = useStore(state => state.riskPolicyVersions)
+  const masked = useStore(state => state.display.privacyMode)
+  const symbolIcons = useStore(state => state.symbolIcons)
+  const [reports, setReports] = useState(emptyFiles)
+  const { report, missingOanda } = reports
+  const selectedOanda = missingOanda && reports.files.find(file => file.kind === (
+    missingOanda === 'oanda-deals' ? 'oanda-orders' : 'oanda-deals'
+  ))
+  const [selection, setSelection] = useState<Record<string, string>>({})
+  const [newStrategies, setNewStrategies] = useState<Record<string, string>>({})
+  const [issue, setIssue] = useState('')
+  const [receipt, setReceipt] = useState(0)
+  const [activity, setActivity] = useState<'reading' | 'saving' | null>(null)
+  const working = useRef(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const busy = activity !== null
+
+  const rows = useMemo(() => report ? reconcileBrokerWeek(report.results, trades, scope) : [], [report, trades, scope])
+  const matched = rows.filter(row => row.state === 'same')
+  const differences = rows.filter(row => row.state === 'changed')
+  const splits = rows.filter(row => row.state === 'split')
+  const missing = rows.filter(row => row.state === 'missing')
+  const unlinked = rows.filter(row => row.state === 'unmatched')
+  const pending = [...differences, ...missing, ...unlinked].map(row => {
+    const { evidence, trade, candidates, state } = row
+    const blocked = 'blocked' in row && row.blocked
+    const id = evidence.id
+    const chosen = selection[id] ?? trade?.id ?? ''
+    const targets = [trade, ...candidates].filter((item): item is Trade => item !== null)
+    const current = targets.find(item => item.id === chosen)
+    const preview = current ? previewBrokerCorrection(current, evidence, scope.startHour) : null
+    const strategy = chosen === 'new' ? strategies.find(item => item.id === newStrategies[id]) : undefined
+    const canAdd = !trade && !blocked && scope.stageId === currentStage && hasCompleteBrokerOpening(evidence)
+    const options = [
+      { value: '', label: '暂不处理' },
+      ...targets.map(item => {
+        const date = item.closedAt ?? item.openedAt
+        return { value: item.id, label: trade?.id === item.id ? '更新此笔' : item.ref + ' · ' + (date.includes('T') ? fmtDateTime(date) : date) }
+      }),
+      ...(canAdd ? [{ value: 'new', label: '补录新交易' }] : []),
+    ]
+    return { evidence, trade, state, chosen, current, preview, strategy, options, blocked }
+  }).sort((a, b) => b.evidence.closedAt.localeCompare(a.evidence.closedAt))
+  const splitOptions = splits.map(row => ({
+    ...row, action: { kind: 'split', trade: row.trade, parts: row.parts } as const,
+    key: 'split:' + row.trade.id,
+  }))
+  const selected: BrokerReconciliationSelection[] = [
+    ...splitOptions.filter(row => selection[row.key] === 'split').map(row => row.action),
+    ...pending.flatMap(({ evidence, current, preview, strategy }): BrokerReconciliationSelection[] => {
+      if (current && preview?.fields.length) return [{ kind: 'update', trade: current, evidence }]
+      return strategy ? [{ kind: 'create', strategyId: strategy.id, evidence }] : []
+    }),
+  ]
+  const context = { trades, riskPolicies, stageId: scope.stageId, startHour: scope.startHour }
+  const plan = prepareBrokerReconciliationPlan(selected, context)
+  const pendingCount = pending.length + splits.length
+  const selectedCount = plan.updateCount + plan.createCount
+  const linked = new Set(rows.map(row => row.trade?.id))
+  const localOnly = report ? trades.filter(trade => {
+    if (trade.tradeKind !== 'live' || trade.liveStageId !== scope.stageId || trade.deletedAt ||
+      !isExecutedClosed(trade.status) || !trade.settlement || linked.has(trade.id) ||
+      !report.sources?.includes(trade.settlement.source)) return false
+    const day = closedTradingDayKey(trade, scope.startHour)
+    return day !== null && day >= scope.weekStart && day <= scope.weekEnd
+  }) : []
+  const reportNet = rows.flatMap(row => row.state === 'split' ? row.parts : [row.evidence])
+    .reduce((total, item) => total + toMoneyCents(item.settlement.net), 0) / 100
+
+  const load = async (files: File[]) => {
+    if (!files.length || working.current) return
+    working.current = true
+    setActivity('reading')
+    setIssue('')
+    try {
+      const contents = await Promise.all(files.map(async file => ({ name: file.name, text: await file.text() })))
+      setReports(appendBrokerReportFiles(reports.files, contents))
+      setSelection({})
+      setNewStrategies({})
+      setReceipt(0)
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : '无法读取报表。')
+    } finally { working.current = false; setActivity(null) }
+  }
+
+  const clearReports = () => {
+    if (working.current) return
+    setReports(emptyFiles)
+    setSelection({})
+    setNewStrategies({})
+    setIssue('')
+    setReceipt(0)
+  }
+
+  const save = async () => {
+    if (readOnly || !report || !selectedCount || working.current || plan.issue) return
+    working.current = true
+    setActivity('saving')
+    setIssue('')
+    setReceipt(0)
+    try {
+      const result = await commitBrokerReconciliation(plan, report.results, scope, librarySession)
+      setReceipt(result.count)
+      if (result.trailingSaveFailed) setIssue('核对结果已保存，但仍有其他编辑待保存。')
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : '保存失败，请重试。')
+    } finally { working.current = false; setActivity(null) }
+  }
+
+  const chooseFiles = () => fileInput.current?.click()
+  const canSave = selectedCount > 0 && !plan.issue && !busy && !readOnly
+  return (
+    <ModalShell title="核对券商账单" description={scope.weekStart + ' 至 ' + scope.weekEnd} size="wide"
+      busy={busy} dismissible={!busy} returnFocusTo={opener} onClose={onClose} onDropFiles={files => void load(files)} footer={(
+        <>
+          {canSave && <div className="weekly-reconcile-footer-info">
+            {[
+              plan.updateCount ? '更新 ' + plan.updateCount + ' 笔' : null,
+              plan.createCount ? '新增 ' + plan.createCount + ' 笔' : null,
+            ].filter(Boolean).join(' · ')}
+          </div>}
+          <Button variant="bordered" size="lg" disabled={busy} onClick={onClose}>关闭</Button>
+          {pendingCount > 0 && !readOnly
+            ? <Button variant="primary" size="lg" disabled={!canSave} busy={activity === 'saving'} onClick={() => void save()}>
+                {selectedCount ? '保存 ' + selectedCount + ' 笔核对结果' : '保存核对结果'}
+              </Button>
+            : !report && <Button variant="primary" size="lg" disabled={busy} onClick={chooseFiles}>
+                {missingOanda ? '选择' + oandaFileLabel[missingOanda] : '选择报表'}
+              </Button>}
+        </>
+      )}>
+      <input ref={fileInput} type="file" accept=".csv,text/csv" multiple hidden onChange={event => {
+        const files = Array.from(event.currentTarget.files ?? [])
+        event.currentTarget.value = ''
+        void load(files)
+      }} />
+      <div className="weekly-reconcile">
+        {activity === 'reading' && <InlineStatus tone="progress" title="正在读取账单" />}
+        {issue && <InlineStatus tone="error" title={issue} />}
+        {!report && !busy && (missingOanda
+          ? <InlineStatus tone="info" className="weekly-reconcile-drop-guide" title={'还差 OANDA ' + oandaFileLabel[missingOanda]}
+              detail={selectedOanda ? '已保留 ' + selectedOanda.name : undefined}
+              action={<Button type="button" size="sm" variant="ghost" onClick={clearReports}>清空报表</Button>} />
+          : <InlineStatus className="weekly-reconcile-drop-guide"
+              icon={<FileSpreadsheet size={ICON_SM} aria-hidden />} title="将券商报表拖入此窗口"
+              detail="OANDA 的「已平仓交易」和「订单历史」可一起拖入。cTrader 可拖入含净盈利 USD 的结单。" />)}
+        {report && (
+          <>
+            <div className="weekly-reconcile-report">
+              <span><FileSpreadsheet size={ICON_SM} aria-hidden />{report.sources?.map(source => sourceLabel[source]).join(' · ')}</span>
+              <div className="weekly-reconcile-report-actions">
+                <Button size="sm" variant="ghost" disabled={busy} onClick={clearReports}>清空报表</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={chooseFiles}><FolderOpen size={ICON_SM} aria-hidden />添加或更换报表</Button>
+              </div>
+            </div>
+            {!!rows.length && (
+              <div className="weekly-reconcile-summary" aria-label="本周核对摘要">
+                <dl className="weekly-reconcile-totals">
+                  {!!differences.length && <div className="is-difference"><dt>有差异</dt><dd>{differences.length} <small>笔</small></dd></div>}
+                  {!!splits.length && <div className="is-difference"><dt>待拆分</dt><dd>{splits.length} <small>条</small></dd></div>}
+                  {!!missing.length && <div className="is-difference"><dt>待补录</dt><dd>{missing.length} <small>笔</small></dd></div>}
+                  {!!unlinked.length && <div className="is-difference"><dt>待核实</dt><dd>{unlinked.length} <small>笔</small></dd></div>}
+                  <div><dt>已对上</dt><dd>{matched.length} <small>笔</small></dd></div>
+                  <div><dt>可核对净盈亏</dt><dd className={!masked && reportNet !== 0 ? reportNet > 0 ? 'is-profit' : 'is-loss' : ''}>
+                    {fmtMoney(reportNet, 'USD', masked)}
+                  </dd></div>
+                </dl>
+              </div>
+            )}
+            {rows.length === 0
+              ? <InlineStatus title="报表在本周没有可核对的平仓记录" />
+              : pendingCount === 0 && (
+                <InlineStatus compact tone={report.unmatched.length || localOnly.length ? 'info' : 'success'}
+                  title={receipt ? '已保存 ' + receipt + ' 笔核对结果' : '所选账单中的可核对记录已对上'} />
+              )}
+            {pendingCount > 0 && (
+              <section className="weekly-reconcile-preview" aria-labelledby="weekly-reconcile-preview-heading">
+                <h3 id="weekly-reconcile-preview-heading">{readOnly ? '账单差异' : '保存前预览'}</h3>
+                {readOnly && <InlineStatus compact tone="info" title="本周复盘已完成。重新打开周复盘后可保存修正。" />}
+                {receipt > 0 && <InlineStatus compact tone="success" title={'已保存 ' + receipt + ' 笔核对结果'} />}
+                {plan.issue && <InlineStatus compact tone="error" title={plan.issue} />}
+                <ul className="weekly-reconcile-rows">
+                  {splitOptions.map(({ action, trade, parts, key }) => {
+                    const selectedSplit = plan.batches.find(batch => batch.selection === action)
+                    const provisional = selectedSplit ? null : prepareBrokerReconciliationPlan([action], context)
+                    const records = selectedSplit?.records ?? provisional?.batches[0]?.records ?? []
+                    return (
+                      <li className="weekly-reconcile-row" key={key}>
+                        <header className="weekly-reconcile-row-header">
+                          <SymbolIcon symbol={trade.symbol} overrides={symbolIcons} size={ICON_2XL} />
+                          <div className="weekly-reconcile-identity">
+                            <div><strong>{trade.ref}</strong><span>{trade.symbol}</span><span className="weekly-reconcile-pending">待拆分</span></div>
+                            <p className="weekly-reconcile-meta">{parts.length} 次独立开仓 · 原净盈亏 {formatTradeCashPnl(trade, null, masked)}</p>
+                          </div>
+                          {!readOnly && <Select value={selection[key] ?? ''} options={[
+                            { value: '', label: '暂不处理' }, { value: 'split', label: '拆分为 ' + parts.length + ' 笔' },
+                          ]} ariaLabel={'核对操作 ' + trade.ref} disabled={busy}
+                            onValueChange={value => setSelection(previous => ({ ...previous, [key]: value }))} />}
+                        </header>
+                        <OpeningPreview records={records} showNewRefs={Boolean(selectedSplit)} masked={masked} label={trade.ref + ' 拆分预览'} />
+                        <p className="weekly-reconcile-meta">
+                          原正文和截图随记录保留，每笔成交各自计算净盈亏。
+                          {records.some(record => record.after.rMultiple === null) && ' 缺少可核实的风险依据时，R 留空。'}
+                        </p>
+                      </li>
+                    )
+                  })}
+                  {pending.map(({ evidence, trade, state, chosen, current, preview, strategy, options, blocked }) => {
+                    const { settlement, id } = evidence
+                    const symbol = current?.symbol ?? trade?.symbol ?? settlement.symbol
+                    const ref = current?.ref ?? trade?.ref
+                    const closed = fmtFullDateTime(evidence.closedAt, 'second')
+                    return (
+                      <li className="weekly-reconcile-row" key={id}>
+                        <header className="weekly-reconcile-row-header">
+                          <SymbolIcon symbol={symbol} overrides={symbolIcons} size={ICON_2XL} />
+                          <div className="weekly-reconcile-identity">
+                            <div><strong>{ref ?? symbol}</strong>{ref && <span>{symbol}</span>}
+                              <span>{evidence.side === 'long' ? '做多' : '做空'}</span>
+                              {state === 'missing' && <span className="weekly-reconcile-pending">待补录</span>}
+                              {state === 'unmatched' && !current && !strategy &&
+                                <span className="weekly-reconcile-pending">{blocked ? '待核实' : '待关联'}</span>}
+                            </div>
+                            <p className="weekly-reconcile-meta">{sourceLabel[settlement.source]} · 平仓 {closed}</p>
+                          </div>
+                          {options.length > 1 && !readOnly && (
+                            <Select value={chosen} options={options} disabled={busy} ariaLabel={'核对操作 ' + (ref ?? symbol + ' ' + closed)}
+                              className={!trade ? 'weekly-reconcile-link-target' : undefined}
+                              onValueChange={value => setSelection(previous => ({ ...previous, [id]: value }))} />
+                          )}
+                        </header>
+                        {current && preview ? <CorrectionPreview trade={current} preview={preview} masked={masked} />
+                          : chosen === 'new' ? (
+                            <>
+                              <div className="weekly-reconcile-new">
+                                <Select value={newStrategies[id] ?? ''} options={strategies.map(item => ({ value: item.id, label: item.name }))}
+                                  ariaLabel={'新交易策略 ' + symbol} placeholder="选择交易策略" disabled={busy}
+                                  onValueChange={value => setNewStrategies(previous => ({ ...previous, [id]: value }))} />
+                                {!strategy && <p className="weekly-reconcile-meta">选择策略后显示新记录编号。</p>}
+                              </div>
+                              {strategy && <OpeningPreview records={plan.batches.find(batch =>
+                                batch.selection.kind === 'create' && batch.selection.evidence === evidence)?.records ?? []}
+                                showNewRefs masked={masked} label={symbol + ' 补录预览'} />}
+                            </>
+                          ) : (
+                            <p className="weekly-reconcile-meta">
+                              {blocked ? '成交归属存在冲突，请核实原记录和完整账单。'
+                                : state === 'missing' && !hasCompleteBrokerOpening(evidence) ? '账单缺少开仓信息，补录前需核实开仓时间和价格。'
+                                  : state === 'missing' ? scope.stageId === currentStage ? '账单中有这笔成交，可补录到交易日志。' : '历史阶段的补录请先确认交易归属。'
+                                    : '本次暂不写入。'}
+                              {!trade && ' 净盈亏 ' + fmtMoney(settlement.net, settlement.currency, masked)}
+                            </p>
+                          )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
+            )}
+            {matched.length > 0 && (
+              <ReportDisclosure label={'查看 ' + matched.length + ' 笔已对上的交易'}>
+                <ul className="weekly-reconcile-evidence">{matched.map(({ trade, evidence }) => (
+                  <li key={evidence.id}>
+                    <span><strong>{trade?.ref}</strong> · {trade?.symbol}</span>
+                    <span>{fmtMoney(evidence.settlement.net, evidence.settlement.currency, masked)}</span>
+                  </li>
+                ))}</ul>
+              </ReportDisclosure>
+            )}
+            {report.unmatched.length > 0 && (
+              <ReportDisclosure label={report.unmatched.length + ' 条来源记录待核实'}>
+                <ul className="weekly-reconcile-evidence">{report.unmatched.map((item, index) => <li key={index}>{item}</li>)}</ul>
+              </ReportDisclosure>
+            )}
+            {localOnly.length > 0 && (
+              <ReportDisclosure label={localOnly.length + ' 笔 Atlas 交易未在所选报表中核实'}>
+                <ul className="weekly-reconcile-evidence">{localOnly.map(trade => (
+                  <li key={trade.id}><span>{trade.ref} · {trade.symbol}</span><span>{formatTradeCashPnl(trade, null, masked)}</span></li>
+                ))}</ul>
+              </ReportDisclosure>
+            )}
+          </>
+        )}
+      </div>
+    </ModalShell>
+  )
+}

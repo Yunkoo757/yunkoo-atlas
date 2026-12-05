@@ -36,6 +36,7 @@ function Harness() {
   const [busy, setBusy] = useState(false)
   const [nestedOpen, setNestedOpen] = useState(false)
   const [selection, setSelection] = useState('one')
+  const [dropped, setDropped] = useState<string[]>([])
 
   return (
     <>
@@ -43,11 +44,13 @@ function Harness() {
         打开弹层
       </button>
       <output id="saves">{saves}</output>
+      <output id="dropped">{dropped.join(',')}</output>
       {open ? (
         <ModalShell
           title="确认恢复"
           description="验证共享弹层行为"
           busy={busy}
+          onDropFiles={files => setDropped(files.map(file => file.name))}
           onClose={() => setOpen(false)}
           footer={(
             <>
@@ -109,6 +112,33 @@ async function run(): Promise<void> {
       '共享弹层没有优先聚焦安全操作',
     )
     assert(bodyOverflow() === 'hidden', '打开弹层时必须锁定页面滚动')
+
+    const panel = document.querySelector<HTMLElement>('[role="dialog"]')
+    const header = panel?.querySelector('header')
+    const overlay = panel?.parentElement
+    assert(panel && header && overlay, '缺少弹层拖放区域')
+    const files = new DataTransfer()
+    files.items.add(new File(['a'], 'orders.csv', { type: 'text/csv' }))
+    files.items.add(new File(['b'], 'deals.csv', { type: 'text/csv' }))
+    const drag = (target: Element, type: string, data = files, relatedTarget?: Element) => {
+      const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data, relatedTarget })
+      target.dispatchEvent(event)
+      return event
+    }
+    const dropped = () => document.getElementById('dropped')?.textContent
+    const text = new DataTransfer()
+    text.setData('text/plain', 'ordinary text')
+    assert(!drag(header, 'dragover', text).defaultPrevented, '非文件拖拽应保留原交互')
+    assert(drag(header, 'dragover').defaultPrevented, '弹窗标题区必须接收文件拖拽')
+    await waitFor(() => panel.dataset.fileDrag === 'true', '拖入后没有显示可释放状态')
+    drag(header, 'dragleave', files, panel.querySelector('footer')!)
+    await waitForFrame()
+    assert(panel.dataset.fileDrag === 'true', '拖过弹窗内部控件时不得闪烁')
+    assert(drag(overlay, 'drop').defaultPrevented, '拖到遮罩上不得触发浏览器打开本地文件')
+    await waitFor(() => panel.dataset.fileDrag === undefined, '释放后应清掉拖拽状态')
+    assert(dropped() === '', '遮罩不能接收文件')
+    drag(header, 'drop')
+    await waitFor(() => dropped() === 'orders.csv,deals.csv', '提交时应一次交付所有文件')
 
     const selectTrigger = document.querySelector<HTMLButtonElement>('.ui-select-trigger')
     assert(selectTrigger, '弹层内选择器没有渲染')
@@ -179,6 +209,11 @@ async function run(): Promise<void> {
     const busyEscape = pressKey('Escape')
     assert(document.querySelector('[role="dialog"]'), '忙碌时 Escape 不应关闭弹层')
     assert(busyEscape.defaultPrevented, '忙碌时 Escape 仍需被弹层拦截')
+    const later = new DataTransfer()
+    later.items.add(new File(['c'], 'later.csv'))
+    assert(drag(header, 'drop', later).defaultPrevented, '忙碌时应拦截拖入文件的默认行为')
+    await waitForFrame()
+    assert(dropped() === 'orders.csv,deals.csv', '忙碌时不能替换已经交付的文件')
 
     lastAction.click()
     await waitFor(

@@ -1,0 +1,153 @@
+.trade-settlement {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.trade-settlement-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  align-items: stretch;
+  margin: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--surface-inset);
+  font-variant-numeric: var(--numeric-tabular);
+}
+
+.trade-settlement-net {
+  display: grid;
+  align-content: center;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: var(--sp-4);
+  border-inline-end: 1px solid var(--border-subtle);
+}
+
+.trade-settlement-summary dt,
+.trade-settlement-heading span,
+.trade-settlement-table thead,
+.trade-settlement-note {
+  color: var(--dialog-supporting-ink);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line-height);
+}
+
+.trade-settlement-summary dd {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.trade-settlement-net dd {
+  font-size: var(--font-size-title2);
+  font-weight: var(--font-weight-semibold);
+}
+
+.trade-settlement-net dd.is-profit { color: var(--result-positive); }
+.trade-settlement-net dd.is-loss { color: var(--result-negative); }
+
+.trade-settlement-costs {
+  display: grid;
+  align-content: center;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-4);
+}
+
+.trade-settlement-costs > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding-block: var(--sp-2);
+}
+
+.trade-settlement-costs > div + div { border-top: 1px solid var(--border-subtle); }
+.trade-settlement-costs dd { text-align: end; }
+.trade-settlement-fee dd { font-weight: var(--font-weight-semibold); }
+
+.trade-settlement-fills {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.trade-settlement-heading,
+.trade-settlement-heading > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.trade-settlement-heading { justify-content: space-between; }
+
+.trade-settlement-heading h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--type-section-title-size);
+  font-weight: var(--type-section-title-weight);
+  line-height: var(--type-section-title-line-height);
+}
+
+.trade-settlement-table-frame {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  overflow: hidden;
+}
+
+.trade-settlement-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--type-row-size);
+  line-height: var(--type-row-line-height);
+  font-variant-numeric: var(--numeric-tabular);
+}
+
+.trade-settlement-table thead { background: var(--surface-control); }
+
+.trade-settlement-table th,
+.trade-settlement-table td {
+  padding: var(--sp-2) var(--sp-3);
+  text-align: end;
+  font-weight: var(--font-weight-normal);
+}
+
+.trade-settlement-table th:first-child,
+.trade-settlement-table th:nth-child(2),
+.trade-settlement-table td:nth-child(2) { text-align: start; }
+
+.trade-settlement-table td {
+  color: var(--text-list-secondary);
+  overflow-wrap: anywhere;
+}
+
+.trade-settlement-table tbody tr { border-top: 1px solid var(--border-subtle); }
+.trade-settlement-table tbody tr:hover { background: var(--surface-menu-hover); }
+.trade-settlement-table td:last-child { color: var(--text-primary); }
+
+.trade-settlement-action {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.trade-settlement-action svg { flex: none; color: var(--text-content-metadata); }
+.trade-settlement-action[data-kind='open'] svg { color: var(--accent-readable); }
+
+.trade-settlement-id {
+  display: block;
+  color: var(--dialog-supporting-ink);
+  font-size: var(--type-caption-size);
+  margin-inline-start: calc(var(--sp-2) + 14px);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.trade-settlement-note { margin: 0; }
+
+@media (max-width: 600px) {
+  .trade-settlement-table th,
+  .trade-settlement-table td { padding-inline: var(--sp-2); }
+}

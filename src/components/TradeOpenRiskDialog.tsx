@@ -256,18 +256,23 @@ export function TradeOpenRiskDialog() {
 
   if (!request) return null
 
+  const exposure = request.openingExposure
   const triggeredPeriods = PERIODS.filter(({ scope }) => reachesRiskLimit(request.outcomes[scope]))
     .map(({ label }) => label)
 
   const observations: string[] = []
   if (triggeredPeriods.length > 0) observations.push(`${triggeredPeriods.join('、')}已达止损限额`)
+  const projected = PERIODS.filter(({ scope }) => exposure?.projectedPeriods.includes(scope) && !reachesRiskLimit(request.outcomes[scope]))
+  if (projected.length) observations.push(`计入持仓及本单风险后将超过${projected.map(({ label }) => label).join('、')}止损限额`)
+  if (exposure && exposure.nextUsd > exposure.plannedUsd) observations.push('本单止损风险高于计划')
+  if (exposure?.unknownCount) observations.push(`${exposure.unknownCount} 笔持仓缺少初始风险`)
   if (!policy) observations.push('当前阶段尚无生效的风险规则')
   else if (!request.monthlyLimitId) observations.push('本月止损限额尚未设置')
   observations.push(...request.unknownReasons.map((item) => RISK_UNKNOWN_REASON_COPY[item]))
 
   return (
     <ModalShell
-      title={request.decisionType === 'unknown' ? '开仓风险待确认' : '止损预算已触线'}
+      title={request.decisionType === 'triggered' && triggeredPeriods.length > 0 ? '止损预算已触线' : '开仓风险待确认'}
       description={`${trade.symbol} · ${trade.ref}`}
       busy={commitState === 'committing'}
       dismissible={commitState !== 'committing' && !reloadRequired}
@@ -359,6 +364,12 @@ export function TradeOpenRiskDialog() {
               <dl>
                 <div><dt>规则生效日</dt><dd>{policy.effectiveTradingDay}</dd></div>
                 <div><dt>1R 金额</dt><dd>{fmtMoney(policy.riskAmount, 'USD', privacyMode).replace(/^\+/, '')}</dd></div>
+                {exposure && (
+                  <>
+                    <div><dt>现有持仓初始风险</dt><dd>{fmtMoney(exposure.openUsd, 'USD', privacyMode).replace(/^\+/, '')}</dd></div>
+                    <div><dt>本单预留风险</dt><dd>{fmtMoney(exposure.nextUsd, 'USD', privacyMode).replace(/^\+/, '')}</dd></div>
+                  </>
+                )}
               </dl>
               {policy.disciplineText && <p>{policy.disciplineText}</p>}
             </>

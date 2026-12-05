@@ -2,6 +2,7 @@ import { canonicalRiskJson, stableRiskHash } from '@/lib/riskFingerprint'
 import { cloneRiskOutcome } from '@/data/riskManagement'
 import type {
   MonthlyRiskLimit,
+  OpeningRiskExposure,
   RiskDecisionType,
   RiskPeriodOutcomeSnapshot,
   RiskPeriodScope,
@@ -14,6 +15,8 @@ import { isCanonicalIsoInstant } from '@/lib/isoInstant'
 import { filterTradesForLiveCycle } from '@/lib/liveCycle'
 import { resolveRiskOutcomes } from '@/lib/riskBudget'
 import { activeRiskPolicy } from '@/lib/riskPolicy'
+import { confirmOpeningRisk, estimateInitialStopRiskUsd } from '@/lib/openingRisk'
+import { toMoneyCents } from '@/lib/money'
 
 export interface TradeOpenRiskGateState {
   trades: Trade[]
@@ -45,6 +48,7 @@ export interface PendingTradeOpenRequest {
   monthlyLimitId: string | null
   outcomes: Record<RiskPeriodScope, RiskPeriodOutcomeSnapshot>
   unknownReasons: RiskUnknownReason[]
+  openingExposure?: OpeningRiskExposure
   fingerprint: string
 }
 
@@ -187,6 +191,10 @@ function freezePendingRequest(request: PendingTradeOpenRequest): PendingTradeOpe
   }
   Object.freeze(request.outcomes)
   Object.freeze(request.unknownReasons)
+  if (request.openingExposure) {
+    Object.freeze(request.openingExposure.projectedPeriods)
+    Object.freeze(request.openingExposure)
+  }
   Object.freeze(request)
   return request
 }
@@ -218,13 +226,36 @@ function createPendingRequest(
     week: cloneRiskOutcome(resolved.week),
     month: cloneRiskOutcome(resolved.month),
   }
+  const openedPositions = state.trades.filter((item) => item.id !== trade.id &&
+    item.tradeKind === 'live' && item.liveStageId === state.currentLiveStageId &&
+    !item.deletedAt && item.status === 'open')
+  const exposure = policy ? (() => {
+    const plannedUsd = trade.openingRisk?.amountUsd ?? policy.riskAmount
+    const nextUsd = Math.max(plannedUsd, trade.openingRisk?.stopRiskUsd ?? estimateInitialStopRiskUsd(trade) ?? 0)
+    const openUsd = openedPositions.reduce((cents, item) => {
+      const risk = item.openingRisk?.confirmedAt ? item.openingRisk : undefined
+      return cents + (risk ? toMoneyCents(Math.max(risk.amountUsd, risk.stopRiskUsd ?? 0)) : 0)
+    }, 0) / 100
+    const unknownCount = openedPositions.filter((item) => !item.openingRisk?.confirmedAt).length
+    const projectedPeriods = (['day', 'week', 'month'] as const).filter((scope) => (
+      outcomes[scope].limitR > 0 && Math.round((nextUsd + openUsd) * 100) >
+      Math.round(outcomes[scope].remainingR * policy.riskAmount * 100)
+    ))
+    return { plannedUsd, nextUsd, openUsd, unknownCount, projectedPeriods }
+  })() : undefined
   const knownLimitTriggered = Object.values(outcomes).some(reachesRiskLimit)
-  const decisionType: RiskDecisionType | null = knownLimitTriggered
+  const decisionType: RiskDecisionType | null = knownLimitTriggered || exposure?.projectedPeriods.length ||
+    (exposure && exposure.nextUsd > exposure.plannedUsd)
     ? 'triggered'
-    : policy === null || monthlyLimit === null || resolved.gateCoverage === 'unknown'
+    : policy === null || monthlyLimit === null || resolved.gateCoverage === 'unknown' || exposure?.unknownCount
       ? 'unknown'
       : null
   if (!decisionType) return null
+  const resultRefs = riskResultRefs(
+    state.trades, state.currentLiveStageId, state.currentLiveStageStartsOn, state.tradingDayStartHour,
+  )
+  const includesExposure = exposure && (openedPositions.length > 0 || trade.openingRisk ||
+    (!knownLimitTriggered && exposure.projectedPeriods.length > 0))
   const fingerprint = buildRiskGateFingerprint({
     trade,
     liveStageId: state.currentLiveStageId,
@@ -234,12 +265,7 @@ function createPendingRequest(
     policy,
     monthlyLimit,
     outcomes,
-    resultRefs: riskResultRefs(
-      state.trades,
-      state.currentLiveStageId,
-      state.currentLiveStageStartsOn,
-      state.tradingDayStartHour,
-    ),
+    resultRefs: includesExposure ? [exposure, ...resultRefs] : resultRefs,
   })
   return freezePendingRequest({
     tradeId: trade.id,
@@ -249,13 +275,14 @@ function createPendingRequest(
     monthlyLimitId: monthlyLimit?.id ?? null,
     outcomes,
     unknownReasons: [...resolved.unknownReasons],
+    openingExposure: exposure,
     fingerprint,
   })
 }
 
-export function openTradeWithActivity(trade: Trade, id: string, timestamp: string): Trade {
+export function openTradeWithActivity(trade: Trade, id: string, timestamp: string, defaultRiskUsd?: number): Trade {
   return {
-    ...trade,
+    ...confirmOpeningRisk(trade, defaultRiskUsd, timestamp),
     status: 'open',
     closedAt: null,
     closedTradingDayKey: undefined,
@@ -278,7 +305,8 @@ function openedState<State extends TradeOpenRiskGateState>(
   if (!isCanonicalIsoInstant(timestamp)) throw new Error('open activity 时间必须是合法 ISO 时间')
   const id = options.createActivityId?.() ?? `activity-open-${trade.id}-${timestamp}`
   if (!id.trim()) throw new Error('open activity ID 不能为空')
-  const opened = openTradeWithActivity(trade, id, timestamp)
+  const policy = activeRiskPolicy(state.riskPolicyVersions, state.currentTradingDayKey, state.currentLiveStageId)
+  const opened = openTradeWithActivity(trade, id, timestamp, policy?.riskAmount)
   return {
     state: {
       ...state,

@@ -12,6 +12,7 @@ import { mergeTagPresets } from '@/lib/tags'
 import { normalizeDisplay } from '@/lib/tradeFilters'
 import { normalizeReviewPoolLayout } from '@/lib/reviewPools'
 import { normalizeTrades } from '@/lib/tradeKind'
+import { migrateLegacySettlement } from '@/lib/tradeSettlement'
 import { migrateLegacyCasePriority } from '@/lib/reviewCaseClassification'
 import { closedTradingDayKeyFromClosedAt } from '@/lib/riskBudget'
 import { normalizeTradingDayStartHour } from '@/lib/periods'
@@ -328,7 +329,7 @@ export function decodeCanonicalSnapshot(
     stagedCandidate.trades,
     strategiesWereMissing ? undefined : stagedCandidate.strategies,
   )
-  const normalizedTrades = normalizeTrades(normalizedRelations.trades)
+  const normalizedTrades = normalizeTrades(normalizedRelations.trades).map(migrateLegacySettlement)
   const casePriorityMigration = migrateLegacyCasePriority(
     normalizedTrades,
     stagedCandidate.starredIds,

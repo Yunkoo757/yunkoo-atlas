@@ -1,5 +1,12 @@
 import type { Trade } from '@/data/trades'
 
+export const tagFields = {
+  normal: { record: 'tags', presets: 'tagPresets', facet: 'tag', label: '普通标签' },
+  mistake: { record: 'mistakeTags', presets: 'mistakeTagPresets', facet: 'mistakeTag', label: '错误 / 违规' },
+} as const
+
+export type TagKind = keyof typeof tagFields
+
 /** 规范化并合并标签预设：去空、去重、中文排序 */
 export function mergeTagPresets(...sources: Array<Iterable<string> | undefined | null>): string[] {
   const set = new Set<string>()

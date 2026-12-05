@@ -125,13 +125,14 @@ function reconcileOpenedTrade(current: Trade, source: Trade, opened: Trade): Tra
   if (!existing) activities.splice(firstNew < 0 ? activities.length : firstNew, 0, opening)
   const statusChanged = laterStatus || current.status !== source.status || current.closedAt !== source.closedAt ||
     current.closedTradingDayKey !== source.closedTradingDayKey || current.missReason !== source.missReason
-  if (statusChanged) return { ...current, activities }
+  if (statusChanged) return { ...current, openingRisk: opened.openingRisk, activities }
   return {
     ...current,
     status: opened.status,
     closedAt: opened.closedAt,
     closedTradingDayKey: opened.closedTradingDayKey,
     missReason: opened.missReason,
+    openingRisk: opened.openingRisk,
     activities,
   }
 }
@@ -195,7 +196,7 @@ function buildOpenedSnapshot<State extends RiskGateCommitState>(
     throw new Error('risk override event ID 已存在')
   }
 
-  const opened = openTradeWithActivity(trade, activityId, timestamp)
+  const opened = openTradeWithActivity(trade, activityId, timestamp, request.openingExposure?.plannedUsd)
   const event: RiskOverrideEvent = {
     id: eventId,
     liveStageId: baseline.state.currentLiveStageId,
@@ -212,6 +213,10 @@ function buildOpenedSnapshot<State extends RiskGateCommitState>(
     createdAt: timestamp,
     reason,
     fingerprint: request.fingerprint,
+    ...(request.openingExposure ? { openingExposureAtDecision: {
+      ...request.openingExposure,
+      projectedPeriods: [...request.openingExposure.projectedPeriods],
+    } } : {}),
     outcomesAtDecision: {
       day: cloneRiskOutcome(request.outcomes.day),
       week: cloneRiskOutcome(request.outcomes.week),

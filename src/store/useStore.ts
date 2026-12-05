@@ -44,7 +44,7 @@ import {
   DEFAULT_SYMBOL_CATALOG,
   normalizeSelectableSymbolCatalog,
 } from '@/lib/symbolIcons'
-import { mergeTagPresets } from '@/lib/tags'
+import { mergeTagPresets, tagFields, type TagKind } from '@/lib/tags'
 import { DEFAULT_TRADING_DAY_START_HOUR, getTradingDayKey } from '@/lib/periods'
 import { closedTradingDayKeyFromClosedAt } from '@/lib/riskBudget'
 import type { TradeClosePatch } from '@/lib/tradeClose'
@@ -313,7 +313,7 @@ interface State {
   setSide: (id: string, side: TradeSide) => void
   setStrategy: (id: string, strategyId: string) => void
   setTags: (id: string, tags: string[]) => void
-  addTag: (id: string, tag: string) => void
+  addTag: (id: string, tag: string, kind?: TagKind) => void
   removeTag: (id: string, tag: string) => void
   updateNote: (id: string, note: string) => void
   updateTradeData: (
@@ -332,6 +332,7 @@ interface State {
         | 'closedAt'
         | 'stopLoss'
         | 'initialStopLoss'
+        | 'openingRisk'
         | 'missReason'
         | 'mistakeTags'
         | 'reviewStatus'
@@ -1267,14 +1268,24 @@ export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, ge
             ),
           }
         }),
-      addTag: (id, tag) => {
+      addTag: (id, tag, kind = 'normal') => {
         const trimmed = tag.trim()
         if (!trimmed) return
-        set((s) => ({
-          trades: s.trades.map((t) =>
-            t.id === id && !t.tags.includes(trimmed) ? { ...t, tags: [...t.tags, trimmed] } : t,
-          ),
-        }))
+        const { record, presets } = tagFields[kind]
+        set((s) => {
+          const index = s.trades.findIndex((trade) => trade.id === id && !trade.deletedAt)
+          const current = s.trades[index]
+          if (!current || current[record].includes(trimmed)) return s
+          const updated = { ...current, [record]: [...current[record], trimmed] }
+          const trades = s.trades.slice()
+          trades[index] = updated
+          const action = createStoreUndoAction('添加标签', [current], [updated])
+          return {
+            trades,
+            [presets]: s[presets].includes(trimmed) ? s[presets] : mergeTagPresets(s[presets], [trimmed]),
+            ...(action ? { undoStack: appendBoundedHistory(s.undoStack, action), redoStack: [] } : {}),
+          }
+        })
       },
       removeTag: (id, tag) => {
         set((s) => ({
@@ -1300,6 +1311,8 @@ export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, ge
           const tradeIndex = s.trades.findIndex((trade) => trade.id === id)
           const previous = s.trades[tradeIndex]
           if (!previous) return s
+          if ('openingRisk' in patch && (previous.tradeKind !== 'live' ||
+            previous.status !== 'planned' || previous.openingRisk?.confirmedAt)) return s
           if ('decisionImageId' in patch && (previous.tradeKind !== 'case' || previous.deletedAt)) return s
           const reviewPatch = patch.reviewStatus === undefined
             ? {}

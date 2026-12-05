@@ -37,6 +37,13 @@ function freezeUpsertedClosedTradingDay(
   }
 }
 
+export function projectTradeUpsert(previousTrade: Trade | undefined, trade: Trade, tradingDayStartHour: number): Trade {
+  const dated = freezeUpsertedClosedTradingDay(previousTrade, normalizeTradeFields(trade), tradingDayStartHour)
+  return previousTrade
+    ? reopenReviewAfterResultChange(previousTrade, reconcileExistingExecutionEdit(previousTrade, dated))
+    : dated
+}
+
 function prepareTradeUpsert(
   s: Pick<TradeUpsertSlice, 'strategies' | 'symbolCatalog'>,
   trade: Trade,
@@ -55,19 +62,12 @@ function prepareTradeUpsert(
   const strategyId = strategies.some((strategy) => strategy.id === trade.strategyId)
     ? trade.strategyId
     : strategies[0]?.id ?? 'uncategorized'
-  let normalized = normalizeTradeFields({
+  let normalized = projectTradeUpsert(previousTrade, {
     ...trade,
     strategyId,
     tradeKind: trade.tradeKind ?? 'live',
     comments: trade.comments ?? [],
-  })
-  normalized = freezeUpsertedClosedTradingDay(previousTrade, normalized, tradingDayStartHour)
-  if (previousTrade) {
-    normalized = reopenReviewAfterResultChange(
-      previousTrade,
-      reconcileExistingExecutionEdit(previousTrade, normalized),
-    )
-  }
+  }, tradingDayStartHour)
   const symbolKey = normalizeSymbol(normalized.symbol)
   const symbolCatalog =
     !previousTrade && symbolKey && !s.symbolCatalog.includes(symbolKey)

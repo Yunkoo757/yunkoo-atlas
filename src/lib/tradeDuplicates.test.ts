@@ -9,9 +9,21 @@ import {
   noteContentFingerprint,
   stripNoteToPlainText,
 } from '@/lib/tradeDuplicates'
+import type { Trade, TradeSettlement } from '@/data/trades'
 
 function assert(condition: unknown, message: string): void {
   if (!condition) throw new Error(message)
+}
+
+const baseTrade: Trade = {
+  id: 'old', ref: 'TRD-1', tradeKind: 'live', liveStageId: 'stage',
+  strategyId: 'setup', symbol: 'EURUSD', side: 'short', status: 'loss',
+  conviction: 'medium', tags: [], mistakeTags: [],
+  reviewCategory: 'normal', reviewStatus: 'unreviewed',
+  openedAt: '2026-12-02T15:11:27.000Z', recordedAt: '2026-12-02T16:00:00.000Z',
+  closedAt: '2026-12-02T15:22:45.000Z', entry: 1.08577, exit: 1.08582, size: 2.08,
+  pnl: -20, cashCurrency: 'USD', rMultiple: null,
+  note: '<p>这是一段在两次独立开仓之间共享的复盘判断，交易事实仍需要分别核对。</p>',
 }
 
 export function testStripNoteIgnoresImagesAndHtml(): void {
@@ -46,18 +58,19 @@ export function testMeaningfulNoteDetectsObviousDuplicate(): void {
   assert(duplicateReason(a, other) === null, '不同长正文不应判重复')
 }
 
-export function testImageSetDetectsObviousDuplicate(): void {
+export function testSharedScreenshotsAloneNeverMatch(): void {
   const hashes = ['aa11', 'bb22']
   const a = buildContentSignature('', hashes)
-  const b = buildContentSignature('<p>x</p>', ['bb22', 'aa11'])
-  assert(duplicateReason(a, b) === 'images', '≥2 张相同截图应判重复，与短正文无关')
-
-  const single = buildContentSignature('', ['aa11'])
-  const single2 = buildContentSignature('', ['aa11'])
-  assert(
-    duplicateReason(single, single2) === null,
-    '仅一张图且无有效正文时不判重复，避免误伤',
-  )
+  const library = [{ id: 'library', ref: 'TRD-1', sig: a }]
+  const index = createDuplicateLookupIndex(library)
+  for (const candidate of [
+    a,
+    buildContentSignature('<p>不同正文</p>', ['bb22', 'aa11']),
+    buildContentSignature('', ['aa11']),
+  ]) {
+    assert(duplicateReason(a, candidate) === null, '共用截图不能单独判重')
+    assert(findObviousDuplicateIndexed(candidate, index) === null, '索引也不能通过截图判重')
+  }
 }
 
 export function testFindAndGroupDuplicates(): void {
@@ -77,51 +90,50 @@ export function testFindAndGroupDuplicates(): void {
   assert(hit?.tradeRef === 'TRD-1' && hit.reason === 'note', '导入候选应命中库内同正文')
 
   const groups = groupObviousDuplicates([
-    {
-      trade: { id: 'old', ref: 'TRD-1', recordedAt: '2026-01-01', openedAt: '2026-01-01', tradeKind: 'live' },
-      sig: buildContentSignature(html, []),
-    },
-    {
-      trade: { id: 'new', ref: 'TRD-2', recordedAt: '2026-06-01', openedAt: '2026-06-01', tradeKind: 'live' },
-      sig: buildContentSignature(html, []),
-    },
-    {
-      trade: { id: 'uniq', ref: 'TRD-3', recordedAt: '2026-06-02', openedAt: '2026-06-02', tradeKind: 'live' },
-      sig: buildContentSignature('<p>完全不同的足够长正文，用于证明不会被扫进重复组。</p>', []),
-    },
+    { ...baseTrade, note: html },
+    { ...baseTrade, id: 'new', ref: 'TRD-2', note: html, recordedAt: '2026-12-02T17:00:00.000Z' },
+    { ...baseTrade, id: 'uniq', ref: 'TRD-3' },
+    { ...baseTrade, id: 'trashed', ref: 'TRD-4', note: html, deletedAt: '2026-12-03T12:00:00.000Z' },
   ])
   assert(groups.length === 1, '应只产出一组重复')
   assert(groups[0]?.keepId === 'new', '应保留较新的一条')
-  assert(groups[0]?.memberIds.includes('old'), '旧记录应在组内')
+  assert(groups[0]?.memberIds.join(',') === 'new,old', '仅包含可清理的旧记录及保留记录')
 }
 
 export function testDuplicateGroupingNeverCrossesRecordDomains(): void {
-  const signature = buildContentSignature(
-    '<p>这是一段从交易日志沉淀到案例库的完整复盘正文。</p>',
-    ['shared-image-a', 'shared-image-b'],
-  )
-  const sourceTrade = {
-    id: 'live-1',
-    ref: 'TRD-7',
-    recordedAt: '2026-07-17',
-    openedAt: '2026-07-17',
-    tradeKind: 'live' as const,
-  }
-  const derivedCase = {
+  const derivedCase: Trade = {
+    ...baseTrade,
     id: 'case-1',
     ref: 'CAS-3',
-    recordedAt: '2026-07-18',
-    openedAt: '2026-07-17',
-    tradeKind: 'case' as const,
-    sourceTradeId: sourceTrade.id,
+    tradeKind: 'case',
+    sourceTradeId: baseTrade.id,
   }
-
-  const groups = groupObviousDuplicates([
-    { trade: sourceTrade, sig: signature },
-    { trade: derivedCase, sig: signature },
-  ])
-
+  const groups = groupObviousDuplicates([baseTrade, derivedCase])
   assert(groups.length === 0, '交易日志沉淀出的案例不得与来源交易互判为重复')
+}
+
+export function testMaintenanceKeepsSharedScreenshotsAndIndependentOpenings(): void {
+  const charts = '<img src="journal-asset://chart-a"><img src="journal-asset://chart-b">'
+  const imageOnly = { ...baseTrade, note: charts }
+  assert(
+    groupObviousDuplicates([imageOnly, { ...imageOnly, id: 'another', ref: 'TRD-2' }]).length === 0,
+    '只有截图时，即便其余字段相同也不能列入清理',
+  )
+
+  const reviewed = { ...baseTrade, note: baseTrade.note + charts }
+  const laterOpen = { ...reviewed, id: 'later', ref: 'TRD-2', openedAt: '2026-12-02T15:12:00.000Z' }
+  assert(groupObviousDuplicates([reviewed, laterOpen]).length === 0, '独立开仓可共用完整正文和截图')
+
+  const settlement: TradeSettlement = {
+    source: 'oanda', symbol: 'EURUSD', currency: 'USD', net: -20, gross: null, commission: null,
+    executions: [{ id: '101', kind: 'open', at: reviewed.openedAt, quantity: 2.08, price: 1.08577, commission: null }],
+  }
+  const otherOrder = { ...settlement, executions: [{ ...settlement.executions[0]!, id: '102' }] }
+  const sameTimeDifferentOrder = groupObviousDuplicates([
+    { ...reviewed, settlement },
+    { ...reviewed, id: 'later', ref: 'TRD-2', settlement: otherOrder },
+  ])
+  assert(sameTimeDifferentOrder.length === 0, '同秒成交的不同券商开仓也不能合并')
 }
 
 export function testNoteHashCollisionNeverSkipsDistinctContent(): void {
@@ -145,7 +157,7 @@ export function testIndexedDuplicateLookupMatchesReferenceSemantics(): void {
     {
       id: 'image-first',
       ref: 'TRD-1',
-      sig: buildContentSignature('<p>另一段足够长的正文，确保这里只通过截图命中。</p>', ['a', 'b']),
+      sig: buildContentSignature('<p>另一段足够长的正文，共用两张图也不能命中。</p>', ['a', 'b']),
     },
     {
       id: 'note-second',
@@ -157,15 +169,23 @@ export function testIndexedDuplicateLookupMatchesReferenceSemantics(): void {
       ref: 'TRD-3',
       sig: buildContentSignature(mediumNote, ['single']),
     },
+    {
+      id: 'two-images-note',
+      ref: 'TRD-4',
+      sig: buildContentSignature(mediumNote, ['a', 'b']),
+    },
   ]
   const candidates = [
     buildContentSignature(sharedNote, ['b', 'a']),
     buildContentSignature(sharedNote, []),
     buildContentSignature(mediumNote, ['single']),
+    buildContentSignature(mediumNote, ['b', 'a']),
     buildContentSignature('', ['single']),
     buildContentSignature('<p>完全不同且没有匹配内容的复盘正文。</p>', ['other']),
   ]
   const index = createDuplicateLookupIndex(library)
+  assert(findObviousDuplicateIndexed(candidates[0]!, index)?.tradeId === 'note-second', '先出现的同图记录不能盖过正文匹配')
+  assert(findObviousDuplicateIndexed(candidates[3]!, index)?.tradeId === 'two-images-note', '同正文仍可由多张截图补强')
 
   candidates.forEach((candidate, candidateIndex) => {
     const scanned = findObviousDuplicate(candidate, library)

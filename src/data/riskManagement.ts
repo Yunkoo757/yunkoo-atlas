@@ -108,6 +108,14 @@ export interface MonthlyRiskLimit {
 
 export type RiskDecisionType = 'triggered' | 'unknown'
 
+export interface OpeningRiskExposure {
+  plannedUsd: number
+  nextUsd: number
+  openUsd: number
+  unknownCount: number
+  projectedPeriods: RiskPeriodScope[]
+}
+
 export const RISK_OVERRIDE_REASON_LIMIT = 500
 
 export function riskOverrideReasonLength(reason: string): number {
@@ -139,6 +147,7 @@ export interface RiskOverrideEvent {
   reason: string
   fingerprint: string
   outcomesAtDecision: Record<RiskPeriodScope, RiskPeriodOutcomeSnapshot>
+  openingExposureAtDecision?: OpeningRiskExposure
   unknownReasons: RiskUnknownReason[]
 }
 

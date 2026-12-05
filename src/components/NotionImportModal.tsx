@@ -503,7 +503,7 @@ export function NotionImportModal({ open, onClose }: Props) {
                 label="跳过明显重复"
                 onToggle={() => setSkipDuplicates((value) => !value)}
               />
-              <span>跳过库内已有的明显重复（正文/截图相同）</span>
+              <span>跳过库内复盘正文匹配的记录</span>
             </label>
           )}
 

@@ -33,13 +33,7 @@ import {
   parseWebJournalArchive,
   type ParsedWebJournalArchive,
 } from '@/lib/webJournalArchive'
-import {
-  buildLibraryContentIndex,
-  duplicateReasonLabel,
-  groupObviousDuplicates,
-  type DuplicateGroup,
-} from '@/lib/tradeDuplicates'
-import { getStorage } from '@/storage/provider'
+import { groupObviousDuplicates, type DuplicateGroup } from '@/lib/tradeDuplicates'
 import { isElectron, getJournalBridge } from '@/storage/runtime'
 import { toast } from '@/lib/toast'
 import { useStore } from '@/store/useStore'
@@ -68,7 +62,6 @@ export function DataIOContent({
   const [libraryBusy, setLibraryBusy] = useState(false)
   const [csvOpen, setCsvOpen] = useState(false)
   const [notionOpen, setNotionOpen] = useState(false)
-  const [dupScanning, setDupScanning] = useState(false)
   const [dupGroups, setDupGroups] = useState<DuplicateGroup[] | null>(null)
   const [dupCleaning, setDupCleaning] = useState(false)
   const [webArchive, setWebArchive] = useState<ParsedWebJournalArchive | null>(null)
@@ -82,7 +75,7 @@ export function DataIOContent({
     picked: string
   } | null>(null)
   const duplicateScanTradesRef = useRef<typeof trades | null>(null)
-  const dataBusy = libraryBusy || dupScanning || dupCleaning || archivePreparing || archiveRestoring
+  const dataBusy = libraryBusy || dupCleaning || archivePreparing || archiveRestoring
 
   useEffect(() => {
     if (duplicateScanTradesRef.current === trades) return
@@ -316,40 +309,10 @@ export function DataIOContent({
     }
   }
 
-  const onScanDuplicates = async () => {
+  const onScanDuplicates = () => {
     if (dataBusy) return
-    setDupScanning(true)
-    setDupGroups(null)
-    const scannedTrades = trades
-    duplicateScanTradesRef.current = scannedTrades
-    try {
-      const storage = getStorage()
-      const library = await buildLibraryContentIndex(trades, async (assetId) => {
-        const rec = await storage.getAssetForExport(assetId)
-        return rec?.data ?? null
-      })
-      const byId = new Map(trades.map((trade) => [trade.id, trade]))
-      const groups = groupObviousDuplicates(
-        library
-          .map((item) => ({
-            trade: byId.get(item.id)!,
-            sig: item.sig,
-          }))
-          .filter((item) => Boolean(item.trade)),
-      )
-      if (useStore.getState().trades !== scannedTrades) {
-        duplicateScanTradesRef.current = null
-        toast('交易库已变化，请重新扫描重复项', { tone: 'warning' })
-        return
-      }
-      setDupGroups(groups)
-      toast(groups.length === 0 ? '未发现明显重复' : `发现 ${groups.length} 组重复`)
-    } catch (err) {
-      console.error('[DataIO] duplicate scan failed', err)
-      toast('扫描失败', { tone: 'error', persistent: false })
-    } finally {
-      setDupScanning(false)
-    }
+    duplicateScanTradesRef.current = trades
+    setDupGroups(groupObviousDuplicates(trades))
   }
 
   const onCleanDuplicates = () => {
@@ -536,7 +499,7 @@ export function DataIOContent({
             <Search size={ICON_MD} className="dio-task-icon" />
             <div className="dio-task-copy">
               <div className="dio-task-title">重复检测</div>
-              <div className="dio-task-meta">对照正文与截图指纹扫描重复记录</div>
+              <div className="dio-task-meta">对照复盘正文和交易信息。共用截图不算重复。</div>
             </div>
             <button
               type="button"
@@ -544,17 +507,17 @@ export function DataIOContent({
               onClick={onScanDuplicates}
               disabled={dataBusy}
             >
-              <span>{dupScanning ? '扫描中…' : '开始扫描'}</span>
+              <span>开始扫描</span>
             </button>
           </div>
 
           {dupGroups && (
             <div className="dio-dup-panel">
               {dupGroups.length === 0 ? (
-                <p className="dio-desc">没有发现明显重复。</p>
+                <p className="dio-desc" role="status">没有发现明显重复。</p>
               ) : (
                 <>
-                  <p className="dio-desc">
+                  <p className="dio-desc" role="status">
                     共 {dupGroups.length} 组。清理时保留较新的一条，其余移入回收站。
                   </p>
                   <ul className="dio-dup-list">
@@ -563,8 +526,8 @@ export function DataIOContent({
                         .map((id) => trades.find((trade) => trade.id === id))
                         .filter(Boolean)
                       return (
-                        <li key={group.id}>
-                          <span className="dio-dup-reason">{duplicateReasonLabel(group.reason)}</span>
+                        <li key={group.keepId}>
+                          <span className="dio-dup-reason">正文与交易信息相同</span>
                           <span>
                             保留 {members.find((m) => m?.id === group.keepId)?.ref ?? '—'}，另有{' '}
                             {group.memberIds.length - 1} 条：

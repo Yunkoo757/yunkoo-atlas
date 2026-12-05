@@ -94,6 +94,7 @@
 }
 
 .db-equity-chart { height: clamp(204px, 31vh, 294px); }
+.db-equity-chart .recharts-surface:focus { outline: none; }
 .db-chart text { font-family: var(--font-ui); }
 .db-chart .recharts-tooltip-wrapper { z-index: var(--z-content-overlay); }
 

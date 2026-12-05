@@ -41,13 +41,17 @@ export function TagEditor({
     [presets, tags],
   )
 
+  const typedName = value.trim()
+  const createName = typedName && !tags.includes(typedName) && !suggestions.includes(typedName) ? typedName : ''
   const matches = useMemo(() => {
-    const q = value.trim().toLowerCase()
+    const q = typedName.toLowerCase()
     if (!q) return showPresets ? [] : suggestions.filter((s) => !tags.includes(s))
-    return suggestions.filter(
+    const matching = suggestions.filter(
       (s) => !tags.includes(s) && s.toLowerCase().includes(q),
     )
-  }, [value, suggestions, tags, showPresets])
+    if (createName) return [createName, ...matching]
+    return matching.includes(typedName) ? [typedName, ...matching.filter((s) => s !== typedName)] : matching
+  }, [typedName, createName, suggestions, tags, showPresets])
 
   const showDropdown = editing && matches.length > 0
 
@@ -76,15 +80,16 @@ export function TagEditor({
     if (showDropdown) document.getElementById(`${listId}-${activeIdx}`)?.scrollIntoView({ block: 'nearest' })
   }, [activeIdx, showDropdown, listId, matches])
 
-  const commit = (tag?: string, restoreFocus = true) => {
+  const closeEditor = (restoreFocus: boolean) => {
     if (restoreFocus) pendingFocus.current = ''
-    const t = (tag ?? value).trim()
-    if (t && !tags.includes(t)) {
-      onAdd(t)
-    }
     setValue('')
     setEditing(false)
     setActiveIdx(0)
+  }
+
+  const commit = (tag?: string) => {
+    if (tag && !tags.includes(tag)) onAdd(tag)
+    closeEditor(true)
   }
 
   const onKey = (e: KeyboardEvent) => {
@@ -100,7 +105,7 @@ export function TagEditor({
         setActiveIdx((i) => Math.max(i - 1, 0))
         return
       }
-      if (e.key === 'Tab' && matches[activeIdx]) {
+      if (e.key === 'Tab' && matches[activeIdx] && matches[activeIdx] !== createName) {
         e.preventDefault()
         commit(matches[activeIdx])
         return
@@ -115,16 +120,13 @@ export function TagEditor({
       }
     } else if (e.key === 'Escape') {
       e.preventDefault()
-      pendingFocus.current = ''
-      setValue('')
-      setEditing(false)
-      setActiveIdx(0)
+      closeEditor(true)
     }
   }
 
   const onBlur = (e: React.FocusEvent) => {
     if (wrapRef.current?.contains(e.relatedTarget as Node)) return
-    commit(undefined, false)
+    closeEditor(false)
   }
 
   const exitSuggestions = useExitClone<HTMLUListElement>(showDropdown)
@@ -181,7 +183,7 @@ export function TagEditor({
                       onClick={() => commit(s)}
                       onMouseEnter={() => setActiveIdx(i)}
                     >
-                      {s}
+                      {s === createName ? `新建「${s}」并添加` : s}
                     </button>
                   </li>
                 ))}

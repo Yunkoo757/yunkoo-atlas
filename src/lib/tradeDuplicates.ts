@@ -3,7 +3,7 @@ import { base64ToBytes } from '@/lib/base64'
 import type { Trade } from '@/data/trades'
 import { parseAssetId, ASSET_URL_PREFIX } from '@/storage/assets'
 
-export type DuplicateReason = 'note' | 'images' | 'note+images'
+export type DuplicateReason = 'note' | 'note+images'
 
 export type ContentSignature = {
   noteFp: string
@@ -20,8 +20,6 @@ export type DuplicateMatch = {
 }
 
 export type DuplicateGroup = {
-  id: string
-  reason: DuplicateReason
   keepId: string
   memberIds: string[]
 }
@@ -44,8 +42,7 @@ type IndexedLibraryEntry = {
 
 export type DuplicateLookupIndex = {
   strongNote: ReadonlyMap<string, IndexedLibraryEntry>
-  imageSet: ReadonlyMap<string, IndexedLibraryEntry>
-  singleImageWithNote: ReadonlyMap<string, IndexedLibraryEntry>
+  noteWithImages: ReadonlyMap<string, IndexedLibraryEntry>
 }
 
 const NOTE_STRONG_MIN = 24
@@ -113,31 +110,11 @@ export function duplicateReason(
   a: ContentSignature,
   b: ContentSignature,
 ): DuplicateReason | null {
-  const strongNote =
-    Boolean(a.noteFp) &&
-    a.noteFp === b.noteFp &&
-    a.noteText === b.noteText &&
-    a.noteLen >= NOTE_STRONG_MIN &&
-    b.noteLen >= NOTE_STRONG_MIN
-
-  const sameImages =
-    Boolean(a.imageFp) && a.imageFp === b.imageFp && a.imageHashes.length > 0
-
-  if (strongNote && sameImages) return 'note+images'
-  if (strongNote) return 'note'
-  if (sameImages && a.imageHashes.length >= 2) return 'images'
-  if (
-    sameImages &&
-    a.imageHashes.length >= 1 &&
-    Boolean(a.noteFp) &&
-    a.noteFp === b.noteFp &&
-    a.noteText === b.noteText &&
-    a.noteLen >= NOTE_WITH_IMAGE_MIN &&
-    b.noteLen >= NOTE_WITH_IMAGE_MIN
-  ) {
+  if (!a.noteFp || a.noteFp !== b.noteFp || a.noteText !== b.noteText) return null
+  if (a.noteLen >= NOTE_WITH_IMAGE_MIN && a.imageFp && a.imageFp === b.imageFp) {
     return 'note+images'
   }
-  return null
+  return a.noteLen >= NOTE_STRONG_MIN ? 'note' : null
 }
 
 export function findObviousDuplicate(
@@ -177,8 +154,7 @@ export function createDuplicateLookupIndex(
   library: ReadonlyArray<LibraryContentEntry>,
 ): DuplicateLookupIndex {
   const strongNote = new Map<string, IndexedLibraryEntry>()
-  const imageSet = new Map<string, IndexedLibraryEntry>()
-  const singleImageWithNote = new Map<string, IndexedLibraryEntry>()
+  const noteWithImages = new Map<string, IndexedLibraryEntry>()
 
   library.forEach((entry, order) => {
     const indexed = { order, entry }
@@ -186,19 +162,16 @@ export function createDuplicateLookupIndex(
     if (sig.noteFp && sig.noteLen >= NOTE_STRONG_MIN) {
       setFirstIndexedEntry(strongNote, noteLookupKey(sig), indexed)
     }
-    if (sig.imageFp && sig.imageHashes.length > 0) {
-      setFirstIndexedEntry(imageSet, sig.imageFp, indexed)
-      if (sig.noteFp && sig.noteLen >= NOTE_WITH_IMAGE_MIN) {
-        setFirstIndexedEntry(
-          singleImageWithNote,
-          imageNoteKey(sig.imageFp, noteLookupKey(sig)),
-          indexed,
-        )
-      }
+    if (sig.imageFp && sig.noteFp && sig.noteLen >= NOTE_WITH_IMAGE_MIN) {
+      setFirstIndexedEntry(
+        noteWithImages,
+        imageNoteKey(sig.imageFp, noteLookupKey(sig)),
+        indexed,
+      )
     }
   })
 
-  return { strongNote, imageSet, singleImageWithNote }
+  return { strongNote, noteWithImages }
 }
 
 export function findObviousDuplicateIndexed(
@@ -213,16 +186,9 @@ export function findObviousDuplicateIndexed(
   if (candidate.noteFp && candidate.noteLen >= NOTE_STRONG_MIN) {
     consider(index.strongNote.get(noteLookupKey(candidate)))
   }
-  if (candidate.imageFp && candidate.imageHashes.length >= 2) {
-    consider(index.imageSet.get(candidate.imageFp))
-  } else if (
-    candidate.imageFp &&
-    candidate.imageHashes.length === 1 &&
-    candidate.noteFp &&
-    candidate.noteLen >= NOTE_WITH_IMAGE_MIN
-  ) {
+  if (candidate.imageFp && candidate.noteFp && candidate.noteLen >= NOTE_WITH_IMAGE_MIN) {
     consider(
-      index.singleImageWithNote.get(imageNoteKey(candidate.imageFp, noteLookupKey(candidate))),
+      index.noteWithImages.get(imageNoteKey(candidate.imageFp, noteLookupKey(candidate))),
     )
   }
 
@@ -293,73 +259,36 @@ function preferKeepTrade(
   return a.id < b.id ? 1 : -1
 }
 
-/** 在已签名的交易中找出明显重复组（组内保留较新的一条） */
-export function groupObviousDuplicates(
-  items: ReadonlyArray<{
-    trade: Pick<Trade, 'id' | 'ref' | 'recordedAt' | 'openedAt' | 'tradeKind'>
-    sig: ContentSignature
-  }>,
-): DuplicateGroup[] {
-  const parent = new Map<string, string>()
-  const reasonByRoot = new Map<string, DuplicateReason>()
-
-  const find = (id: string): string => {
-    const p = parent.get(id) ?? id
-    if (p !== id) {
-      const root = find(p)
-      parent.set(id, root)
-      return root
-    }
-    return id
-  }
-  const union = (a: string, b: string, reason: DuplicateReason) => {
-    const ra = find(a)
-    const rb = find(b)
-    if (ra === rb) return
-    parent.set(rb, ra)
-    const prev = reasonByRoot.get(ra)
-    if (!prev || (prev === 'note' && reason !== 'note') || reason === 'note+images') {
-      reasonByRoot.set(ra, reason)
-    }
-  }
-
-  for (const item of items) parent.set(item.trade.id, item.trade.id)
-
-  for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) {
-      const left = items[i]!
-      const right = items[j]!
-      // 实盘、模拟和案例是三个独立记录域；内容复用是沉淀关系，不是重复数据。
-      if (left.trade.tradeKind !== right.trade.tradeKind) continue
-      const reason = duplicateReason(left.sig, right.sig)
-      if (reason) union(left.trade.id, right.trade.id, reason)
-    }
-  }
-
-  const buckets = new Map<
-    string,
-    Array<{
-      trade: Pick<Trade, 'id' | 'ref' | 'recordedAt' | 'openedAt' | 'tradeKind'>
-      sig: ContentSignature
-    }>
-  >()
-  for (const item of items) {
-    const root = find(item.trade.id)
-    const list = buckets.get(root) ?? []
-    list.push(item)
-    buckets.set(root, list)
+/** 库内清理要求正文和交易事实均相同，拆单后复用正文与截图的交易仍独立。 */
+export function groupObviousDuplicates(trades: readonly Trade[]): DuplicateGroup[] {
+  const buckets = new Map<string, Trade[]>()
+  for (const trade of trades) {
+    if (trade.deletedAt) continue
+    const noteText = stripNoteToPlainText(trade.note)
+    if (noteText.length < NOTE_STRONG_MIN) continue
+    const openingIds = trade.settlement?.executions
+      .filter((fill) => fill.kind === 'open')
+      .map((fill) => fill.id)
+      .sort()
+    const key = JSON.stringify([
+      trade.tradeKind, 'liveStageId' in trade ? trade.liveStageId : null,
+      trade.backtestProjectId, trade.sourceTradeId, trade.symbol, trade.side, trade.status,
+      trade.openedAt, trade.entry, trade.size, trade.closedAt, trade.exit,
+      trade.pnl, trade.cashCurrency, trade.rMultiple,
+      trade.settlement?.source, openingIds, noteText,
+    ])
+    const members = buckets.get(key)
+    if (members) members.push(trade)
+    else buckets.set(key, [trade])
   }
 
   const groups: DuplicateGroup[] = []
-  for (const [root, members] of buckets) {
+  for (const members of buckets.values()) {
     if (members.length < 2) continue
-    const sorted = [...members].sort((a, b) => preferKeepTrade(a.trade, b.trade))
-    const keep = sorted[0]!
+    members.sort(preferKeepTrade)
     groups.push({
-      id: root,
-      reason: reasonByRoot.get(root) ?? 'note',
-      keepId: keep.trade.id,
-      memberIds: sorted.map((m) => m.trade.id),
+      keepId: members[0]!.id,
+      memberIds: members.map((trade) => trade.id),
     })
   }
   return groups
@@ -367,7 +296,6 @@ export function groupObviousDuplicates(
 
 export function duplicateReasonLabel(reason: DuplicateReason): string {
   if (reason === 'note') return '正文相同'
-  if (reason === 'images') return '截图相同'
   return '正文与截图相同'
 }
 

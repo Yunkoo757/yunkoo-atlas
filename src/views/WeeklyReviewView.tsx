@@ -247,6 +247,9 @@ function TradeEvidence({
 
 type WeeklyReviewProps = { header?: ReactNode }
 
+const WeeklyReconciliationDialog = lazy(() => import('@/components/WeeklyReconciliationDialog')
+  .then(module => ({ default: module.WeeklyReconciliationDialog })))
+
 export const WeeklyReviewView = withLibrarySession<WeeklyReviewProps>(WeeklyReviewWorkspace)
 
 function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & { librarySession: number }) {
@@ -333,6 +336,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   const resultNoticeRef = useRef<HTMLDetailsElement>(null)
   const evidenceButtonRef = useRef<HTMLButtonElement>(null)
   const riskButtonRef = useRef<HTMLButtonElement>(null)
+  const reconcileButtonRef = useRef<HTMLButtonElement>(null)
   const openEvidence = useCallback((kind: 'evidence' | 'risk') => {
     const target = kind === 'evidence' ? evidenceRef.current : riskRef.current
     if (!target) return
@@ -367,6 +371,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
     }
   }, [])
   const [overrideEventsOpen, setOverrideEventsOpen] = useState(false)
+  const [reconcileReviewId, setReconcileReviewId] = useState<string | null>(null)
   const [trendLiveStageId, setTrendLiveStageId] = useState<string | undefined>(allStages ? undefined : selectedReviewStageId)
   useEffect(() => setTrendLiveStageId(allStages ? undefined : selectedReviewStageId), [allStages, selectedReviewStageId])
   const [visualIssues, setVisualIssues] = useState<WeeklyVisualIssue[]>([])
@@ -972,6 +977,9 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                       <Button ref={riskButtonRef} size="sm" aria-controls="weekly-risk-evidence" onClick={() => openEvidence('risk')}>
                         风控明细{usesCompleteSnapshot && review.riskSnapshot ? ` · ${getWeeklyRiskStatus(review.riskSnapshot.weeklyOutcome).label}` : ''}<ChevronRight size={ICON_SM} aria-hidden />
                       </Button>
+                      <Button ref={reconcileButtonRef} size="sm" onClick={() => setReconcileReviewId(review.id)}>
+                        核对券商账单<ChevronRight size={ICON_SM} aria-hidden />
+                      </Button>
                     </div>
                   </section>
 
@@ -1137,6 +1145,13 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
           )}
         </section>
       </div>
+      {reconcileReviewId === review.id && (
+        <Suspense fallback={null}>
+          <WeeklyReconciliationDialog scope={{
+            stageId: reviewLiveStageId, weekStart: review.weekStart, weekEnd: review.weekEnd, startHour: tradingDayStartHour,
+          }} librarySession={librarySession} readOnly={locked} opener={reconcileButtonRef.current} onClose={() => setReconcileReviewId(null)} />
+        </Suspense>
+      )}
     </>
   )
 }

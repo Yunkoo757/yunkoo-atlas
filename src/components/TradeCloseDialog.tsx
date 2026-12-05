@@ -16,6 +16,7 @@ import { useStore } from '@/store/useStore'
 import { getTradingDayKey } from '@/lib/periods'
 import { closedTradingDayKeyFromClosedAt } from '@/lib/riskBudget'
 import { isCalendarDay } from '@/lib/calendarDay'
+import { resultRFromOpeningRisk } from '@/lib/openingRisk'
 import { DialogSaveButton } from '@/components/ui/DialogSaveButton'
 import { Button } from '@/components/ui/Button'
 import { ModalShell } from '@/components/ui/ModalShell'
@@ -85,16 +86,17 @@ export function TradeCloseDialog() {
     setClosedAt(trade.closedAt ?? (trade.tradeKind === 'backtest' ? trade.openedAt.slice(0, 10) : toTradingDay(new Date(), tradingDayStartHour)))
   }, [trade?.id, request?.targetStatus, tradingDayStartHour])
 
+  const autoR = trade ? resultRFromOpeningRisk(trade, parseOptionalNumber(pnl)) : null
   const previewResult = useMemo(() => {
     if (!trade) return null
     return prepareTradeClose(trade, {
       outcome,
       resultMode: 'pnl',
       pnl: parseOptionalNumber(pnl),
-      rMultiple: parseOptionalNumber(rMultiple),
+      rMultiple: autoR === null ? parseOptionalNumber(rMultiple) : null,
       closedAt,
     })
-  }, [trade, outcome, pnl, rMultiple, closedAt])
+  }, [trade, outcome, pnl, rMultiple, closedAt, autoR])
 
   if (!request || !trade || !previewResult) return null
 
@@ -140,7 +142,7 @@ export function TradeCloseDialog() {
   const invalidMetric = (value: string) => Boolean(value.trim()) &&
     (!Number.isFinite(Number(value)) || (outcome !== 'breakeven' && Number(value) === 0))
   const pnlInvalid = invalidMetric(pnl)
-  const rInvalid = invalidMetric(rMultiple)
+  const rInvalid = autoR === null && invalidMetric(rMultiple)
   const guidance = !displayDay ? '请选择有效的平仓日期' : !previewResult.ok ? previewResult.error : ''
   const showError = Boolean(guidance) && (!displayDay || hasInput)
   const values = preview ? [
@@ -217,14 +219,15 @@ export function TradeCloseDialog() {
             </span>
           </label>
           <label className="trade-close-field">
-            <span>R 倍数</span>
+            <span>{autoR === null ? 'R 倍数' : 'R 倍数（自动）'}</span>
             <span className="trade-close-inline-input">
               <input
                 aria-label="R 倍数"
                 inputMode="decimal"
                 aria-describedby="trade-close-summary"
                 aria-invalid={rInvalid || undefined}
-                value={rMultiple}
+                value={autoR === null ? rMultiple : String(outcome === 'breakeven' ? autoR : Math.abs(autoR))}
+                readOnly={autoR !== null}
                 onChange={(event) => setRMultiple(event.target.value)}
                 placeholder={outcome === 'breakeven' ? '例如 -0.02' : '例如 1.5'}
               />

@@ -15,6 +15,8 @@ import { hasCanonicalRiskAmount } from '@/lib/riskPolicyValidity'
 import { assertValidLiveStageState } from '@/lib/liveStages'
 import { isCanonicalWeeklyReviewPeriod, stageContainsWeeklyReviewPeriod } from '@/lib/weeklyReviewPeriod'
 import { isSafeAssetId } from '@/storage/assetId'
+import { isPositiveUsd } from '@/lib/openingRisk'
+import { isTradeSettlement } from '@/lib/tradeSettlement'
 
 const RESULT_SOURCES = new Set(['pnl', 'r', 'price', 'imported'])
 const REVIEW_STATUSES = new Set(['unreviewed', 'reviewed', 'focus'])
@@ -277,6 +279,14 @@ export function isValidPersistedTrade(
     (typeof value.cashCurrency !== 'string' || normalizeCashCurrency(value.cashCurrency) !== value.cashCurrency)
   ) return false
   if (!isNullableFiniteNumber(value.rMultiple)) return false
+  if (value.openingRisk !== undefined) {
+    const risk = value.openingRisk
+    if (!isRecord(risk) || !isPositiveUsd(risk.amountUsd) ||
+      (risk.stopRiskUsd !== undefined && !isPositiveUsd(risk.stopRiskUsd)) ||
+      (risk.usdPerPriceUnit !== undefined && !isPositiveFiniteNumber(risk.usdPerPriceUnit)) ||
+      (risk.confirmedAt !== undefined && !isTimestamp(risk.confirmedAt))) return false
+  }
+  if (value.settlement !== undefined && !isTradeSettlement(value.settlement)) return false
   if (value.stopLoss !== undefined && !isNullableFiniteNumber(value.stopLoss)) return false
   if (value.initialStopLoss !== undefined && !isNullableFiniteNumber(value.initialStopLoss)) return false
   if (value.resultSource !== undefined && !isEnumMember(RESULT_SOURCES, value.resultSource)) return false
@@ -641,6 +651,13 @@ function isRiskOverrideEvent(value: unknown): boolean {
   }
   const identity = value.tradeIdentityAtDecision
   const outcomes = value.outcomesAtDecision
+  const exposure = value.openingExposureAtDecision
+  if (exposure !== undefined && (!isRecord(exposure) ||
+    !isPositiveFiniteNumber(exposure.plannedUsd) || !isPositiveFiniteNumber(exposure.nextUsd) ||
+    !isNullableFiniteNumber(exposure.openUsd) || exposure.openUsd === null || Number(exposure.openUsd) < 0 ||
+    !Number.isSafeInteger(exposure.unknownCount) || Number(exposure.unknownCount) < 0 ||
+    !Array.isArray(exposure.projectedPeriods) ||
+    !exposure.projectedPeriods.every(scope => scope === 'day' || scope === 'week' || scope === 'month'))) return false
   return isNonEmptyString(value.id) &&
     isNonEmptyString(value.tradeId) &&
     isNonEmptyString(identity.ref) &&

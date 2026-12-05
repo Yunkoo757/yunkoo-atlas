@@ -8,7 +8,7 @@ export interface SafeTradeCopyOptions {
   createId: () => string
 }
 
-function getMaxRefNumber(trades: readonly Trade[], prefix: 'TRD' | 'CAS'): number {
+export function getMaxRefNumber(trades: readonly Trade[], prefix: 'TRD' | 'CAS'): number {
   return trades.reduce((max, trade) => {
     const match = trade.ref.match(new RegExp(`^${prefix}-(\\d+)$`))
     return match ? Math.max(max, Number.parseInt(match[1]!, 10)) : max
@@ -41,6 +41,8 @@ function copyAccountTrade(
     initialStopLoss: null,
     pnl: null,
     rMultiple: null,
+    openingRisk: undefined,
+    settlement: undefined,
     resultSource: undefined,
     openedAt: source.tradeKind === 'backtest' ? source.openedAt : getTradingDayKey(now, tradingDayStartHour),
     recordedAt: now.toISOString(),

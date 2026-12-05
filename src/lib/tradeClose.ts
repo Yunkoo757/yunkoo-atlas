@@ -1,4 +1,5 @@
 import type { Trade, TradeStatus } from '@/data/trades'
+import { resultRFromOpeningRisk } from '@/lib/openingRisk'
 
 export type CloseOutcome = Extract<TradeStatus, 'win' | 'loss' | 'breakeven'>
 /** 手动填写盈亏与/或 R；不再支持按出入场价推导。 */
@@ -55,6 +56,7 @@ export function prepareTradeClose(_trade: Trade, input: TradeCloseInput): TradeC
     pnl = pnlInput == null ? null : direction * Math.abs(pnlInput)
     rMultiple = rInput == null ? null : direction * Math.abs(rInput)
   }
+  rMultiple = resultRFromOpeningRisk(_trade, pnl) ?? rMultiple
   resultSource = pnl != null && rMultiple != null
     ? 'imported'
     : pnl != null ? 'pnl' : 'r'

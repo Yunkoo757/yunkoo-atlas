@@ -27,11 +27,11 @@ export function fmtMoney(
   })
 }
 
-export function fmtR(n: number | null | undefined): string {
+export function fmtR(n: number | null | undefined, maximumFractionDigits = 2): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return '—'
   return (n > 0 ? '+' : '') + n.toLocaleString('en-US', {
     minimumFractionDigits: 1,
-    maximumFractionDigits: 2,
+    maximumFractionDigits,
   }) + 'R'
 }
 
@@ -52,10 +52,15 @@ export function fmtDateTime(iso: string): string {
 }
 
 /** Full metadata label; date-only records must not invent a time. */
-export function fmtFullDateTime(iso: string): string {
+export function fmtFullDateTime(iso: string, precision: 'minute' | 'second' = 'minute'): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return fmtDate(iso) === '—' ? '—' : iso
   const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? '—' : `${date.getFullYear()}年${fmtDateTime(iso)}`
+  if (Number.isNaN(date.getTime())) return '—'
+  const minute = `${date.getFullYear()}年${fmtDateTime(iso)}`
+  if (precision === 'minute') return minute
+  const seconds = String(date.getSeconds()).padStart(2, '0')
+  const millis = date.getMilliseconds()
+  return `${minute}:${seconds}${millis ? '.' + String(millis).padStart(3, '0') : ''}`
 }
 
 export function fmtBytes(bytes: number): string {

@@ -33,6 +33,10 @@
   width: min(720px, calc(100vw - 32px));
 }
 
+.modal-shell[data-file-drag='true'] {
+  border-color: var(--field-border-focus);
+}
+
 .modal-shell-footer .ui-btn {
   height: var(--modal-cta-height);
   padding-inline: var(--modal-cta-padding-inline);

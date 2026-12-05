@@ -9,6 +9,7 @@ import {
   useId,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -87,6 +88,7 @@ export function ModalShell({
   initialFocusSelector,
   returnFocusTo,
   describedById,
+  onDropFiles,
   onClose,
 }: {
   id?: string
@@ -103,12 +105,14 @@ export function ModalShell({
   initialFocusSelector?: string
   returnFocusTo?: HTMLElement | null
   describedById?: string
+  onDropFiles?: (files: File[]) => void
   onClose: () => void
 }) {
   const modalId = useId()
   const titleId = useId()
   const descriptionId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
+  const [fileDragging, setFileDragging] = useState(false)
   const focusOptions = useRef({ initialFocusSelector, returnFocusTo })
   focusOptions.current = { initialFocusSelector, returnFocusTo }
   const returnFocusRef = useRef<HTMLElement | null>(null)
@@ -209,6 +213,27 @@ export function ModalShell({
         className="modal-shell-overlay"
         data-modal-shell-id={modalId}
         role="presentation"
+        onDragOver={onDropFiles && (event => {
+          if (!event.dataTransfer.types.includes('Files') || !isTopmostModal()) return
+          event.preventDefault()
+          event.stopPropagation()
+          const acceptsFiles = !busy && event.target instanceof Node && panelRef.current?.contains(event.target)
+          event.dataTransfer.dropEffect = acceptsFiles ? 'copy' : 'none'
+          setFileDragging(Boolean(acceptsFiles))
+        })}
+        onDragLeave={onDropFiles && (event => {
+          const next = event.relatedTarget
+          if (!(next instanceof Node) || !panelRef.current?.contains(next)) setFileDragging(false)
+        })}
+        onDrop={onDropFiles && (event => {
+          if (!event.dataTransfer.types.includes('Files') || !isTopmostModal()) return
+          event.preventDefault()
+          event.stopPropagation()
+          setFileDragging(false)
+          if (busy || !(event.target instanceof Node) || !panelRef.current?.contains(event.target)) return
+          const files = Array.from(event.dataTransfer.files)
+          if (files.length) onDropFiles(files)
+        })}
         onMouseDown={(event) => {
           if (
             isTopmostModal() &&
@@ -236,6 +261,7 @@ export function ModalShell({
             if (save && !event.repeat && !busy && !save.disabled) save.click()
           }}
           role="dialog"
+          data-file-drag={fileDragging && !busy ? 'true' : undefined}
           aria-modal="true"
           aria-labelledby={titleId}
           aria-describedby={[

@@ -38,7 +38,7 @@ async function run() {
     add().click(); await wait(); await value('拼音待确认')
     for (const command of ['Enter', 'Escape', 'ArrowDown']) await key(command, true)
     assert(input()?.value === '拼音待确认', '组合输入不能提交或取消编辑')
-    assert(!document.querySelector('.tag-selected-row')!.textContent!.includes('拼音待确认'), '组合输入不能添加标签')
+    assert(![...document.querySelectorAll('.tag-chip-label')].some(chip => chip.textContent === '拼音待确认'), '组合输入不能添加标签')
     await value('标签')
     for (let index = 0; index < 13; index++) await key('ArrowDown')
     const active = document.getElementById(input().getAttribute('aria-activedescendant')!)!
@@ -54,11 +54,15 @@ async function run() {
     const remove = document.querySelector<HTMLButtonElement>('.tag-chip-remove')!
     remove.focus(); remove.click(); await wait()
     assert(document.activeElement?.classList.contains('tag-chip-remove'), '删除后必须聚焦相邻移除按钮')
-    add().click(); await wait(); await value('失焦保存')
+    add().click(); await wait(); await value('尚未确认')
     const outside = document.getElementById('outside')!
     outside.focus(); await wait()
     assert(document.activeElement === outside, '普通失焦不能抢回焦点')
-    assert(document.querySelector('.tag-selected-row')!.textContent!.includes('失焦保存'), '保留失焦保存行为')
+    assert(!document.querySelector('.tag-selected-row')!.textContent!.includes('尚未确认'), '失焦不得把草稿加入共用库')
+    add().click(); await wait(); await value('标签新名称')
+    assert(document.querySelector('[role="option"]')?.textContent === '新建「标签新名称」并添加', '显示明确的新建入口')
+    await key('Enter')
+    assert(document.querySelector('.tag-selected-row')!.textContent!.includes('标签新名称'), 'Enter 确认新标签')
     const preset = document.querySelector<HTMLButtonElement>('.tag-preset-label')!
     preset.focus(); preset.click(); await wait()
     assert(document.activeElement === add(), '预置项添加后恢复焦点')
