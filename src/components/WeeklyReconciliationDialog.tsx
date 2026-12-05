@@ -23,7 +23,7 @@ import { closedTradingDayKey } from '@/lib/riskBudget'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import { useStore } from '@/store/useStore'
 import './WeeklyReconciliationDialog.css'
-import type { WeekendReconciliationSummary } from '@/features/reviewAssistant/weekendReview'
+import type { WeeklyReconciliationSummary } from '@/data/weeklyReviews'
 
 interface WeeklyReconciliationProps {
   scope: BrokerWeekScope
@@ -31,7 +31,7 @@ interface WeeklyReconciliationProps {
   readOnly: boolean
   opener: HTMLElement | null
   onClose: () => void
-  onPrepareDraft?: (report: WeekendReconciliationSummary) => Promise<void>
+  onPrepareSummary?: (report: WeeklyReconciliationSummary) => Promise<void>
 }
 
 const sourceLabel: Record<TradeSettlement['source'], string> = { oanda: 'OANDA', ctrader: 'cTrader' }
@@ -163,7 +163,7 @@ function OpeningPreview({ records, showNewRefs, masked, label }: {
   )
 }
 
-export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, opener, onClose, onPrepareDraft }: WeeklyReconciliationProps) {
+export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, opener, onClose, onPrepareSummary }: WeeklyReconciliationProps) {
   const trades = useStore(state => state.trades)
   const strategies = useStore(state => state.strategies)
   const currentStage = useStore(state => state.currentLiveStageId)
@@ -175,7 +175,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const [newStrategies, setNewStrategies] = useState<Record<string, string>>({})
   const [issue, setIssue] = useState('')
   const [receipt, setReceipt] = useState(0)
-  const [activity, setActivity] = useState<'reading' | 'saving' | 'drafting' | null>(null)
+  const [activity, setActivity] = useState<'reading' | 'saving' | 'summarizing' | null>(null)
   const working = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const busy = activity !== null
@@ -275,16 +275,16 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
 
   const chooseFiles = () => fileInput.current?.click()
   const canSave = selectedCount > 0 && !plan.issue && !busy && !readOnly
-  const canDraft = !readOnly && Boolean(onPrepareDraft && report && rows.length && !selectedCount)
-  const prepareDraft = async () => {
-    if (!canDraft || !onPrepareDraft || !report || working.current) return
+  const canSummarize = !readOnly && Boolean(onPrepareSummary && report && rows.length && !selectedCount)
+  const prepareSummary = async () => {
+    if (!canSummarize || !onPrepareSummary || !report || working.current) return
     working.current = true
-    setActivity('drafting')
+    setActivity('summarizing')
     setIssue('')
     try {
-      await onPrepareDraft({ matched: matched.length, pending: pendingCount + localOnly.length + report.unmatched.length, saved: receipt })
+      await onPrepareSummary({ matched: matched.length, pending: pendingCount + localOnly.length + report.unmatched.length, saved: receipt })
     } catch (error) {
-      setIssue(error instanceof Error ? error.message : '无法预览周复盘草稿，请重试。')
+      setIssue(error instanceof Error ? error.message : '无法预览对账摘要，请重试。')
     } finally { working.current = false; setActivity(null) }
   }
   return (
@@ -298,8 +298,8 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
             ].filter(Boolean).join(' · ')}
           </div>}
           <Button variant="bordered" size="lg" disabled={busy} onClick={onClose}>关闭</Button>
-          {canDraft ? <Button variant="primary" size="lg" disabled={busy} busy={activity === 'drafting'} onClick={() => void prepareDraft()}>
-            预览周复盘草稿
+          {canSummarize ? <Button variant="primary" size="lg" disabled={busy} busy={activity === 'summarizing'} onClick={() => void prepareSummary()}>
+            预览对账摘要
           </Button> : pendingCount > 0 && !readOnly
             ? <Button variant="primary" size="lg" disabled={!canSave} busy={activity === 'saving'} onClick={() => void save()}>
                 {selectedCount ? '保存 ' + selectedCount + ' 笔核对结果' : '保存核对结果'}

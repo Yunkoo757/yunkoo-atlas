@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import { useLocation, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
 import {
-  ArrowLeft, ArrowUp, ArrowUpRight, BookmarkPlus, BookOpen, CalendarCheck2, CheckSquare, FileEdit,
+  ArrowLeft, ArrowUp, ArrowUpRight, BookmarkPlus, BookOpen, CalendarCheck2, CheckSquare,
   History, Layers, ListChecks, Mic, MicOff, NotebookPen, PanelRight, PictureInPicture2,
   SearchCheck, Settings, SquarePen, X,
 } from 'lucide-react'
@@ -22,9 +22,14 @@ import { ICON_SM } from '@/icons/iconSize'
 import { shiftCalendarDay } from '@/lib/calendarDay'
 import { fmtMoney, fmtR } from '@/lib/format'
 import { isComposingKey } from '@/lib/keyboardComposition'
+import { restoreFocusIfUnclaimed } from '@/lib/restoreFocus'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
+import { quickNotePath } from '@/lib/quickNoteRoute'
 import { findTradeByRouteParam, relatedTradeDetailState, tradeDetailNavState, tradeDetailPath } from '@/lib/tradeRoute'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
+import { resolveBinding } from '@/shortcuts/bindingRules'
+import { eventMatchesChord, isSequence, isTypingTarget } from '@/shortcuts/chords'
+import { isStorageCutoverInteractionLocked } from '@/storage/cutover'
 import { getJournalBridge } from '@/storage/runtime'
 import { getNoteDraft, noteDraftKey } from '@/storage/noteDrafts'
 import { useStore } from '@/store/useStore'
@@ -35,23 +40,23 @@ import { AssistantMark, type AssistantPhase } from './AssistantMark'
 import { AssistantRecordList } from './AssistantRecordList'
 import { AssistantReadinessPanel } from './AssistantReadinessPanel'
 import { AssistantThread } from './AssistantThread'
-import { AssistantWritePreview, type AssistantPreview } from './AssistantWritePreview'
-import { AssistantNoteDraftModal } from './AssistantRichCards'
+import { AssistantWritePreview } from './AssistantWritePreview'
 import { RecordRepairDialog } from './RecordRepairDialog'
 import { AutomaticRepairDialog } from './AutomaticRepairDialog'
 import type { OandaOpeningOrder } from '@/lib/brokerReconciliation'
 import { automaticRepairRows } from './automaticRepair'
 import { repairRows, saveRecordRepairs, type RecordRepairRequest } from './recordRepair'
 import { verifiedAutofill } from './verifiedAutofill'
-import { previewRecordAction } from './commitRecordAction'
-import { previewReviewAction } from './commitReviewAction'
+import { previewReviewAction, type ReviewActionPreview } from './commitReviewAction'
+import { assistantNavigationRequestName, directAssistantNavigation } from './assistantNavigation'
+import { buildManualReviewAnswer, requestedManualReview } from './manualReviewEvidence'
 import {
   DIAGNOSIS_EXCERPT_LIMIT, REVIEW_ACTION_LIMIT, REVIEW_ASSISTANT_SETTINGS_PATH, REVIEW_QUESTION_LIMIT,
   type ReviewAssistantSettings,
 } from './contracts'
 import {
   inferVisionSupport, type AgentExecutionMode, type AgentThinkingMode,
-  type AssistantNoteDraftProposal, type AssistantWorkbenchProposal, type RichReviewAnswer,
+  type RichReviewAnswer,
 } from './agentContracts'
 import {
   executeAgentActionPlan, undoAgentActionPlan, type AgentExecutionReceipt,
@@ -120,8 +125,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
   const [evidence, setEvidence] = useState<{ trade: Trade; stopLineAt?: string | null } | null>(null)
   const [settings, setSettings] = useState<ReviewAssistantSettings | null>(null)
   const [settingsError, setSettingsError] = useState('')
-  const [preview, setPreview] = useState<AssistantPreview | null>(null)
-  const [noteDraftModal, setNoteDraftModal] = useState<AssistantNoteDraftProposal | null>(null)
+  const [preview, setPreview] = useState<ReviewActionPreview | null>(null)
   const [repair, setRepair] = useState<{ request: RecordRepairRequest; trigger: HTMLElement | null; manual?: boolean } | null>(null)
   const [orderHistory, setOrderHistory] = useState<{ session: number; history: readonly OandaOpeningOrder[] } | null>(null)
   const [confirmNewChat, setConfirmNewChat] = useState(false)
@@ -140,6 +144,8 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
   const positions = useRef<Record<string, number>>({})
   const evidenceHeader = useRef<HTMLDivElement>(null)
   const draftBack = useRef<HTMLButtonElement>(null)
+  const closeTrigger = useRef<HTMLButtonElement>(null)
+  const previousSubview = useRef<'evidence' | 'draft' | 'thread'>('thread')
   const newChatTrigger = useRef<HTMLButtonElement>(null)
   const recentTriggerRef = useRef<HTMLButtonElement>(null)
   const recentPopoverRef = useRef<HTMLDivElement>(null)
@@ -224,8 +230,9 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     update({ input: conversation.input ? `${conversation.input} ${spoken}`.slice(0, REVIEW_QUESTION_LIMIT) : spoken.slice(0, REVIEW_QUESTION_LIMIT) })
   }, [conversation.input, update]))
 
-  const chosen = conversation.chosen
+  const chosen = conversation.chosen?.scope.kind === 'week' ? conversation.chosen : null
   const draftTurn = draftOpen && chosen ? conversation.turns.find(turn => turn.id === chosen.turnId) : undefined
+  const subview = evidence ? 'evidence' : draftTurn ? 'draft' : 'thread'
 
   const latestNoteRaw = scopeTrade ? (getNoteDraft(noteDraftKey('trade', scopeTrade.id)) ?? scopeTrade.note) : ''
   const latestNotePlainText = useMemo(() => {
@@ -254,7 +261,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     setEvidence(null)
     setDraftOpen(false)
     setPreview(null)
-    setNoteDraftModal(null)
     setRepair(null)
     setConfirmNewChat(false)
     setRecentOpen(false)
@@ -281,12 +287,18 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     return () => { ignore = true }
   }, [api, visible])
 
-  useEffect(() => {
-    if (!visible) return
-    if (evidence) evidenceHeader.current?.focus({ preventScroll: true })
-    else if (draftTurn) draftBack.current?.focus({ preventScroll: true })
-    else input.current?.focus({ preventScroll: true })
-  }, [visible, evidence, draftTurn])
+  useLayoutEffect(() => {
+    const changed = previousSubview.current !== subview
+    previousSubview.current = subview
+    if (!visible) {
+      setFocused(false)
+      return
+    }
+    if (!changed) return
+    if (subview === 'evidence') evidenceHeader.current?.focus({ preventScroll: true })
+    else if (subview === 'draft') draftBack.current?.focus({ preventScroll: true })
+    else restoreFocusIfUnclaimed(closeTrigger.current)
+  }, [visible, subview])
 
   useLayoutEffect(() => {
     if (visible && !evidence && !draftTurn && threadScroll.current) {
@@ -384,6 +396,25 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       ? effectiveExcerpt : ''
     const requestContext = buildAssistantContext(effectiveScope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, excerpt, plan)
     if (!requestContext) return
+    const navigationName = assistantNavigationRequestName(rawQuestion)
+    const destination = navigationName && directAssistantNavigation(navigationName, { quickNotes, backtestProjects, strategies, weeklyReviews })
+    if (destination) {
+      const answer: RichReviewAnswer = {
+        blocks: [{ text: '[[REF1]]', verified: true, evidence: [] }],
+        actions: [], rich: { navigation: [destination] },
+      }
+      submit(plan, requestContext, answer, { questionText: rawQuestion })
+      return
+    }
+    const manualReview = requestedManualReview(plan)
+    if (manualReview) {
+      const { answer, context: reviewContext } = buildManualReviewAnswer(requestContext, trades, manualReview)
+      submit(plan, reviewContext, answer, {
+        questionText: rawQuestion,
+        readinessFilter: answer.reviewRecord ? undefined : manualReview,
+      })
+      return
+    }
     const readinessFilter = topic.kind === 'diagnosis' ? 'all' : topic.kind === 'readiness' ? topic.filter : undefined
     const canThinkNow = Boolean(api && settings?.configured)
     // 已连接 AI 模型时默认采用「Agent 优先」：自然语言直达具备 18 项本地工具的 Agent，彻底杜绝正则截胡；
@@ -468,7 +499,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     conversation.input, conversation.turns, conversation.followUpRef, conversation.includeImages,
     waiting, resetting, context, scope, week, symbolCatalog, symbolsFor, strategies, scopeTrade, scopeTradeImageCount,
     visionSupported, latestNoteRaw, trades, effectiveExcerpt, currentTradingDayKey, tradingDayStartHour, currency,
-    strategyNames, api, settings, settingsError, activeKey, sessionId, orderHistory, submit, voice,
+    strategyNames, api, settings, settingsError, activeKey, sessionId, orderHistory, submit, voice, quickNotes, backtestProjects, weeklyReviews,
     agentPref.thinkingMode, agentPref.executionMode,
   ])
 
@@ -531,7 +562,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
   const canThink = Boolean(api && settings?.configured)
   const canAsk = Boolean(context)
   const openSettings = () => { onClose(); navigate(REVIEW_ASSISTANT_SETTINGS_PATH) }
-  const clearTransient = () => { setEvidence(null); setDraftOpen(false); setRepair(null); setNoteDraftModal(null); setPreviewError(''); setSendError(''); setAutofillError('') }
+  const clearTransient = () => { setEvidence(null); setDraftOpen(false); setRepair(null); setPreviewError(''); setSendError(''); setAutofillError('') }
   const toggleLayoutMode = () => {
     setLayout(previous => {
       const next: AssistantLayoutPref = { ...previous, mode: previous.mode === 'docked' ? 'floating' : 'docked' }
@@ -569,8 +600,9 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const found = useStore.getState().trades.find(t => t.id === tradeId && !t.deletedAt)
     if (found) openForReview(found)
   }
-  const navigateToQuickNotes = () => {
-    navigate('/quick-notes')
+  const navigateToQuickNotes = (noteId: string) => {
+    if (!useStore.getState().quickNotes.some(note => note.id === noteId)) return
+    navigate(quickNotePath(noteId))
     if (layout.mode !== 'docked') onClose()
   }
   const startNewChat = () => {
@@ -668,28 +700,29 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       if (layout.mode !== 'docked') onClose()
     },
   })
-  const applyWorkbenchProposal = (proposal: AssistantWorkbenchProposal) => {
-    navigate(proposal.path + proposal.search)
-    if (layout.mode !== 'docked') onClose()
-  }
+  const internalLink = (href: string): Pick<LinkProps, 'to' | 'onClick'> => ({
+    to: href,
+    onClick: event => {
+      if (event.button !== 0 || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (href === location.pathname + location.search) event.preventDefault()
+      if (threadScroll.current) positions.current[activeKey] = threadScroll.current.scrollTop
+      if (layout.mode !== 'docked') onClose()
+    },
+  })
   const startPreview = () => {
-    if (!conversation.chosen) return
+    if (!chosen || chosen.scope.kind !== 'week') return
     setPreviewError('')
     try {
-      const { draft, scope: destination } = conversation.chosen
-      if (destination.kind === 'workbench') return
-      setPreview(destination.kind === 'week'
-        ? { kind: 'week', value: previewReviewAction(useStore.getState(), destination.target, draft) }
-        : { kind: 'record', value: previewRecordAction(destination.librarySession, destination.tradeId, draft) })
+      setPreview(previewReviewAction(useStore.getState(), chosen.scope.target, chosen.draft))
     } catch (error) {
       setPreviewError(userFacingErrorMessage(error, '无法生成写入预览。'))
-      const field = conversation.chosen.draft.action.trim() ? criteriaFieldId : draftFieldId
+      const field = chosen.draft.action.trim() ? criteriaFieldId : draftFieldId
       document.getElementById(field)?.focus()
     }
   }
   const chooseDraft = (turn: AssistantTurn, index: number) => {
     const action = turn.answer.actions[index]
-    if (!action || turn.plan.scope.kind === 'workbench') return
+    if (!action || turn.plan.scope.kind !== 'week') return
     setPreviewError('')
     update({
       chosen: {
@@ -715,16 +748,8 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     })
   }
 
-  const draftDestinationLabel = chosen
-    ? chosen.scope.kind === 'week'
-      ? `${chosen.scope.target.weekStart.slice(0, 4)}年 · ${formatWeeklyReviewRange(chosen.scope.target.weekStart)} · 下周行动`
-      : chosen.scope.kind === 'record'
-        ? (() => {
-            const targetId = chosen.scope.tradeId
-            const targetTrade = trades.find(item => item.id === targetId && !item.deletedAt)
-            return targetTrade ? `${targetTrade.ref} · ${targetTrade.tradeKind === 'case' ? '案例正文' : '交易复盘正文'}` : '所选记录正文'
-          })()
-        : ''
+  const draftDestinationLabel = chosen?.scope.kind === 'week'
+    ? `${chosen.scope.target.weekStart.slice(0, 4)}年 · ${formatWeeklyReviewRange(chosen.scope.target.weekStart)} · 下周行动`
     : ''
 
   const evidenceSummary = context?.summary
@@ -732,11 +757,11 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     (evidenceSummary?.type === 'workbench' && evidenceSummary.kind === 'journal') ? evidenceSummary : null
   const isCaseScope = scope.kind === 'record' ? scopeTrade?.tradeKind === 'case' : scope.kind === 'workbench' && scope.mode === 'cases'
   const promptExamples = scope.kind === 'record'
-    ? isCaseScope ? ['这个案例的复盘资料还缺什么？', '这个案例有哪些已登记的判断依据？']
+    ? isCaseScope ? ['核对这个案例的复盘证据', '这个案例有哪些已登记的判断依据？']
       : [
           context?.records[0]?.prices?.actualStopDistance != null ? '这笔实际止损多少点？' : '这笔的净盈亏和佣金是多少？',
-          `结合执行数据为 ${scopeTrade?.ref ?? '这笔交易'} 起草复盘正文，并对比案例库相似样本。`,
-          `把 ${scopeTrade?.ref ?? '这笔交易'} 提炼为一条案例草稿。`,
+          '核对这笔交易的复盘证据',
+          '这笔交易有哪些已登记的错因？',
         ]
     : scope.kind === 'workbench'
       ? scope.mode === 'cases'
@@ -783,9 +808,9 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
         ? [
             {
               id: 'case-complete',
-              label: '补全案例解析',
-              icon: FileEdit,
-              onRun: () => void send(`结合 ${scopeTrade.ref} 的已有数据与上下文，起草结构化的案例解析正文并建议补充标签。`),
+              label: '核对复盘证据',
+              icon: SearchCheck,
+              onRun: () => void send(`核对 ${scopeTrade.ref} 的复盘证据。`),
             },
             {
               id: 'case-similar',
@@ -809,15 +834,15 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
         : [
             {
               id: 'trade-draft',
-              label: '起草复盘正文',
-              icon: FileEdit,
-              onRun: () => void send(`结合执行数据为 ${scopeTrade.ref} 起草结构化复盘正文，并对比案例库相似样本。`),
+              label: '核对复盘证据',
+              icon: SearchCheck,
+              onRun: () => void send(`核对 ${scopeTrade.ref} 的复盘证据。`),
             },
             {
               id: 'trade-extract-case',
-              label: '提炼为案例',
+              label: '对照相似案例',
               icon: BookmarkPlus,
-              onRun: () => void send(`评估 ${scopeTrade.ref} 的复盘价值，并规划将其提炼为一条案例草稿。`),
+              onRun: () => void send(`检索与 ${scopeTrade.ref} 同品种或同错因的案例，列出来源记录。`),
             },
             {
               id: 'trade-audit',
@@ -837,13 +862,13 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
             id: 'organize-week',
             label: '整理本周记录',
             icon: ListChecks,
-            onRun: () => void send('盘点本周实盘记录中缺少正文、标签或未完成复盘的交易，规划批量补齐标签与状态，并整理待补事项。'),
+            onRun: () => void send('列出本周缺少复盘正文的交易。'),
           },
           {
             id: 'weekly-deep',
             label: '周度深度复盘',
             icon: CalendarCheck2,
-            onRun: () => void send('深度复盘本周实盘表现：对比各策略与时段、验收上周承诺，并直接规划填好本周周复盘（正文、评分、标签与下周行动）。'),
+            onRun: () => void send('核对本周实盘表现与上周承诺，列出支持结论的交易证据，并建议一项可验收的下周行动。'),
           },
           {
             id: 'dictate-record',
@@ -853,9 +878,9 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
           },
           {
             id: 'extract-mistake-case',
-            label: '错题提炼案例',
+            label: '查找值得复盘的交易',
             icon: BookmarkPlus,
-            onRun: () => void send('找出当前范围内最值得警醒的一笔亏损交易，分析根因并规划提炼为案例，同时建议一条可记入交易系统手册的规则。'),
+            onRun: () => void send('列出当前范围内亏损最大的交易和已登记的错因，并提供原记录链接。'),
           },
         ]
 
@@ -876,8 +901,22 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocused(false)
     }}
     onKeyDown={event => {
-      if (event.key !== 'Escape' || preview || noteDraftModal || repair || confirmNewChat || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+      if (preview || repair || confirmNewChat || event.defaultPrevented || event.repeat || isStorageCutoverInteractionLocked()) return
       if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return
+      if (event.key !== 'Escape') {
+        // 助手自己的控件有焦点时，全局快捷键让位给面板。只接管当前绑定的开关。
+        const { bindings, cmdkOpen, lightbox } = useShortcutStore.getState()
+        if (cmdkOpen || lightbox || recentOpen || isTypingTarget(event.target) ||
+            (event.code !== 'Backquote' && isComposingKey(event.nativeEvent)) ||
+            (event.target instanceof Element && event.target.closest('[role="menu"], [role="listbox"], [aria-expanded="true"][role="combobox"], select'))) return
+        const binding = resolveBinding('global.toggleReviewAssistant', bindings)
+        if (!binding || isSequence(binding) || !eventMatchesChord(event.nativeEvent, binding)) return
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+        return
+      }
+      if (isComposingKey(event.nativeEvent)) return
       event.preventDefault()
       event.stopPropagation()
       if (recentOpen) setRecentOpen(false)
@@ -922,7 +961,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
           {layout.mode === 'docked' ? <PictureInPicture2 size={ICON_SM} aria-hidden /> : <PanelRight size={ICON_SM} aria-hidden />}
         </IconButton>
         <IconButton label="模型设置" tooltip="模型与 Playbook 设置" onClick={openSettings}><Settings size={ICON_SM} aria-hidden /></IconButton>
-        <IconButton label="关闭复盘助手" tooltip="关闭（Esc）" onClick={onClose}><X size={ICON_SM} aria-hidden /></IconButton>
+        <IconButton ref={closeTrigger} label="关闭复盘助手" tooltip="关闭（Esc）" onClick={onClose}><X size={ICON_SM} aria-hidden /></IconButton>
       </div>
     </header>
     {recentOpen && otherRecent.length > 0 && recentPos && createPortal(
@@ -1007,7 +1046,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
         </div>
         {settings && !settings.configured && (
           <InlineStatus tone="neutral" compact
-            title="本地核算模式 · 连接 AI 模型开启查库、看图与起稿"
+            title="本地核算模式 · 连接 AI 模型开启看图与跨记录分析"
             action={<Button size="sm" variant="bordered" onClick={openSettings}>去配置</Button>} />
         )}
         {waitingElsewhere && (
@@ -1082,6 +1121,8 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
           canAskAi={canThink}
           allTrades={trades}
           referenceLink={referenceLink}
+          internalLink={internalLink}
+          navigationData={{ quickNotes, backtestProjects, strategies, weeklyReviews, liveStages: stages }}
           expandedEvidence={expandedEvidence}
           onToggleEvidence={toggleEvidence}
           waitingStatus={status?.kind === 'waiting' ? status : undefined}
@@ -1093,8 +1134,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
           onRegenerate={turn => void handleRegenerate(turn)}
           onPromoteToAi={turn => void handleRegenerate(turn)}
           onCancel={() => cancel(activeKey)}
-          onApplyWorkbench={applyWorkbenchProposal}
-          onOpenNoteDraft={setNoteDraftModal}
           onExecuteActionPlan={handleExecuteActionPlan}
           onUndoActionPlan={handleUndoActionPlan}
           onNavigateTradeId={navigateToTradeId}
@@ -1219,16 +1258,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     </>}
     {preview && <AssistantWritePreview preview={preview} returnFocusTo={previewTrigger.current}
       onClose={() => setPreview(null)} onFinish={() => { update({ chosen: null }); setPreview(null); setDraftOpen(false) }} />}
-    {noteDraftModal && (
-      <AssistantNoteDraftModal
-        draft={noteDraftModal}
-        onClose={() => setNoteDraftModal(null)}
-        onNavigateTrade={id => {
-          const found = useStore.getState().trades.find(t => t.id === id)
-          if (found) openForReview(found)
-        }}
-      />
-    )}
     {repair?.manual && <RecordRepairDialog request={repair.request} returnFocusTo={repair.trigger}
       onClose={() => setRepair(null)} onOriginal={trade => { setRepair(null); openForReview(trade) }} />}
     {repair && !repair.manual && <AutomaticRepairDialog request={repair.request} returnFocusTo={repair.trigger}

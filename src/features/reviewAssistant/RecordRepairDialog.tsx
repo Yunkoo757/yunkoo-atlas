@@ -20,7 +20,7 @@ import { RECORD_REPAIR_LABELS, type RecordRepairField } from './recordRepairInte
 
 function allowedFields(trade?: Trade) {
   return (Object.keys(RECORD_REPAIR_LABELS) as RecordRepairField[]).filter(field =>
-    field !== 'initialStop' || (trade?.tradeKind !== 'case' && trade?.status !== 'missed'))
+    field !== 'note' && (field !== 'initialStop' || (trade?.tradeKind !== 'case' && trade?.status !== 'missed')))
 }
 
 export function RecordRepairDialog({ request, returnFocusTo, onClose, onOriginal }: {
@@ -125,10 +125,6 @@ export function RecordRepairDialog({ request, returnFocusTo, onClose, onOriginal
     </div>}>
     {saved ? <InlineStatus tone="success" compact title={`${trade?.ref ?? preview?.before.ref} 的${chosenLabel}已保存。`} />
       : preview ? <div className="assistant-preview-body">
-        {preview.noteAddition && <section className="assistant-preview-field">
-          <h3>追加到复盘正文末尾</h3>
-          <p className="assistant-preview-addition assistant-repair-note">{preview.noteAddition}</p>
-        </section>}
         {preview.changes.map(change => <section className="assistant-preview-field" key={change.label}>
           <h3>{change.label}</h3>
           <dl className="assistant-facts">
@@ -151,12 +147,7 @@ export function RecordRepairDialog({ request, returnFocusTo, onClose, onOriginal
           {field === 'stopPips' && <p className="assistant-meta">
             {trade && usesBtcQuotePoints(trade.settlement?.symbol ?? trade.symbol) ? 'BTC 报价每变动 1 为 1 点。' : '填写日志登记的 pips 数值。'}
           </p>}
-          {field === 'note' ? <label htmlFor={fieldId}>
-            <span>追加正文</span>
-            <textarea id={fieldId} rows={4} maxLength={2400} value={input} aria-invalid={Boolean(error)}
-              aria-describedby={error ? errorId : undefined} placeholder="写下当时的判断或现在复盘的发现"
-              onChange={event => { setInput(event.target.value); setError('') }} />
-          </label> : field === 'strategy' || field === 'session'
+          {field === 'strategy' || field === 'session'
             ? <Select ariaLabel={chosenLabel} value={input} options={selectOptions}
               ariaInvalid={Boolean(error)} ariaDescribedBy={error ? errorId : undefined}
               onValueChange={next => {setInput(next); setError('')}} />
@@ -168,8 +159,8 @@ export function RecordRepairDialog({ request, returnFocusTo, onClose, onOriginal
                 onChange={event => { setInput(event.target.value); setError('') }} />
             </label>}
           {error && <div id={errorId}><InlineStatus tone="error" compact title={error} /></div>}
-          {gaps.some(gap => gap === 'missingOpenTime' || gap === 'missingCloseTime' || gap === 'pendingResult') &&
-            <Button size="sm" variant="ghost" onClick={() => trade && onOriginal(trade)}>在交易详情核对成交时间与结果</Button>}
+          {gaps.some(gap => gap === 'emptyNote' || gap === 'screenshotOnly' || gap === 'missingOpenTime' || gap === 'missingCloseTime' || gap === 'pendingResult') &&
+            <Button size="sm" variant="ghost" onClick={() => trade && onOriginal(trade)}>打开原记录</Button>}
         </form>}
   </ModalShell>
 }

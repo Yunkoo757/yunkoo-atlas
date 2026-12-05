@@ -94,16 +94,16 @@ try {
       return { checked: rows.length, differences: corrected.length, exactNet: metrics.totalPnl === 800,
         integratedDraft: false, followUpMissingNotes: observations[0].followUpStats.emptyNotes }
     }
-    const draft = current.prepareWeekendReviewDraft(review, metrics, { matched: rows.length, pending: 0, saved: corrected.length })
-    const followUp = current.evaluateWeekendReviewCommitment({ ...review, ...draft }, nextWeek, nextTrades, startHour, '2026-08-24')
+    const summary = current.reconciliationCounts({ matched: rows.length, pending: 0, saved: corrected.length })
+    const followUp = current.evaluateWeekendReviewCommitment(review, nextWeek, nextTrades, startHour, '2026-08-24')
     return { checked: rows.length, differences: corrected.length, exactNet: metrics.totalPnl === 800,
-      integratedDraft: Boolean(draft.contentHtml), followUpMissingNotes: followUp.missing.length, followUpResult: followUp.result }
+      separateSummary: summary.length === 2, followUpMissingNotes: followUp.missing.length, followUpResult: followUp.result }
   })
   if (current) {
     assert.deepEqual(numbers.result, { exact: true, exposedWrongValue: false, modelRounds: 0 })
     assert.deepEqual(references.result, { retainsObserved: true, rejectsUnseen: true })
     assert.deepEqual(undo.result, { laterNotesPreserved: true, agentTagUndone: true })
-    assert.deepEqual(weekend.result, { checked: 100, differences: 3, exactNet: true, integratedDraft: true,
+    assert.deepEqual(weekend.result, { checked: 100, differences: 3, exactNet: true, separateSummary: true,
       followUpMissingNotes: 1, followUpResult: 'partial' })
   }
   const result = { revision: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(),

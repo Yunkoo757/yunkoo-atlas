@@ -95,11 +95,8 @@ export function testRepairPreviewShowsInitialAndMirroredStopAndKeepsBrokerFacts(
   assert.deepEqual(btc.after, { ...base, stopLossPoints: 204.2 })
 }
 
-export function testRepairProtectsExistingScreenshotsAndTreatsUserTextAsPlainText() {
-  const trade = { ...base, note: '<p>旧记录</p><img src="journal-asset://chart">' } as Trade
-  const draft = planRecordRepair(trade, 1, 'note', '当时看了结构\nA < B & C', fixture.strategies)
-  assert.equal(draft.after.note, trade.note + '\n<p>当时看了结构<br>A &lt; B &amp; C</p>')
-  assert.equal(draft.noteAddition, '当时看了结构\nA < B & C')
+export function testRepairRequiresWritingInOriginalRecord() {
+  assert.throws(() => planRecordRepair(base, 1, 'note', '当时看了结构', fixture.strategies), /亲自填写/)
 }
 
 export async function testSavingRepairRejectsStaleRecordAndAddsUndoOnlyAfterPersisting() {
@@ -112,6 +109,10 @@ export async function testSavingRepairRejectsStaleRecordAndAddsUndoOnlyAfterPers
   storage.saveSnapshot = async snapshot => { writes.push(snapshot) }
   try {
     const preview = planRecordRepair(base, 72, 'initialStop', '61000', fixture.strategies)
+    for (const patch of [{ note: '<p>模型代写</p>' }, { reviewStatus: 'reviewed' as const }]) {
+      await assert.rejects(saveRecordRepair({ ...preview, after: { ...preview.after, ...patch } }), /亲自填写/)
+    }
+    assert.equal(writes.length, 0)
     const newer = { ...base, timeframe: '1H' }
     useStore.setState(state => ({ trades: state.trades.map(trade => trade.id === base.id ? newer : trade) }))
     await assert.rejects(saveRecordRepair(preview), /已变化/)

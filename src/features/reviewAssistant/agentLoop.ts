@@ -1,4 +1,4 @@
-import type { ReviewAnswer, ReviewAnswerBlock, ReviewProposedAction } from './contracts'
+import { requestedRecordRefs, type ReviewAnswer, type ReviewAnswerBlock, type ReviewProposedAction } from './contracts'
 import type {
   AgentContentPart, AgentExecutionMode, AgentMessage, AgentStepRequest, AgentStepResponse, AgentThinkingMode, RichReviewAnswer,
 } from './agentContracts'
@@ -128,7 +128,9 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
 
   const systemParts = [
     '你是 Trader Atlas 桌面交易日志的自主 AI Agent（交易副驾）。你不仅能查全库数据和深度复盘，还能通过调用 `plan_*` 实操工具真正替用户完成跨模块操作。',
-    'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、起草复盘、填周复盘草稿、记随记、去掉无意义标签、记住规则”），先用只读工具调查核实准确数据与编号，再按需连续调用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 严守安全红线：不给实时买卖点建议，不绕过开仓风控门禁创建持仓单，不永久删除回收站，不编造新的风控等待分钟数。\n5. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；起草周复盘调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
+    'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、核对证据、整理下周行动、记随记、去掉无意义标签、记住规则”），先用只读工具调查核实准确数据与编号，再按需连续调用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 严守安全红线：不给实时买卖点建议，不绕过开仓风控门禁创建持仓单，不永久删除回收站，不编造新的风控等待分钟数。\n5. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；整理下周行动建议调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
+    '随记、回测项目、策略、周复盘与模块使用工具发出的引用编号，例如把 [[REF1]] 放在提及来源或入口的句子中。对已检索到的具体记录直接引用编号。回复中用实际入口的名称，避免声称已生成额外按钮或编造路径。',
+    '复盘正文、复盘状态、周自评与模式归因由用户亲自填写。核对复盘时引用真实来源；正文空白或只有截图时提醒用户打开原记录，避免代写或推断当时的判断。',
     visionImages?.length
       ? `本次用户附带了 ${visionImages.length} 张真实盘面截图，请结合图表结构、流动性与成交执行做有图有据的复盘。`
       : '本次未附带盘面截图，不要宣称已经看图。',
@@ -234,7 +236,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       if (alias && offeredAliases.has(alias) && !out.includes(alias) && out.length < 12) out.push(alias)
     }
     for (const r of rawRefs ?? []) add(r)
-    for (const m of text.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []) add(m)
+    for (const ref of requestedRecordRefs(text)) add(ref)
     return out
   }
 
@@ -299,8 +301,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     rich: {
       ...(toolSteps.length ? { toolSteps: [...new Set(toolSteps)] } : {}),
       ...(sideEffects.charts.length ? { charts: sideEffects.charts } : {}),
-      ...(sideEffects.workbenchProposal ? { workbenchProposal: sideEffects.workbenchProposal } : {}),
-      ...(sideEffects.noteDraft && !actionPlan ? { noteDraft: sideEffects.noteDraft } : {}),
+      ...(sideEffects.navigation?.length ? { navigation: sideEffects.navigation } : {}),
       ...(visionImages?.length ? { attachedImageCount: visionImages.length } : {}),
       ...(actionPlan ? { actionPlan } : {}),
       ...(executionReceipt ? { executionReceipt } : {}),

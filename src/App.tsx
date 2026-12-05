@@ -31,7 +31,6 @@ import { getJournalViewState } from './lib/journalQuickViews'
 import { WindowToolbarHost } from './components/ui/Toolbar'
 import { AppFrame } from './components/ui/AppFrame'
 import { StageRolloverBanner } from './components/StageRolloverBanner'
-import { CommandPalette } from './components/CommandPalette'
 import { DeferredTradeOverlays } from './components/DeferredTradeOverlays'
 import { ToastHost } from './components/Toast'
 import { Button } from './components/ui/Button'
@@ -46,6 +45,7 @@ import { DelayedRouteFallback, RouteContentMotion, RouteErrorBoundary, RouteNotF
 import { LoadingIndicator } from './icons/LoadingIndicator'
 import { ICON_XL } from './icons/iconSize'
 import { TradesPage } from './views/TradesPage'
+const CommandPalette = lazy(() => import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })))
 const WelcomeScreen = lazy(() => import('./components/WelcomeScreen').then(module => ({ default: module.WelcomeScreen })))
 const SettingsLayout = lazy(() => import('./views/settings/SettingsLayout').then(module => ({ default: module.SettingsLayout })))
 const BacktestProjectsView = lazy(() => import('./views/BacktestProjectsView').then(m => ({ default: m.BacktestProjectsView })))
@@ -469,7 +469,7 @@ function ReviewCasesPage() {
 
 function LegacyRouteFallback() {
   const { pathname, search } = useLocation()
-  const listPath = listPathFromLegacyTablePath(pathname)
+  const listPath = pathname === '/quick-notes' ? '/notes' : listPathFromLegacyTablePath(pathname)
   if (listPath) return <Navigate to={routeWithSearch(listPath, search)} replace />
   return <RouteNotFound />
 }
@@ -484,7 +484,8 @@ function Shell() {
   const [pageToolbarHost, setPageToolbarHost] = useState<HTMLDivElement | null>(null)
   const [detailToolbarHost, setDetailToolbarHost] = useState<HTMLDivElement | null>(null)
   const sidebarCollapsed = useStore(state => state.display.sidebarCollapsed === true) && Boolean(desktop)
-  const [cmdkOpen, setCmdkOpen] = useState(false)
+  const [commandPalette, setCommandPalette] = useState<'unloaded' | 'open' | 'closed'>('unloaded')
+  const cmdkOpen = commandPalette === 'open'
   const [cmdkReturnFocus, setCmdkReturnFocus] = useState<HTMLElement | null>(null)
   const location = useLocation()
   const navigate = useNavigate()
@@ -494,11 +495,11 @@ function Shell() {
 
   const toggleCmdk = useCallback(() => {
     setCmdkReturnFocus(null)
-    setCmdkOpen((o) => !o)
+    setCommandPalette(current => current === 'open' ? 'closed' : 'open')
   }, [])
   const openCmdk = useCallback((returnFocusTo?: HTMLElement | null) => {
     setCmdkReturnFocus(returnFocusTo ?? null)
-    setCmdkOpen(true)
+    setCommandPalette('open')
   }, [])
 
   useEffect(() => {
@@ -597,12 +598,16 @@ function Shell() {
         </RouteErrorBoundary>
         </WindowToolbarHost.Provider>
       </AppFrame>
-      <CommandPalette
-        open={cmdkOpen}
-        onOpen={() => setCmdkOpen(true)}
-        onClose={() => setCmdkOpen(false)}
-        returnFocusTo={cmdkReturnFocus}
-      />
+      {(commandPalette !== 'unloaded' || location.state?.restoreCommandSearch) && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={cmdkOpen}
+            onOpen={() => setCommandPalette('open')}
+            onClose={() => setCommandPalette('closed')}
+            returnFocusTo={cmdkReturnFocus}
+          />
+        </Suspense>
+      )}
       <DeferredTradeOverlays />
       {desktop && <Suspense fallback={null}><ReviewAssistantLauncher /></Suspense>}
       <ImageActions />

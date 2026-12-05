@@ -170,6 +170,26 @@ export function markdownToSafeHtml(markdown: string): string {
   }).join('\n')
 }
 
+export const MANUAL_REVIEW_MESSAGE = '复盘正文、复盘状态和周自评需要在原记录中由你填写。'
+
+export function agentReviewWriteBlocked(payload: AgentActionPayload): boolean {
+  switch (payload.kind) {
+    case 'append_trade_note':
+    case 'create_case':
+      return true
+    case 'create_trade':
+      return payload.noteMarkdown !== undefined
+    case 'update_trades':
+      return payload.patch.reviewStatus !== undefined
+    case 'fill_weekly_review':
+      return payload.contentMarkdown !== undefined || payload.executionScore !== undefined ||
+        payload.riskScore !== undefined || payload.emotionScore !== undefined ||
+        payload.strengthTags !== undefined || payload.mistakeTags !== undefined
+    default:
+      return false
+  }
+}
+
 function nextLiveTradeRef(trades: readonly Trade[]): string {
   let max = 0
   for (const trade of trades) {
@@ -203,6 +223,8 @@ export async function executeAgentActionPlan(
   const chosenSet = new Set(selectedIds)
   const items = plan.items.filter(item => chosenSet.has(item.id))
   if (!items.length) throw new Error('请至少勾选一项要执行的操作。')
+  // 旧对话可恢复原计划。任何受保护的选中项都必须在第一笔写入前拦截。
+  if (items.some(item => agentReviewWriteBlocked(item.payload))) throw new Error(MANUAL_REVIEW_MESSAGE)
 
   const rollback: NonNullable<AgentExecutionReceipt['rollback']> = { deltas: [] }
   let undoStart = agentUndoState(stateBefore)
@@ -215,7 +237,6 @@ export async function executeAgentActionPlan(
   const summaryLines: string[] = []
   const createdTradeIds: string[] = []
   const createdQuickNoteIds: string[] = []
-  const touchedNoteTradeIds: string[] = []
   let storeMutated = false
 
   for (const item of items) {
@@ -234,7 +255,6 @@ export async function executeAgentActionPlan(
         if (payload.patch.strategyId !== undefined) patch.strategyId = payload.patch.strategyId
         if (payload.patch.psychology !== undefined) patch.psychology = payload.patch.psychology
         if (payload.patch.conviction !== undefined) patch.conviction = payload.patch.conviction
-        if (payload.patch.reviewStatus !== undefined) patch.reviewStatus = payload.patch.reviewStatus
         if (payload.patch.addTags?.length || payload.patch.removeTags?.length) {
           patch.tags = mergeTags(trade.tags, payload.patch.addTags, payload.patch.removeTags)
         }
@@ -262,24 +282,6 @@ export async function executeAgentActionPlan(
         updatedCount++
       }
       summaryLines.push(`${item.title}（已更新 ${updatedCount} 条）`)
-      continue
-    }
-
-    if (payload.kind === 'append_trade_note') {
-      const trade = state.trades.find(t => t.id === payload.tradeId && !t.deletedAt)
-      if (!trade) throw new Error(`记录 ${payload.tradeRef} 已不存在。`)
-      const html = markdownToSafeHtml(payload.noteMarkdown)
-      const nextNote = trade.note.trim() ? `${trade.note}\n${html}` : html
-      state.updateNote(trade.id, nextNote)
-      if (payload.addTags?.length || payload.addMistakeTags?.length) {
-        state.updateTradeData(trade.id, {
-          ...(payload.addTags?.length ? { tags: mergeTags(trade.tags, payload.addTags) } : {}),
-          ...(payload.addMistakeTags?.length ? { mistakeTags: mergeTags(trade.mistakeTags, payload.addMistakeTags) } : {}),
-        })
-      }
-      touchedNoteTradeIds.push(trade.id)
-      storeMutated = true
-      summaryLines.push(`已追加复盘正文至 ${payload.tradeRef}`)
       continue
     }
 
@@ -313,7 +315,7 @@ export async function executeAgentActionPlan(
         ...(payload.status === 'missed' && payload.missReason ? { missReason: payload.missReason } : {}),
         tags: payload.tags ?? [],
         mistakeTags: payload.mistakeTags ?? [],
-        note: payload.noteMarkdown ? markdownToSafeHtml(payload.noteMarkdown) : '',
+        note: '',
         activities: [{ id: crypto.randomUUID(), kind: 'create', timestamp: nowIso }],
       }
       const res = state.upsertTrade(newTrade)
@@ -321,23 +323,6 @@ export async function executeAgentActionPlan(
       createdTradeIds.push(newId)
       storeMutated = true
       summaryLines.push(`已创建 ${ref}（${newTrade.symbol} · ${payload.status === 'missed' ? '错过机会' : '计划中'}）`)
-      continue
-    }
-
-    if (payload.kind === 'create_case') {
-      const created = state.createReviewCaseFromTrade(payload.sourceTradeId)
-      if (created.status !== 'created') throw new Error(`记录 ${payload.sourceRef} 无法提炼为案例。`)
-      const caseId = created.reviewCase.id
-      state.updateNote(caseId, `<h2>${payload.title}</h2>\n${markdownToSafeHtml(payload.noteMarkdown)}`)
-      if (payload.addTags?.length || payload.addMistakeTags?.length) {
-        state.updateTradeData(caseId, {
-          ...(payload.addTags?.length ? { tags: mergeTags(created.reviewCase.tags, payload.addTags) } : {}),
-          ...(payload.addMistakeTags?.length ? { mistakeTags: mergeTags(created.reviewCase.mistakeTags, payload.addMistakeTags) } : {}),
-        })
-      }
-      createdTradeIds.push(caseId)
-      storeMutated = true
-      summaryLines.push(`已提炼新案例 ${created.reviewCase.ref}（源自 ${payload.sourceRef}）`)
       continue
     }
 
@@ -351,18 +336,8 @@ export async function executeAgentActionPlan(
         }
       }
       const base = existing ?? createWeeklyReview(payload.weekStart, payload.stageId)
-      const htmlAdd = payload.contentMarkdown ? markdownToSafeHtml(payload.contentMarkdown) : ''
-      const nextContent = htmlAdd
-        ? (base.contentHtml.trim() ? `${base.contentHtml}\n${htmlAdd}` : htmlAdd)
-        : base.contentHtml
       const updated: WeeklyReview = {
         ...base,
-        contentHtml: nextContent,
-        ...(payload.executionScore !== undefined ? { executionScore: payload.executionScore } : {}),
-        ...(payload.riskScore !== undefined ? { riskScore: payload.riskScore } : {}),
-        ...(payload.emotionScore !== undefined ? { emotionScore: payload.emotionScore } : {}),
-        ...(payload.strengthTags?.length ? { strengthTags: mergeTags(base.strengthTags, payload.strengthTags) } : {}),
-        ...(payload.mistakeTags?.length ? { mistakeTags: mergeTags(base.mistakeTags, payload.mistakeTags) } : {}),
         ...(payload.commitmentText !== undefined ? { commitmentText: payload.commitmentText } : {}),
         ...(payload.commitmentCriteria !== undefined ? { commitmentCriteria: payload.commitmentCriteria } : {}),
         updatedAt: new Date().toISOString(),
@@ -463,11 +438,6 @@ export async function executeAgentActionPlan(
   if (!rollback.hasTagRename) recordUndoSegment()
   if (storeMutated) {
     await flushPersistNow()
-    if (typeof window !== 'undefined') {
-      for (const id of touchedNoteTradeIds) {
-        window.dispatchEvent(new CustomEvent(RECORD_ACTION_SAVED, { detail: id }))
-      }
-    }
   }
 
   return {

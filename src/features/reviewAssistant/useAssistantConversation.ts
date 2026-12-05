@@ -13,6 +13,7 @@ import {
   loadPersistedConversations, savePersistedConversations, type PersistedConversation,
 } from './conversationStorage'
 import { runReviewAgentLoop } from './agentLoop'
+import { buildManualReviewAnswer, requestedManualReview } from './manualReviewEvidence'
 import { filterModelFinancialClaims } from './verifiedAgentFacts'
 import type { ToolExecutionEnv } from './assistantTools'
 import type { AgentExecutionMode, AgentThinkingMode, RichReviewAnswer } from './agentContracts'
@@ -131,6 +132,7 @@ export function useAssistantConversation(options: {
     const stored = loadPersistedConversations(libraryKey)
     const restored: Record<string, Conversation> = {}
     const activeTrades = new Map(agentEnvRef.current.trades.filter(trade => !trade.deletedAt).map(trade => [trade.id, trade]))
+    const activeByRef = new Map([...activeTrades.values()].map(trade => [trade.ref.toUpperCase(), trade]))
     for (const [key, item] of Object.entries(stored)) {
       const turns: AssistantTurn[] = []
       for (const turn of item.turns) {
@@ -139,7 +141,10 @@ export function useAssistantConversation(options: {
         const tradesByAlias = turn.evidenceTradeIds ? Object.fromEntries(Object.entries(turn.evidenceTradeIds).flatMap(([alias, id]) => {
           const trade = activeTrades.get(id)
           return trade ? [[alias, trade]] : []
-        })) : turn.source === 'deepseek' ? {} : ctx.tradesByAlias
+        })) : turn.source === 'deepseek' ? Object.fromEntries(turn.answer.blocks.flatMap(block => block.evidence).flatMap(ref => {
+          const trade = activeByRef.get(ref.toUpperCase())
+          return trade ? [[ref, trade]] : []
+        })) : ctx.tradesByAlias
         turns.push({ ...turn, context: { ...ctx, tradesByAlias } })
       }
       if (turns.length || item.chosen) {
@@ -313,7 +318,12 @@ export function useAssistantConversation(options: {
         }
       }
 
-      if (api.agentStep) {
+      const manualReview = requestedManualReview(attempt.plan)
+      if (manualReview) {
+        const review = buildManualReviewAnswer(attempt.context, agentEnvRef.current.trades, manualReview)
+        answer = review.answer
+        finalContext = review.context
+      } else if (api.agentStep) {
         try {
           const result = await runReviewAgentLoop({
             requestId: attempt.request.id,

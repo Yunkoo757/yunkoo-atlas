@@ -47,6 +47,7 @@ import {
   type WeeklyReviewEvidenceTrade,
   type WeeklyCommitmentResult,
   type WeeklyPreviousCommitment,
+  type WeeklyReconciliationSummary,
 } from '@/data/weeklyReviews'
 import { MISS_REASON_META, type MissReason, type Trade } from '@/data/trades'
 import { fmtMoney, fmtR } from '@/lib/format'
@@ -90,8 +91,8 @@ import {
   getWeeklyVisualIssues,
   type WeeklyVisualIssue,
 } from '@/lib/weeklyReviewVisualState'
-import type { WeekendReviewPreview } from '@/features/reviewAssistant/commitReviewAction'
-import { evaluateWeekendReviewCommitment, prepareWeekendReviewDraft, type WeekendReconciliationSummary } from '@/features/reviewAssistant/weekendReview'
+import type { ReconciliationSummaryPreview } from '@/features/reviewAssistant/commitReviewAction'
+import { evaluateWeekendReviewCommitment, reconciliationCounts, weekendReviewAction } from '@/features/reviewAssistant/weekendReview'
 import { useDraftNoteEditor } from './useDraftNoteEditor'
 import { withLibrarySession } from './withLibrarySession'
 import './WeeklyReviewView.css'
@@ -253,8 +254,8 @@ type WeeklyReviewProps = { header?: ReactNode }
 
 const WeeklyReconciliationDialog = lazy(() => import('@/components/WeeklyReconciliationDialog')
   .then(module => ({ default: module.WeeklyReconciliationDialog })))
-const WeekendReviewDraftDialog = lazy(() => import('@/features/reviewAssistant/WeekendReviewDraftDialog')
-  .then(module => ({ default: module.WeekendReviewDraftDialog })))
+const WeekendReconciliationSummaryDialog = lazy(() => import('@/features/reviewAssistant/WeekendReconciliationSummaryDialog')
+  .then(module => ({ default: module.WeekendReconciliationSummaryDialog })))
 
 export const WeeklyReviewView = withLibrarySession<WeeklyReviewProps>(WeeklyReviewWorkspace)
 
@@ -378,7 +379,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   }, [])
   const [overrideEventsOpen, setOverrideEventsOpen] = useState(false)
   const [reconcileReviewId, setReconcileReviewId] = useState<string | null>(null)
-  const [weekendDraft, setWeekendDraft] = useState<(WeekendReviewPreview & { paragraphs: string[] }) | null>(null)
+  const [reconciliationPreview, setReconciliationPreview] = useState<ReconciliationSummaryPreview | null>(null)
   const [trendLiveStageId, setTrendLiveStageId] = useState<string | undefined>(allStages ? undefined : selectedReviewStageId)
   useEffect(() => setTrendLiveStageId(allStages ? undefined : selectedReviewStageId), [allStages, selectedReviewStageId])
   const [visualIssues, setVisualIssues] = useState<WeeklyVisualIssue[]>([])
@@ -592,25 +593,17 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
 
   const draftId = noteDraftKey('weeklyReview', review.id)
   const { load, html: editorHtml, write, flush: flushDraft, retry } = useDraftNoteEditor(draftId, review.contentHtml, librarySession, reportWeeklyDraftFailure)
-  const prepareWeekendDraft = async (summary: WeekendReconciliationSummary) => {
-    const isCurrent = navigationIntent.capture()
-    if (locked || !await flushDraft()) throw new Error('请先保存周复盘正文，再生成草稿。')
+  const prepareReconciliationSummary = async (summary: WeeklyReconciliationSummary) => {
     const state = useStore.getState()
-    if (!isCurrent() || state.librarySession !== librarySession || state.trades !== trades) {
+    if (state.librarySession !== librarySession || state.trades !== trades) {
       throw new Error('交易或复盘范围已变化，请重新核对账单。')
     }
     const current = state.weeklyReviews.find(item => !item.legacyPeriodQuarantine &&
       item.liveStageId === reviewLiveStageId && item.weekStart === selectedWeek)
-    if (current?.status === 'completed') throw new Error('请先重新打开已完成的周复盘。')
-    const before = {
-      contentHtml: current?.contentHtml ?? '',
-      commitmentText: current?.commitmentText ?? '',
-      commitmentCriteria: current?.commitmentCriteria ?? '',
-    }
-    const { paragraphs, ...after } = prepareWeekendReviewDraft(before, liveMetrics, summary, privacyMode)
-    setWeekendDraft({
+    if (locked || current?.status === 'completed') throw new Error('请先重新打开已完成的周复盘。')
+    setReconciliationPreview({
       target: { librarySession, stageId: reviewLiveStageId, weekStart: selectedWeek },
-      reportTrades: state.trades, before, after, paragraphs,
+      reportTrades: state.trades, summary, previousSummary: current?.reconciliationSummary, action: weekendReviewAction(current),
     })
     setReconcileReviewId(null)
   }
@@ -898,6 +891,16 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                     <Metric label="胜率" value={metrics.winRate === null ? '—' : `${metrics.winRate.toFixed(0)}%`} hint={`${metrics.winCount} 赢 · ${metrics.lossCount} 亏 · ${metrics.breakevenCount} 平`} />
                   </div>
                 ) : <p className="wr-facts-empty">{evidenceTrades.length ? '本周暂无计入统计的平仓交易' : '本周暂无平仓交易'}</p>}
+                {review.reconciliationSummary && (
+                  <section className="wr-reconciliation-summary" aria-labelledby="weekly-reconciliation-title">
+                    <h2 id="weekly-reconciliation-title" className="wr-subheading">对账摘要</h2>
+                    <dl className="wr-reconciliation-counts">
+                      {reconciliationCounts(review.reconciliationSummary).map(([label, count]) => (
+                        <div key={label}><dt>{label}</dt><dd>{count}</dd></div>
+                      ))}
+                    </dl>
+                  </section>
+                )}
                 {resultIssueCount > 0 && (
                   <PerformanceDataNotice
                     key={review.id}
@@ -968,7 +971,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                             detail: { prompt: '结合本周实盘成交与历史周复盘承诺，验收上周承诺并对比本周各策略与时段表现，给出下周唯一重点行动和验收标准。' },
                           }))
                         }}>
-                          AI 复盘初稿
+                          核对复盘证据
                         </Button>
                       )}
                     </header>
@@ -1240,17 +1243,16 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
           <WeeklyReconciliationDialog scope={{
             stageId: reviewLiveStageId, weekStart: review.weekStart, weekEnd: review.weekEnd, startHour: tradingDayStartHour,
           }} librarySession={librarySession} readOnly={locked} opener={reconcileButtonRef.current}
-            onClose={() => setReconcileReviewId(null)} onPrepareDraft={prepareWeekendDraft} />
+            onClose={() => setReconcileReviewId(null)} onPrepareSummary={prepareReconciliationSummary} />
         </Suspense>
       )}
-      {weekendDraft?.target.librarySession === librarySession && weekendDraft.target.weekStart === selectedWeek &&
-        weekendDraft.target.stageId === reviewLiveStageId && (
+      {reconciliationPreview?.target.librarySession === librarySession && reconciliationPreview.target.weekStart === selectedWeek &&
+        reconciliationPreview.target.stageId === reviewLiveStageId && (
           <Suspense fallback={null}>
-            <WeekendReviewDraftDialog preview={weekendDraft} opener={reconcileButtonRef.current}
-              onClose={() => setWeekendDraft(null)} onSaved={() => {
-                setWeekendDraft(null)
-                retry()
-                toast('已写入周复盘草稿')
+            <WeekendReconciliationSummaryDialog preview={reconciliationPreview} opener={reconcileButtonRef.current}
+              onClose={() => setReconciliationPreview(null)} onSaved={() => {
+                setReconciliationPreview(null)
+                toast('已保存对账摘要')
               }} />
           </Suspense>
         )}

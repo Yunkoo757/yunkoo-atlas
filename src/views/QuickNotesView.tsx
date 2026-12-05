@@ -8,6 +8,8 @@ import {
   titleFromQuickNoteHtml,
 } from '@/data/quickNotes'
 import { isComposingKey } from '@/lib/keyboardComposition'
+import { QUICK_NOTES_PATH, quickNotePath } from '@/lib/quickNoteRoute'
+import { quickNoteMatches } from '@/lib/quickNoteSearch'
 import { createAndOpenQuickNote } from '@/lib/createRecordAction'
 import { currentLiveStageIdForWrite, useStore } from '@/store/useStore'
 import { tradeDetailNavState, tradeDetailPath } from '@/lib/tradeRoute'
@@ -81,13 +83,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
   const noteHistoriesRef = useRef(new Map<string, string[]>())
 
   const filteredNotes = useMemo(() => {
-    const keyword = query.trim().toLocaleLowerCase('zh-CN')
-    if (!keyword) return notes
-    return notes.filter((note) => (
-      `${note.title} ${textFromQuickNoteHtml(note.contentHtml)}`
-        .toLocaleLowerCase('zh-CN')
-        .includes(keyword)
-    ))
+    return query.trim() ? notes.filter(note => quickNoteMatches(note, query)) : notes
   }, [notes, query])
   const selectedNote = notes.find((note) => note.id === id) ?? null
   const key = selectedNote ? noteDraftKey('quickNote', selectedNote.id) : null
@@ -119,7 +115,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
       if (!await flushDraft()) return
     }
     if (!isCurrent() || (focusFrom && document.activeElement !== focusFrom)) return
-    navigate({ pathname: `/notes/${encodeURIComponent(noteId)}`, search: location.search }, {
+    navigate({ pathname: quickNotePath(noteId), search: location.search }, {
       replace: sameNote,
       state: focusFrom ? { focusNoteEditor: noteId } : null,
     })
@@ -155,7 +151,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
     if (!first) return
     const isCurrent = navigationIntent.capture()
     queueMicrotask(() => {
-      if (isCurrent()) navigate({ pathname: `/notes/${encodeURIComponent(first.id)}`, search: location.search }, { replace: true })
+      if (isCurrent()) navigate({ pathname: quickNotePath(first.id), search: location.search }, { replace: true })
     })
   }, [filteredNotes, id, location.search, navigate, navigationIntent])
 
@@ -232,7 +228,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
     removeNote(target.id)
     setDeleteTarget(null)
     if (selectedNote?.id === target.id) {
-      navigate({ pathname: next ? `/notes/${encodeURIComponent(next.id)}` : '/notes', search: location.search }, { replace: true })
+      navigate({ pathname: next ? quickNotePath(next.id) : QUICK_NOTES_PATH, search: location.search }, { replace: true })
     }
     toast('随记已删除')
   }
@@ -262,7 +258,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
         })
         if (upsertTrade(created) !== 'updated') throw new Error(kind === 'case' ? '案例未写入' : '交易未写入')
         const openCreated = () => navigate(tradeDetailPath(created), {
-          state: tradeDetailNavState({ pathname: `/notes/${encodeURIComponent(latest.id)}`, search: location.search }),
+          state: tradeDetailNavState({ pathname: quickNotePath(latest.id), search: location.search }),
         })
         const message = kind === 'case' ? '已写入案例草稿' : '已写入交易草稿'
         if (isCurrent() || hasCurrentQuickNoteView(latest.id)) {
@@ -419,7 +415,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
             </>
           ) : id ? (
             <EmptyState variant="missing" title="找不到这条随记" action={
-              <Button variant="bordered" onClick={() => navigate({ pathname: '/notes', search: location.search }, { replace: true })}>返回随记列表</Button>
+              <Button variant="bordered" onClick={() => navigate({ pathname: QUICK_NOTES_PATH, search: location.search }, { replace: true })}>返回随记列表</Button>
             } />
           ) : notes.length > 0 ? null : (
             <EmptyState

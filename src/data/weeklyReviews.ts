@@ -74,6 +74,12 @@ export interface WeeklyPreviousCommitment {
   evidence: WeeklyCommitmentEvidence[]
 }
 
+export interface WeeklyReconciliationSummary {
+  matched: number
+  pending: number
+  saved: number
+}
+
 export interface WeeklyReview {
   id: string
   /** v12 stage ownership; undefined is accepted only while decoding v1-v11. */
@@ -98,6 +104,7 @@ export interface WeeklyReview {
   commitmentCriteria: string
   previousCommitmentResult: WeeklyCommitmentResult | null
   previousCommitment?: WeeklyPreviousCommitment
+  reconciliationSummary?: WeeklyReconciliationSummary
   metricsSnapshot: WeeklyReviewMetrics | null
   evidenceSnapshot?: WeeklyReviewEvidenceSnapshot
   riskSnapshot?: WeeklyRiskReviewSnapshot

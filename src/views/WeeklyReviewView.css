@@ -269,6 +269,24 @@
   gap: var(--sp-2);
   justify-items: start;
 }
+.wr-reconciliation-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-row-gap) var(--sp-4);
+  padding-block-start: var(--space-row-gap);
+}
+.wr-reconciliation-summary h2 { margin: 0; }
+.wr-reconciliation-counts {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--sp-5);
+  row-gap: var(--space-row-gap);
+  margin: 0;
+}
+.wr-reconciliation-counts div { display: flex; align-items: baseline; gap: var(--space-row-gap); }
+.wr-reconciliation-counts dt { color: var(--text-secondary); font-size: var(--type-metadata-size); line-height: var(--type-metadata-line-height); }
+.wr-reconciliation-counts dd { color: var(--text-strong); margin: 0; font-variant-numeric: var(--numeric-tabular); }
 .wr-weekend-draft-preview {
   display: grid;
   gap: var(--sp-4);

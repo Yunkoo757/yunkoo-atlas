@@ -196,6 +196,7 @@ export interface ReviewAnswerBlock {
   text: string
   evidence: string[]
   facts?: ReviewAnswerFact[]
+  sourceRef?: string
 }
 
 export interface ReviewAnswerFact {
@@ -214,6 +215,7 @@ export interface ReviewAnswer {
   actions: ReviewProposedAction[]
   relatedEvidence?: string[]
   followUps?: string[]
+  reviewRecord?: { alias: string; original: string; state: 'missing' | 'screenshots' | 'supplement' }
 }
 
 export interface ReviewQuestion {
@@ -227,7 +229,7 @@ export interface ReviewQuestion {
 }
 
 export function requestedRecordRefs(text: string): string[] {
-  return [...new Set((text.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []).map(ref => ref.toUpperCase()))]
+  return [...new Set((text.match(/\b(?:TRD|CASE|CAS|BT|BKT)-[a-z\d]+(?:-[a-z\d]+)*\b/gi) ?? []).map(ref => ref.toUpperCase()))]
 }
 
 export function questionRecordRefs(question: Pick<ReviewQuestion, 'question' | 'followUpRef'>): string[] {

@@ -20,13 +20,14 @@ const commit = candidate ? expectation.repository.head
 const dirty = candidate && expectation.repository.dirty
 const executablePath = executable ? resolve(executable) : electronPath
 const root = await mkdtemp(join(await realpath(tmpdir()), 'atlas-weekend-qa-'))
-const output = resolve('test-results', 'assistant-weekend')
+const output = resolve(process.env.ATLAS_WEEKEND_QA_OUTPUT ?? 'test-results/assistant-weekend')
 await mkdir(output, { recursive: true })
 const keepOpen = candidate && process.env.ATLAS_KEEP_WEEKEND_PREVIEW === '1'
 const { snapshot, weekStart, nextWeek, trades, nextTrades, csv } = createAssistantWeekendFixture()
 snapshot.trades = [...trades, ...nextTrades]
+const manualContent = '<p>本人复盘：确认信号出现以后才下单。</p>'
 snapshot.weeklyReviews = [{ ...snapshot.weeklyReviews[0], weekStart,
-  contentHtml: '', commitmentText: '', commitmentCriteria: '', emotionScore: 4, highlightTradeIds: [], mistakeTradeIds: [], followUpTradeIds: [] }]
+  contentHtml: candidate ? manualContent : '', commitmentText: '', commitmentCriteria: '', emotionScore: 4, highlightTradeIds: [], mistakeTradeIds: [], followUpTradeIds: [] }]
 const action = '补齐每笔已平仓交易的复盘正文'
 const criteria = '本周无缺少复盘正文的平仓交易'
 const paragraphs = [
@@ -80,7 +81,7 @@ try {
       const editor = page.locator('[contenteditable][aria-label=周复盘正文]')
       await editor.waitFor()
       const reconcile = page.getByRole('dialog', { name: '核对券商账单' })
-      const draft = page.getByRole('dialog', { name: '周复盘草稿' })
+      const draft = page.getByRole('dialog', { name: '预览对账摘要' })
       const timings = {}
       let operations = 0
       const step = async fn => { await fn(); operations++ }
@@ -95,8 +96,11 @@ try {
       await reconcile.getByText('已保存 3 笔核对结果', { exact: true }).waitFor()
       timings.reconciled = performance.now() - started
       if (candidate) {
-        await step(() => reconcile.getByRole('button', { name: '预览周复盘草稿', exact: true }).click())
-        for (const paragraph of paragraphs) await draft.getByText(paragraph, { exact: true }).waitFor()
+        await step(() => reconcile.getByRole('button', { name: '预览对账摘要', exact: true }).click())
+        await draft.getByText('100 笔', { exact: true }).waitFor()
+        await draft.getByText('3 笔', { exact: true }).waitFor()
+        const adopt = draft.getByRole('button', { name: '同时采用下周行动建议' })
+        assert.equal(await adopt.getAttribute('aria-pressed'), 'false')
         if (sample === 3) {
           await page.screenshot({ path: join(output, 'desktop-draft.png'), animations: 'disabled' })
           const originalSize = await app.evaluate(({ BrowserWindow }) => {
@@ -117,9 +121,20 @@ try {
           await page.screenshot({ path: join(output, 'desktop-draft-narrow.png'), animations: 'disabled' })
           await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), originalSize)
         }
-        await step(() => draft.getByRole('button', { name: '写入周复盘草稿', exact: true }).click())
+        if (sample !== 3) await step(() => adopt.click())
+        await step(() => draft.getByRole('button', { name: '保存对账摘要', exact: true }).click())
         await draft.waitFor({ state: 'hidden' })
-        await editor.getByText(paragraphs[0], { exact: true }).waitFor()
+        await editor.getByText('本人复盘：确认信号出现以后才下单。', { exact: true }).waitFor()
+        await page.getByRole('region', { name: '对账摘要' }).getByText('100 笔', { exact: true }).waitFor()
+        if (sample === 3) {
+          assert.equal(await page.getByRole('textbox', { name: '要做的一件事' }).inputValue(), '')
+          const beforeAdoption = await page.evaluate(async week => (await window.journalBridge.loadSnapshot())
+            .weeklyReviews.find(review => review.weekStart === week), weekStart)
+          assert.equal(beforeAdoption.commitmentText, '')
+          assert.equal(beforeAdoption.contentHtml, manualContent)
+          await page.getByRole('textbox', { name: '要做的一件事' }).fill(action)
+          await page.getByRole('textbox', { name: '验收标准', exact: true }).fill(criteria)
+        }
       } else {
         await step(() => reconcile.locator('.modal-shell-footer').getByRole('button', { name: '关闭', exact: true }).click())
         await step(() => editor.fill(['券商账单与本周执行', ...paragraphs].join('\n')))
@@ -135,6 +150,8 @@ try {
       await step(() => page.getByText('上次行动', { exact: true }).click())
       if (candidate) {
         await page.getByText('已检查 10 笔平仓交易，1 笔缺少复盘正文。', { exact: true }).waitFor()
+        assert.equal(await page.evaluate(async week => (await window.journalBridge.loadSnapshot())
+          .weeklyReviews.find(review => review.weekStart === week)?.previousCommitmentResult ?? null, nextWeek), null)
         if (sample === 3) {
           await page.getByText('查看缺少正文的交易', { exact: true }).click()
           const evidence = page.getByRole('link', { name: /TRD-8201/ })
@@ -150,16 +167,19 @@ try {
         await step(() => page.getByRole('option', { name: /TRD-8201/ }).click())
       }
       await page.getByRole('link', { name: /TRD-8201/ }).waitFor()
-      await page.waitForFunction(async ({ weekStart, nextWeek, action, criteria, paragraphs }) => {
+      await page.waitForFunction(async ({ weekStart, nextWeek, action, criteria, paragraphs, candidate, manualContent }) => {
         const saved = await window.journalBridge.loadSnapshot()
         const previous = saved.weeklyReviews.find(review => review.weekStart === weekStart)
         const next = saved.weeklyReviews.find(review => review.weekStart === nextWeek)
         return previous?.status === 'completed' && previous.commitmentText === action && previous.commitmentCriteria === criteria &&
-          paragraphs.every(text => previous.contentHtml.includes(text)) &&
+          (candidate ? previous.contentHtml === manualContent && previous.executionScore === 4 && previous.riskScore === 3 &&
+            previous.emotionScore === 4 && previous.reconciliationSummary?.matched === 100 &&
+            previous.reconciliationSummary?.saved === 3 && previous.reconciliationSummary?.pending === 0
+            : paragraphs.every(text => previous.contentHtml.includes(text))) &&
           next?.previousCommitmentResult === 'partial' &&
           next.previousCommitment.evidence.length === 1 && next.previousCommitment.evidence[0].id === 'next-1' &&
           saved.trades.filter(trade => trade.id.startsWith('benchmark-')).every(trade => trade.settlement.executions[0].attachedStopPrice === 1.11)
-      }, { weekStart, nextWeek, action, criteria, paragraphs }, { polling: 50 })
+      }, { weekStart, nextWeek, action, criteria, paragraphs, candidate, manualContent }, { polling: 50 })
       timings.verified = performance.now() - started
       if (sample < 3) {
         runs.push({ operations, timings, viewport: await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]) })

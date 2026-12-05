@@ -78,23 +78,11 @@ export interface AssistantWorkbenchProposal {
   matchedCount: number
 }
 
-/** 单笔复盘正文起稿提案 */
-export interface AssistantNoteDraftProposal {
-  kind: 'trade-note' | 'review-case'
-  tradeId: string
-  tradeRef: string
-  title: string
-  noteMarkdown: string
-  suggestedTags?: string[]
-  suggestedMistakeTags?: string[]
-}
-
-/** 扩展后的回答元数据（完全向后兼容既有 ReviewAnswer） */
 export interface AssistantRichExtras {
   toolSteps?: string[]
   charts?: AssistantMetricChart[]
   workbenchProposal?: AssistantWorkbenchProposal
-  noteDraft?: AssistantNoteDraftProposal
+  navigation?: import('./assistantNavigation').AssistantNavigationReference[]
   attachedImageCount?: number
   actionPlan?: import('./agentActionPlan').AgentActionPlan
   executionReceipt?: import('./agentActionPlan').AgentExecutionReceipt

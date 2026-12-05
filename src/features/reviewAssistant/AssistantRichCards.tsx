@@ -1,39 +1,15 @@
 import { useRef, useState } from 'react'
-import { BarChart3, BookmarkPlus, CheckCircle2, ExternalLink, FileEdit, Filter, ListChecks, RotateCcw } from 'lucide-react'
+import { BarChart3, CheckCircle2, ExternalLink, ListChecks, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
-import { DialogSaveButton } from '@/components/ui/DialogSaveButton'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { InlineStatus } from '@/components/ui/InlineStatus'
-import { ModalShell } from '@/components/ui/ModalShell'
 import { ICON_SM } from '@/icons/iconSize'
 import { fmtMoney, fmtR } from '@/lib/format'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
-import { flushPersistNow } from '@/storage/persist'
-import { useStore } from '@/store/useStore'
 import type {
-  AssistantMetricChart, AssistantNoteDraftProposal, AssistantWorkbenchProposal,
+  AssistantMetricChart,
 } from './agentContracts'
-import type { AgentActionPlan, AgentExecutionReceipt } from './agentActionPlan'
-import { RECORD_ACTION_SAVED } from './contracts'
-
-function markdownToSimpleHtml(markdown: string): string {
-  const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const inline = (s: string) => escape(s).replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-  const blocks = markdown.trim().split(/\n\s*\n/).filter(Boolean)
-  return blocks.map(block => {
-    const lines = block.split('\n').map(l => l.trim()).filter(Boolean)
-    if (lines.length === 1 && /^#{1,3}\s+/.test(lines[0])) {
-      return `<h3>${inline(lines[0].replace(/^#{1,3}\s+/, ''))}</h3>`
-    }
-    if (lines.every(l => /^[-*•]\s+/.test(l))) {
-      return `<ul>${lines.map(l => `<li>${inline(l.replace(/^[-*•]\s+/, ''))}</li>`).join('')}</ul>`
-    }
-    if (lines.every(l => /^\d+[.、)]\s*/.test(l))) {
-      return `<ol>${lines.map(l => `<li>${inline(l.replace(/^\d+[.、)]\s*/, ''))}</li>`).join('')}</ol>`
-    }
-    return `<p>${lines.map(inline).join('<br>')}</p>`
-  }).join('\n')
-}
+import { agentReviewWriteBlocked, MANUAL_REVIEW_MESSAGE, type AgentActionPlan, type AgentExecutionReceipt } from './agentActionPlan'
 
 export function AssistantMetricChartCard({ chart, masked }: {
   chart: AssistantMetricChart
@@ -74,40 +50,6 @@ export function AssistantMetricChartCard({ chart, masked }: {
   )
 }
 
-export function AssistantWorkbenchCard({ proposal, onApply }: {
-  proposal: AssistantWorkbenchProposal
-  onApply(proposal: AssistantWorkbenchProposal): void
-}) {
-  return (
-    <div className="assistant-draft-entry">
-      <h4>
-        <Filter size={ICON_SM} aria-hidden />
-        {proposal.label}（{proposal.matchedCount} 条）
-      </h4>
-      <Button size="sm" variant="bordered" onClick={() => onApply(proposal)}>
-        <ExternalLink size={ICON_SM} aria-hidden />在工作台打开
-      </Button>
-    </div>
-  )
-}
-
-export function AssistantNoteDraftCard({ draft, onOpen }: {
-  draft: AssistantNoteDraftProposal
-  onOpen(draft: AssistantNoteDraftProposal): void
-}) {
-  return (
-    <div className="assistant-draft-entry">
-      <h4>
-        {draft.kind === 'review-case' ? <BookmarkPlus size={ICON_SM} aria-hidden /> : <FileEdit size={ICON_SM} aria-hidden />}
-        {draft.kind === 'review-case' ? `案例草稿 · ${draft.tradeRef}` : `复盘正文初稿 · ${draft.tradeRef}`}
-      </h4>
-      <Button size="sm" variant="primary" onClick={() => onOpen(draft)}>
-        预览并写入
-      </Button>
-    </div>
-  )
-}
-
 export function AssistantActionPlanCard({
   plan,
   receipt,
@@ -123,9 +65,12 @@ export function AssistantActionPlanCard({
   onExecute(selectedIds: string[]): Promise<void>
   onUndo(receipt: AgentExecutionReceipt): Promise<void>
   onNavigateTrade?(tradeId: string): void
-  onNavigateQuickNotes?(): void
+  onNavigateQuickNotes?(noteId: string): void
 }) {
-  const [checkedIds, setCheckedIds] = useState<string[]>(() => plan.items.map(item => item.id))
+  const permitted = plan.items.filter(item => !agentReviewWriteBlocked(item.payload))
+  const [checkedIds, setCheckedIds] = useState<string[]>(() => permitted.map(item => item.id))
+  const executableIds = permitted.filter(item => checkedIds.includes(item.id)).map(item => item.id)
+  const blockedCount = plan.items.length - permitted.length
   const [localBusy, setLocalBusy] = useState(false)
   const [error, setError] = useState('')
   const running = useRef(false)
@@ -135,12 +80,12 @@ export function AssistantActionPlanCard({
   }
 
   const handleRun = async () => {
-    if (running.current || busy || !checkedIds.length) return
+    if (running.current || busy || !executableIds.length) return
     running.current = true
     setLocalBusy(true)
     setError('')
     try {
-      await onExecute(checkedIds)
+      await onExecute(executableIds)
     } catch (err) {
       setError(userFacingErrorMessage(err, '执行计划失败，请检查后重试。'))
     } finally {
@@ -199,7 +144,7 @@ export function AssistantActionPlanCard({
               </Button>
             )}
             {receipt.createdQuickNoteIds.length > 0 && onNavigateQuickNotes && (
-              <Button size="sm" variant="bordered" disabled={disabled} onClick={onNavigateQuickNotes}>
+              <Button size="sm" variant="bordered" disabled={disabled} onClick={() => onNavigateQuickNotes(receipt.createdQuickNoteIds[0])}>
                 <ExternalLink size={ICON_SM} aria-hidden />打开随记
               </Button>
             )}
@@ -214,7 +159,7 @@ export function AssistantActionPlanCard({
     )
   }
 
-  const l2Count = plan.items.filter(item => item.risk === 'L2').length
+  const l2Count = permitted.filter(item => item.risk === 'L2').length
   const compactCollapse = plan.items.length > 2
 
   return (
@@ -225,14 +170,15 @@ export function AssistantActionPlanCard({
           执行计划（{plan.items.length} 项）
         </h4>
         <span className="assistant-meta">
-          {l2Count > 0 ? `含 ${l2Count} 项需确认` : '均为轻量可逆操作'}
+          {blockedCount ? `${blockedCount} 项已拦截` : l2Count > 0 ? `含 ${l2Count} 项需确认` : '均为轻量可逆操作'}
         </span>
       </header>
       <ul className="assistant-plan-list">
         {plan.items.map(item => {
-          const checked = checkedIds.includes(item.id)
+          const blocked = agentReviewWriteBlocked(item.payload)
+          const checked = executableIds.includes(item.id)
           const isTrash = item.payload.kind === 'move_to_trash'
-          const riskLabel = isTrash ? '移入回收站' : item.risk === 'L1' ? '轻量可逆' : '需确认'
+          const riskLabel = blocked ? '由你手动填写' : isTrash ? '移入回收站' : item.risk === 'L1' ? '轻量可逆' : '需确认'
           const diffBody = item.diffs.length > 0 ? (
             <dl className="assistant-plan-diffs">
               {item.diffs.map((diff, idx) => (
@@ -253,7 +199,7 @@ export function AssistantActionPlanCard({
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={disabled}
+                  disabled={disabled || blocked}
                   onChange={() => toggleItem(item.id)}
                 />
                 <span className="assistant-plan-item-title">{item.title}</span>
@@ -261,8 +207,8 @@ export function AssistantActionPlanCard({
                   {riskLabel}
                 </span>
               </label>
-              <p className="assistant-plan-item-summary">{item.summary}</p>
-              {diffBody && (compactCollapse || item.diffs.length > 2 ? (
+              {!blocked && <p className="assistant-plan-item-summary">{item.summary}</p>}
+              {!blocked && diffBody && (compactCollapse || item.diffs.length > 2 ? (
                 <details className="assistant-plan-details">
                   <DisclosureSummary>查看 {item.diffs.length} 项变更明细</DisclosureSummary>
                   {diffBody}
@@ -273,147 +219,18 @@ export function AssistantActionPlanCard({
         })}
       </ul>
       {error && <InlineStatus tone="error" compact title={error} />}
-      <footer className="assistant-plan-footer">
+      {blockedCount > 0 && <InlineStatus tone="info" compact title={MANUAL_REVIEW_MESSAGE} />}
+      {permitted.length > 0 && <footer className="assistant-plan-footer">
         <span className="assistant-meta">支持执行后整批撤销</span>
         <Button
           size="sm"
           variant="primary"
-          disabled={disabled || checkedIds.length === 0}
+          disabled={disabled || executableIds.length === 0}
           onClick={() => void handleRun()}
         >
-          {localBusy ? '正在执行…' : `执行已选 ${checkedIds.length} 项`}
+          {localBusy ? '正在执行…' : `执行已选 ${executableIds.length} 项`}
         </Button>
-      </footer>
+      </footer>}
     </section>
-  )
-}
-
-export function AssistantNoteDraftModal({ draft, onClose, onNavigateTrade }: {
-  draft: AssistantNoteDraftProposal
-  onClose(): void
-  onNavigateTrade?(tradeId: string): void
-}) {
-  const [markdown, setMarkdown] = useState(draft.noteMarkdown)
-  const [applyTags, setApplyTags] = useState(Boolean(draft.suggestedTags?.length || draft.suggestedMistakeTags?.length))
-  const [busy, setBusy] = useState(false)
-  const [savedId, setSavedId] = useState<string | null>(null)
-  const [error, setError] = useState('')
-  const running = useRef(false)
-
-  const isCase = draft.kind === 'review-case'
-
-  const handleConfirm = async () => {
-    if (running.current || !markdown.trim()) return
-    running.current = true
-    setBusy(true)
-    setError('')
-    try {
-      const state = useStore.getState()
-      const target = state.trades.find(t => t.id === draft.tradeId && !t.deletedAt)
-      if (!target) throw new Error('原记录已不存在，请刷新后重试。')
-      const htmlBlock = markdownToSimpleHtml(markdown)
-      if (isCase) {
-        const created = state.createReviewCaseFromTrade(target.id)
-        if (created.status !== 'created') throw new Error('当前记录无法提炼为案例。')
-        const caseId = created.reviewCase.id
-        const caseNote = `<h2>${draft.title}</h2>\n${htmlBlock}`
-        state.updateNote(caseId, caseNote)
-        if (applyTags && (draft.suggestedTags?.length || draft.suggestedMistakeTags?.length)) {
-          state.updateTradeData(caseId, {
-            ...(draft.suggestedTags?.length ? { tags: [...new Set([...(created.reviewCase.tags ?? []), ...draft.suggestedTags])] } : {}),
-            ...(draft.suggestedMistakeTags?.length ? { mistakeTags: [...new Set([...(created.reviewCase.mistakeTags ?? []), ...draft.suggestedMistakeTags])] } : {}),
-          })
-        }
-        await flushPersistNow()
-        setSavedId(caseId)
-      } else {
-        const nextNote = target.note.trim() ? `${target.note}\n${htmlBlock}` : htmlBlock
-        state.updateNote(target.id, nextNote)
-        if (applyTags && (draft.suggestedTags?.length || draft.suggestedMistakeTags?.length)) {
-          state.updateTradeData(target.id, {
-            ...(draft.suggestedTags?.length ? { tags: [...new Set([...(target.tags ?? []), ...draft.suggestedTags])] } : {}),
-            ...(draft.suggestedMistakeTags?.length ? { mistakeTags: [...new Set([...(target.mistakeTags ?? []), ...draft.suggestedMistakeTags])] } : {}),
-          })
-        }
-        await flushPersistNow()
-        window.dispatchEvent(new CustomEvent(RECORD_ACTION_SAVED, { detail: target.id }))
-        setSavedId(target.id)
-      }
-    } catch (err) {
-      setError(userFacingErrorMessage(err, '写入草稿失败，请重试。'))
-    } finally {
-      running.current = false
-      setBusy(false)
-    }
-  }
-
-  return (
-    <ModalShell
-      size="default"
-      title={savedId ? (isCase ? '已创建案例' : '已写入复盘正文') : (isCase ? '预览提炼案例' : '预览复盘正文初稿')}
-      description={isCase ? `源自 ${draft.tradeRef} · 将新建一条关联案例` : `追加至 ${draft.tradeRef} 的复盘正文末尾`}
-      busy={busy}
-      onClose={onClose}
-      footer={
-        <div className="assistant-preview-footer">
-          {error && <InlineStatus tone="error" compact title={error} />}
-          <div className="assistant-preview-actions">
-            {savedId ? (
-              <>
-                {onNavigateTrade && (
-                  <Button variant="bordered" onClick={() => { onNavigateTrade(savedId); onClose() }}>
-                    打开查看
-                  </Button>
-                )}
-                <Button variant="primary" onClick={onClose}>完成</Button>
-              </>
-            ) : (
-              <>
-                <Button variant="bordered" disabled={busy} onClick={onClose}>取消</Button>
-                <DialogSaveButton busy={busy} disabled={!markdown.trim()} onClick={() => void handleConfirm()}>
-                  {busy ? '正在写入…' : isCase ? '确认创建案例' : '确认追加正文'}
-                </DialogSaveButton>
-              </>
-            )}
-          </div>
-        </div>
-      }
-    >
-      {savedId ? (
-        <InlineStatus tone="success" compact title={isCase ? '已将草稿保存为新案例（支持撤销）。' : '已追加到该交易正文末尾（支持 ⌘Z 撤销）。'} />
-      ) : (
-        <div className="assistant-preview-body">
-          <div className="assistant-draft">
-            <label>
-              <span>正文内容（可直接微调）</span>
-              <textarea
-                rows={10}
-                value={markdown}
-                maxLength={3200}
-                disabled={busy}
-                onChange={event => setMarkdown(event.target.value)}
-              />
-            </label>
-          </div>
-          {(draft.suggestedTags?.length || draft.suggestedMistakeTags?.length) ? (
-            <label className="assistant-check">
-              <input
-                type="checkbox"
-                checked={applyTags}
-                disabled={busy}
-                onChange={event => setApplyTags(event.target.checked)}
-              />
-              <span>
-                同步补充建议标签：
-                {[
-                  ...(draft.suggestedTags ?? []),
-                  ...(draft.suggestedMistakeTags ?? []).map(t => `错因:${t}`),
-                ].join('、')}
-              </span>
-            </label>
-          ) : null}
-        </div>
-      )}
-    </ModalShell>
   )
 }

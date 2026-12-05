@@ -1,21 +1,18 @@
 import { normalizeTimeframe, STATUS_META, type Trade } from '@/data/trades'
 import type { Strategy } from '@/data/strategies'
-import { appendActivity } from '@/lib/activities'
 import { commitSnapshotBatch } from '@/lib/committedPublish'
 import { fmtPrice, fmtR } from '@/lib/format'
-import { syncReviewCaseSourceNotes } from '@/lib/reviewCaseSources'
 import { prepareTradeResultEdit, reopenReviewAfterResultChange } from '@/lib/tradeResult'
 import { resolveTradeResultSource } from '@/lib/tradeTruth'
 import { stopDistanceField } from '@/lib/stopDistance'
 import { getTradeSessionMeta, normalizeSession } from '@/lib/tradeView'
 import { flushStorageBeforeCutover } from '@/storage/cutover'
-import { hasNoteDraft, noteDraftKey } from '@/storage/noteDrafts'
 import { getStorage } from '@/storage/provider'
 import { pickPersisted } from '@/storage/snapshotProjection'
 import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/store/persistedRevision'
 import { appendBoundedHistory, createStoreUndoAction } from '@/store/tradeHistory'
 import { useStore } from '@/store/useStore'
-import { RECORD_ACTION_SAVED, type ReviewGap } from './contracts'
+import type { ReviewGap } from './contracts'
 import { RECORD_REPAIR_LABELS, type RecordRepairField, type RecordRepairIntent } from './recordRepairIntent'
 import { auditRecordReadiness } from './weeklyReadiness'
 import type { AssistantContext } from './conversationEvidence'
@@ -44,7 +41,6 @@ export interface RecordRepairPreview {
   before: Trade
   after: Trade
   changes: RepairChange[]
-  noteAddition?: string
   changesReview: boolean
 }
 
@@ -72,11 +68,7 @@ export function currentRepairGaps(trade: Trade, trades: readonly Trade[]) {
 export function suggestedRepairField(gaps: readonly ReviewGap[]): RecordRepairField {
   if (gaps.some(gap => gap === 'missingStop' || gap === 'invalidPlannedStop')) return 'initialStop'
   if (gaps.includes('missingSession')) return 'session'
-  return 'note'
-}
-
-function toHtml(value: string) {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, '<br>')
+  return 'session'
 }
 
 function decimal(value: string, label: string) {
@@ -124,15 +116,11 @@ function fieldValue(trade: Trade, field: Exclude<RecordRepairField, 'note'>, str
 
 export function planRecordRepair(trade: Trade, session: number, field: RecordRepairField, input: string,
   strategies: readonly Strategy[]): RecordRepairPreview {
+  if (field === 'note') throw new Error('请打开原记录并亲自填写复盘正文。')
   const value = input.trim()
   if (!value) throw new Error(`请填写${RECORD_REPAIR_LABELS[field]}。`)
   let patch: Partial<Trade> = {}
-  if (field === 'note') {
-    if (value.length > 2400) throw new Error('一次最多追加 2400 个字符。')
-    const block = `<p>${toHtml(value)}</p>`
-    if (trade.note.endsWith(block)) throw new Error('这段内容已在复盘正文末尾。')
-    patch = { note: trade.note ? `${trade.note}\n${block}` : block }
-  } else if (field === 'initialStop') {
+  if (field === 'initialStop') {
     patch = stopPatch(trade, value)
   } else if (field === 'stopPips') {
     const distanceField = stopDistanceField(trade.settlement?.symbol ?? trade.symbol)
@@ -158,16 +146,14 @@ export function planRecordRepair(trade: Trade, session: number, field: RecordRep
   const after = reopenReviewAfterResultChange(trade, { ...trade, ...patch })
   const displayPrice = (price?: number | null) => price ? fmtPrice(price) : '未登记'
   const changes: RepairChange[] = []
-  if (field !== 'note') {
-    const beforeValue = fieldValue(trade, field, strategies)
-    const afterValue = fieldValue(after, field, strategies)
-    if (beforeValue !== afterValue) changes.push({ label: RECORD_REPAIR_LABELS[field], before: beforeValue, after: afterValue })
-  }
+  const beforeValue = fieldValue(trade, field, strategies)
+  const afterValue = fieldValue(after, field, strategies)
+  if (beforeValue !== afterValue) changes.push({ label: RECORD_REPAIR_LABELS[field], before: beforeValue, after: afterValue })
   if (trade.stopLoss !== after.stopLoss) changes.push({ label: '登记止损价', before: displayPrice(trade.stopLoss), after: displayPrice(after.stopLoss) })
   if (trade.rMultiple !== after.rMultiple) changes.push({ label: 'R 倍数', before: fmtR(trade.rMultiple), after: fmtR(after.rMultiple) })
   if (trade.status !== after.status) changes.push({ label: '交易结果', before: STATUS_META[trade.status].label, after: STATUS_META[after.status].label })
-  if (field !== 'note' && !changes.length) throw new Error('这个值已经登记。')
-  return { librarySession: session, before: trade, after, changes, noteAddition: field === 'note' ? value : undefined,
+  if (!changes.length) throw new Error('这个值已经登记。')
+  return { librarySession: session, before: trade, after, changes,
     changesReview: trade.reviewStatus !== after.reviewStatus }
 }
 
@@ -181,13 +167,12 @@ export async function saveRecordRepairs(previews: readonly RecordRepairPreview[]
   if (librarySession === undefined || ids.size !== previews.length || previews.some(preview => preview.librarySession !== librarySession)) {
     throw new Error('请重新选择要补录的记录。')
   }
+  if (previews.some(({ before, after }) => {
+    const expected = reopenReviewAfterResultChange(before, { ...after, reviewStatus: before.reviewStatus, reviewedAt: before.reviewedAt })
+    return after.id !== before.id || after.note !== before.note ||
+      after.reviewStatus !== expected.reviewStatus || after.reviewedAt !== expected.reviewedAt
+  })) throw new Error('请打开原记录并亲自填写正文或确认完成复盘。')
   const storage = getStorage()
-  const noteRepairs = previews.filter(preview => preview.noteAddition)
-  const noteDraftExists = () => noteRepairs.some(preview => hasNoteDraft(noteDraftKey('trade', preview.before.id)))
-  const requireCleanNote = () => {
-    if (noteDraftExists()) throw new Error('正文还有编辑待保存。请先保存正文，再重新预览。')
-  }
-  requireCleanNote()
   const result = await commitSnapshotBatch({
     source: 'ReviewAssistant', beforeCommit: flushStorageBeforeCutover, persist: snapshot => storage.saveSnapshot(snapshot),
   }, async writer => {
@@ -197,19 +182,16 @@ export async function saveRecordRepairs(previews: readonly RecordRepairPreview[]
     if (state.librarySession !== librarySession || previews.some(preview => live.get(preview.before.id) !== preview.before)) {
       throw new Error('记录已变化，请重新查看原值和预览。')
     }
-    requireCleanNote()
     if (previews.some(({ before, after }) => before.strategyId !== after.strategyId && !state.strategies.some(item => item.id === after.strategyId))) {
       throw new Error('所选策略已变化，请重新选择。')
     }
-    const after = previews.map(preview => preview.noteAddition
-      ? appendActivity(preview.after, { kind: 'note', timestamp: new Date().toISOString() }) : preview.after)
+    const after = previews.map(preview => preview.after)
     const action = createStoreUndoAction('助手补录与修正', previews.map(preview => preview.before), after)
     const afterById = new Map(after.map(item => [item.id, item]))
-    const updated = state.trades.map(item => afterById.get(item.id) ?? item)
-    const trades = noteRepairs.length ? syncReviewCaseSourceNotes(updated) : updated
+    const trades = state.trades.map(item => afterById.get(item.id) ?? item)
     await writer.commit(pickPersisted({ ...state, trades }, revision.shortcutBindings))
     const latest = capturePersistedStateRevision()
-    if (!hasSamePersistedStateRevision(revision, latest) || noteDraftExists()) {
+    if (!hasSamePersistedStateRevision(revision, latest)) {
       await writer.compensate(pickPersisted(latest.state, latest.shortcutBindings))
       throw new Error('保存期间记录有更新，请重新预览。')
     }
@@ -218,8 +200,5 @@ export async function saveRecordRepairs(previews: readonly RecordRepairPreview[]
     }))
     return { result: { saved: previews.length, actionId: action?.actionId } }
   })
-  if (typeof window !== 'undefined') {
-    for (const { before } of noteRepairs) window.dispatchEvent(new CustomEvent(RECORD_ACTION_SAVED, { detail: before.id }))
-  }
   return result
 }

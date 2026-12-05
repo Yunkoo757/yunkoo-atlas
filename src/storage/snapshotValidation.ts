@@ -521,6 +521,10 @@ function isWeeklyReview(value: unknown): boolean {
     !isEnumMember(WEEKLY_COMMITMENT_RESULTS, value.previousCommitmentResult)
   ) return false
   if (value.previousCommitment !== undefined && !isWeeklyPreviousCommitment(value.previousCommitment)) return false
+  const summary = value.reconciliationSummary
+  if (summary !== undefined && (!isRecord(summary) ||
+    !['matched', 'pending', 'saved'].every(key => typeof summary[key] === 'number' &&
+      Number.isSafeInteger(summary[key]) && Number(summary[key]) >= 0))) return false
   if (value.completedAt !== null && typeof value.completedAt !== 'string') return false
   if (value.metricsSnapshot !== null && !isWeeklyReviewMetrics(value.metricsSnapshot)) return false
   if (value.evidenceSnapshot !== undefined && !isWeeklyReviewEvidenceSnapshot(value.evidenceSnapshot)) return false

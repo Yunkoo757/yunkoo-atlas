@@ -9,7 +9,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import type { Trade } from '@/data/trades'
 import { ICON_SM } from '@/icons/iconSize'
 import type {
-  AssistantNoteDraftProposal, AssistantWorkbenchProposal, RichReviewAnswer,
+  RichReviewAnswer,
 } from './agentContracts'
 import type { AssistantTurn, ChosenAction, RequestStatus } from './useAssistantConversation'
 import { AssistantRecordList } from './AssistantRecordList'
@@ -18,37 +18,65 @@ import { repairRows, type RecordRepairRequest } from './recordRepair'
 import { automaticRepairRows } from './automaticRepair'
 import { AssistantAutofillReceipt } from './AssistantAutofillReceipt'
 import {
-  AssistantActionPlanCard, AssistantMetricChartCard, AssistantNoteDraftCard, AssistantWorkbenchCard,
+  AssistantActionPlanCard, AssistantMetricChartCard,
 } from './AssistantRichCards'
 import type { AgentExecutionReceipt } from './agentActionPlan'
+import { assistantLinksForAnswer, legacyAssistantReference, type AssistantNavigationData, type ResolvedAssistantLink } from './assistantNavigation'
 
-const INLINE_TOKEN_RE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\b(?:TRD|CAS|BT|BKT)-\d+\b)/gi
 type ReferenceLink = (target: Trade) => Pick<LinkProps, 'to' | 'state' | 'onClick'>
+type InternalLink = (href: string) => Pick<LinkProps, 'to' | 'onClick'>
 
-function TradeRefPill({ token, target, referenceLink }: { token: string; target: Trade; referenceLink: ReferenceLink }) {
-  const label = `打开${target.tradeKind === 'case' ? '案例' : '交易详情'} ${target.ref}`
-
+function ReferencePill({ token, label, link, wide = false }: {
+  token: string
+  label: string
+  link: Pick<LinkProps, 'to' | 'state' | 'onClick'>
+  wide?: boolean
+}) {
   return (
     <Tooltip label={label} content={label} asChild>
-      <Link {...referenceLink(target)} className="assistant-ref-pill" aria-label={token === target.ref ? label : `${token}，${label}`}>
-        {token}<ArrowUpRight size={ICON_SM} aria-hidden />
+      <Link {...link} className={'assistant-ref-pill' + (wide ? ' assistant-ref-pill-title' : '')} aria-label={label}>
+        {wide ? <span>{token}</span> : token}<ArrowUpRight size={ICON_SM} aria-hidden />
       </Link>
     </Tooltip>
   )
 }
 
-function inlineRichText(text: string, targetByRef: ReadonlyMap<string, Trade>, referenceLink: ReferenceLink): React.ReactNode[] {
-  return text.split(INLINE_TOKEN_RE).filter(Boolean).map((part, index) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return <strong key={index}>{inlineRichText(part.slice(2, -2), targetByRef, referenceLink)}</strong>
-    }
+function TradeRefPill({ token, target, referenceLink }: { token: string; target: Trade; referenceLink: ReferenceLink }) {
+  const label = `打开${target.tradeKind === 'case' ? '案例' : '交易详情'} ${target.ref}`
+  return <ReferencePill token={token} label={token === target.ref ? label : `${token}，${label}`} link={referenceLink(target)} />
+}
+
+function NavigationRefPill({ token, target, internalLink }: { token: string; target: ResolvedAssistantLink; internalLink: InternalLink }) {
+  if (!target.href) return <>{token}（已不可用）</>
+  return <ReferencePill token={token} label={`打开 ${target.label}`} link={internalLink(target.href)} wide />
+}
+
+function createInlineReader(
+  trades: ReadonlyMap<string, Trade>, links: ReadonlyMap<string, ResolvedAssistantLink>,
+  referenceLink: ReferenceLink, internalLink: InternalLink,
+) {
+  const byToken = new Map([...links].map(([token, target]) => [token.toUpperCase(), target]))
+  const escaped = [...new Set([...trades.keys(), ...links.keys()])].sort((left, right) => right.length - left.length)
+    .map(token => {
+      const pattern = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return /^[\w-]+$/.test(token) ? `(?<![\\w-])${pattern}(?![\\w-])` : pattern
+    })
+  const matcher = new RegExp('(' + ['\\*\\*[^*\\n]+\\*\\*', '`[^`\\n]+`', '\\[\\[REF\\d+\\]\\]', ...escaped].join('|') + ')', 'gi')
+
+  const read = (text: string): React.ReactNode[] => text.split(matcher).filter(Boolean).map((part, index) => {
+    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{read(part.slice(2, -2))}</strong>
     const code = part.startsWith('`') && part.endsWith('`') ? part.slice(1, -1) : null
     const token = (code ?? part).toUpperCase()
-    const target = targetByRef.get(token)
-    if (target) return <TradeRefPill key={index} token={token} target={target} referenceLink={referenceLink} />
+    const trade = trades.get(token)
+    if (trade) return <TradeRefPill key={index} token={code ?? part} target={trade} referenceLink={referenceLink} />
+    const destination = byToken.get(token)
+    if (destination) return <NavigationRefPill key={index} token={token.startsWith('[[') ? destination.label : code ?? part}
+      target={destination} internalLink={internalLink} />
+    if (/^\[\[REF\d+\]\]$/.test(token)) return '引用待核对'
     if (code !== null) return <code className="assistant-inline-code" key={index}>{code}</code>
     return part
   })
+  return read
 }
 
 type RenderedBlock =
@@ -114,19 +142,23 @@ function formatTurnCopyText(turn: AssistantTurn, masked: boolean): string {
   const sections = turn.answer.blocks.map(block => {
     const lines: string[] = []
     if (block.title) lines.push(block.title)
+    const source = block.sourceRef && turn.context.tradesByAlias[block.sourceRef]
+    if (source) lines.push('来源 · ' + source.ref)
     if (block.text) lines.push(block.text)
     if (block.facts?.length) {
       lines.push(block.facts.map(fact => `${fact.label}：${fact.private && masked ? '••••' : fact.value}`).join(' | '))
     }
     return lines.join('\n')
   })
-  return sections.filter(Boolean).join('\n\n')
+  const labels = new Map((turn.answer as RichReviewAnswer).rich?.navigation?.map(item => [item.token, item.label]))
+  return sections.filter(Boolean).join('\n\n').replace(/\[\[(REF\d+)\]\]/gi, (_, token: string) =>
+    labels.get(token.toUpperCase()) ?? '引用待核对')
 }
 
 export function AssistantThread({
-  turns, chosen, waitingStatus, masked, applying, canAskAi, allTrades, referenceLink, expandedEvidence,
+  turns, chosen, waitingStatus, masked, applying, canAskAi, allTrades, referenceLink, internalLink, navigationData, expandedEvidence,
   onToggleEvidence, onEvidence, onReviewTrade, onDraft, onSendFollowUp, onRepair, onConfirmAutofill,
-  onRegenerate, onPromoteToAi, onCancel, onApplyWorkbench, onOpenNoteDraft,
+  onRegenerate, onPromoteToAi, onCancel,
   onExecuteActionPlan, onUndoActionPlan, onNavigateTradeId, onNavigateQuickNotes,
 }: {
   turns: AssistantTurn[]
@@ -137,6 +169,8 @@ export function AssistantThread({
   canAskAi: boolean
   allTrades: readonly Trade[]
   referenceLink: ReferenceLink
+  internalLink: InternalLink
+  navigationData: AssistantNavigationData
   expandedEvidence: ReadonlySet<string>
   onToggleEvidence(id: string, open: boolean): void
   onEvidence(trade: Trade, stopLineAt?: string | null): void
@@ -148,12 +182,10 @@ export function AssistantThread({
   onRegenerate(turn: AssistantTurn): void
   onPromoteToAi(turn: AssistantTurn): void
   onCancel(): void
-  onApplyWorkbench(proposal: AssistantWorkbenchProposal): void
-  onOpenNoteDraft(draft: AssistantNoteDraftProposal): void
   onExecuteActionPlan(turn: AssistantTurn, selectedIds: string[]): Promise<void>
   onUndoActionPlan(turn: AssistantTurn, receipt: AgentExecutionReceipt): Promise<void>
   onNavigateTradeId(tradeId: string): void
-  onNavigateQuickNotes(): void
+  onNavigateQuickNotes(noteId: string): void
 }) {
   const latest = useRef<HTMLLIElement>(null)
   const end = useRef<HTMLLIElement>(null)
@@ -205,9 +237,15 @@ export function AssistantThread({
       const isRegeneratingThis = waitingStatus?.attempt.replaceTurnId === turn.id
       const richAnswer = turn.answer as RichReviewAnswer
       const rich = richAnswer.rich
+      const answerText = turn.answer.blocks.map(block => [block.title, block.text, ...(block.facts?.map(fact => fact.label) ?? [])].join(' ')).join('\n')
+      const legacy = rich?.workbenchProposal && legacyAssistantReference(rich.workbenchProposal, answerText, navigationData)
+      const inlineNavigation = assistantLinksForAnswer([...(rich?.navigation ?? []), ...(legacy ? [legacy] : [])], answerText, navigationData)
       const refs = [...new Set(turn.answer.blocks.flatMap(block => block.evidence))]
       const { topic, scope, refs: requested } = turn.plan
-      const actions = scope.kind === 'workbench' ? [] : turn.answer.actions
+      const reviewRecord = turn.answer.reviewRecord
+      const reviewOriginal = reviewRecord && turn.context.tradesByAlias[reviewRecord.original]
+      const reviewTitle = reviewRecord?.state === 'supplement' ? '证据补充' : reviewRecord ? '待补复盘正文' : undefined
+      const actions = scope.kind === 'week' ? turn.answer.actions : []
       const evidence = [...new Set([...refs, ...(turn.answer.relatedEvidence ?? []), ...actions.flatMap(action => action.evidence)])]
       const leadRecord = refs.map(ref => turn.context.tradesByAlias[ref]).find(Boolean)
       const followUps = turn.answer.followUps?.length ? turn.answer.followUps : leadRecord
@@ -220,7 +258,8 @@ export function AssistantThread({
         : turn.readinessFilter || topic.kind === 'repair' || stopRepair
           ? repairRows(turn.context, stopRepair && !requested.length ? missingStopRefs : requested,
             topic.kind === 'repair', turn.readinessFilter) : []
-      const repair = rows.length && !(topic.kind === 'repair' && turn.autofill) && !turn.pendingAutofill?.length ? {
+      const repair = !reviewRecord && !['note', 'screenshots'].includes(turn.readinessFilter ?? '') &&
+        !(topic.kind === 'repair' && topic.intent.field === 'note') && rows.length && !(topic.kind === 'repair' && turn.autofill) && !turn.pendingAutofill?.length ? {
         rows,
         librarySession: scope.kind === 'week' ? scope.target.librarySession : scope.librarySession,
         intent: topic.kind === 'repair' ? topic.intent
@@ -230,7 +269,7 @@ export function AssistantThread({
           : turn.readinessFilter === 'note' || turn.readinessFilter === 'screenshots' ? { field: 'note' as const, targetText: turn.question }
           : undefined,
       } : null
-      const showFollowUps = isLast && !waitingStatus && followUps.length > 0
+      const showFollowUps = !reviewRecord && isLast && !waitingStatus && followUps.length > 0
       const draftLabel = chosen?.turnId === turn.id ? '继续编辑草稿'
         : turn.answer.actions.length > 1 ? `查看 ${turn.answer.actions.length} 份行动草稿` : '查看行动草稿'
       const openTradeEvidence = (trade: Trade) => {
@@ -244,10 +283,10 @@ export function AssistantThread({
         ) : <>
           {turn.autofill && <AssistantAutofillReceipt receipt={turn.autofill} />}
           <section className="assistant-answer"
-            aria-label={turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答'}>
+            aria-label={reviewTitle ?? (turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答')}>
             <div className="assistant-answer-reading">
               <header className="assistant-answer-header">
-                <h3>{turn.source === 'atlas' ? '核对结果' : '诊断结论'}</h3>
+                <h3>{reviewTitle ?? (turn.source === 'atlas' ? '核对结果' : '诊断结论')}</h3>
                 <div className="assistant-answer-meta-bar">
                   <p className="assistant-answer-source">
                     <span>{turn.source === 'atlas' ? 'Atlas 核算'
@@ -259,7 +298,7 @@ export function AssistantThread({
                     {turn.scopeHint && <span>{turn.scopeHint}</span>}
                   </p>
                   <div className="assistant-answer-tools">
-                    {turn.source === 'atlas' && canAskAi && !waitingStatus && (
+                    {!reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' && turn.source === 'atlas' && canAskAi && !waitingStatus && (
                       <IconButton size="sm" label="改用 AI Agent 处理此问题" tooltip="改用 AI 处理"
                         onClick={() => onPromoteToAi(turn)}>
                         <Sparkles size={ICON_SM} aria-hidden />
@@ -293,28 +332,43 @@ export function AssistantThread({
                     const target = cited && targetById.get(cited.id)
                     if (target) blockTargets.set(cited.ref.toUpperCase(), target)
                   }
+                  const source = block.sourceRef && turn.context.tradesByAlias[block.sourceRef]
+                  const inline = createInlineReader(blockTargets, inlineNavigation.links, referenceLink, internalLink)
                   return <div className="assistant-answer-block" key={index} data-text-selectable="true">
-                    {block.title && <h4 className="assistant-answer-title">{inlineRichText(block.title, blockTargets, referenceLink)}</h4>}
+                    {block.title && <h4 className="assistant-answer-title">
+                      {inline(block.title)}
+                      {source && <> <TradeRefPill token={source.ref} target={source} referenceLink={referenceLink} /></>}
+                    </h4>}
                     {parseReadingBlocks(block.text).map((item, idx) => {
                       if (item.kind === 'ul') {
                         return <ul className="assistant-answer-list" key={idx}>
-                          {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, blockTargets, referenceLink)}</li>)}
+                          {item.items.map((entry, i) => <li key={i}>{inline(entry)}</li>)}
                         </ul>
                       }
                       if (item.kind === 'ol') {
                         return <ol className="assistant-answer-list" key={idx}>
-                          {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, blockTargets, referenceLink)}</li>)}
+                          {item.items.map((entry, i) => <li key={i}>{inline(entry)}</li>)}
                         </ol>
                       }
-                      return <p key={idx}>{inlineRichText(item.text, blockTargets, referenceLink)}</p>
+                      return <p key={idx}>{inline(item.text)}</p>
                     })}
                     {block.facts?.length ? <dl className="assistant-facts">
                       {block.facts.map((fact, index) => <div key={index}>
-                        <dt>{inlineRichText(fact.label, blockTargets, referenceLink)}</dt><dd>{fact.private && masked ? '••••' : fact.value}</dd>
+                        <dt>{inline(fact.label)}</dt><dd>{fact.private && masked ? '••••' : fact.value}</dd>
                       </div>)}
                     </dl> : null}
                   </div>
                 })}
+                {inlineNavigation.requested.length > 0 && <p className="assistant-inline-destinations">
+                  {inlineNavigation.requested.map(target => <NavigationRefPill key={target.href} token={target.label}
+                    target={target} internalLink={internalLink} />)}
+                </p>}
+                {reviewRecord && reviewRecord.state !== 'supplement' && reviewOriginal && (
+                  <p><Link className="assistant-ref-pill" {...referenceLink(reviewOriginal)}>
+                    {reviewOriginal.tradeKind === 'case' ? '打开案例' : '打开原交易'} {reviewOriginal.ref}
+                    <ArrowUpRight size={ICON_SM} aria-hidden />
+                  </Link></p>
+                )}
               </div>
             </div>
             {rich?.charts?.map((chart, idx) => (
@@ -357,12 +411,10 @@ export function AssistantThread({
             {turn.readinessFilter && <AssistantReadinessPanel context={turn.context} filter={turn.readinessFilter}
               open={expandedEvidence.has(`readiness:${turn.id}`)}
               onToggle={open => onToggleEvidence(`readiness:${turn.id}`, open)} onTrade={onReviewTrade} />}
-            <References refs={evidence} records={turn.context.tradesByAlias}
+            {!reviewRecord && <References refs={evidence} records={turn.context.tradesByAlias}
               open={expandedEvidence.has(turn.id)} onToggle={open => onToggleEvidence(turn.id, open)}
-              onEvidence={openTradeEvidence} />
-            {(rich?.noteDraft || rich?.workbenchProposal || repair || hasActions || showFollowUps) && <footer className="assistant-answer-footer">
-              {rich?.noteDraft && <AssistantNoteDraftCard draft={rich.noteDraft} onOpen={onOpenNoteDraft} />}
-              {rich?.workbenchProposal && <AssistantWorkbenchCard proposal={rich.workbenchProposal} onApply={onApplyWorkbench} />}
+              onEvidence={openTradeEvidence} />}
+            {(repair || hasActions || showFollowUps) && <footer className="assistant-answer-footer">
               {repair && <div className="assistant-draft-entry">
                 <h4><PencilLine size={ICON_SM} aria-hidden />{repair.rows.length} 条可核对</h4>
                 <Button size="sm" variant="bordered" onClick={event => onRepair(repair, event.currentTarget)}>

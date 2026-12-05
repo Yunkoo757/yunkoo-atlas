@@ -5,9 +5,11 @@ import type { Trade } from '@/data/trades'
 import type { WeeklyReview } from '@/data/weeklyReviews'
 import { useStore } from '@/store/useStore'
 import { executeAssistantTool, type ToolExecutionEnv, type ToolExecutionSideEffects } from './assistantTools'
-import { executeAgentActionPlan, undoAgentActionPlan } from './agentActionPlan'
+import { executeAgentActionPlan, undoAgentActionPlan, type AgentActionItem, type AgentActionPayload } from './agentActionPlan'
 import { runReviewAgentLoop } from './agentLoop'
-import type { AssistantContext } from './conversationEvidence'
+import { buildAssistantContext, type AssistantContext } from './conversationEvidence'
+import { resolveAssistantDestination } from './assistantNavigation'
+import { buildManualReviewAnswer, requestedManualReview } from './manualReviewEvidence'
 import type { RichReviewAnswer } from './agentContracts'
 
 const strategies: Strategy[] = [
@@ -134,10 +136,15 @@ export function testToolsQueryBeyond36ComputeChartsVerifyCommitmentsAndProposeDr
   assert(meta.tagPresets.includes('顺势'))
   assert(meta.mistakeTagPresets.includes('提前进场'))
 
-  executeAssistantTool('control_workspace', JSON.stringify({ label: '查看亏损单', page: 'list', status: 'loss' }), env, effects)
-  assert.equal(effects.workbenchProposal?.path, '/list')
-  assert.equal(effects.workbenchProposal?.search, '?status=loss')
-  assert.equal(effects.workbenchProposal?.matchedCount, 14)
+  const route = JSON.parse(executeAssistantTool('control_workspace', JSON.stringify({
+    label: '查看亏损单', target: 'trades', status: 'loss', strategyName: '导航1', period: 'this-week',
+  }), env, effects))
+  const ref = effects.navigation!.find(item => item.token === route.reference)!
+  const href = resolveAssistantDestination(ref.destination, env)!.href!
+  assert.equal(href.split('?')[0], '/list')
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(href.split('?')[1])), {
+    status: 'loss', strategyId: 's1', period: 'this-week',
+  })
 
   // Self-correction hint when strategy name doesn't exist
   const badStrat = JSON.parse(executeAssistantTool('plan_update_trades', JSON.stringify({
@@ -161,16 +168,11 @@ export function testToolsQueryBeyond36ComputeChartsVerifyCommitmentsAndProposeDr
     status: 'missed',
     strategyName: '导航1',
     missReason: 'hesitation',
-    noteMarkdown: '- 犹豫错过入场点',
   }), env, effects))
   assert.equal(created.ok, true)
 
   const wr = JSON.parse(executeAssistantTool('plan_fill_weekly_review', JSON.stringify({
     weekStart: '2026-12-01',
-    executionScore: 4,
-    riskScore: 5,
-    emotionScore: 4,
-    contentMarkdown: '### 本周总结\n- 严格执行停做线',
     commitmentText: '伦敦盘前 15 分钟不做逆势单',
     commitmentCriteria: '逆势单笔数为 0',
   }), env, effects))
@@ -249,7 +251,6 @@ export async function testExecuteAndUndoAgentActionPlanRestoresStoreState() {
       status: 'missed',
       strategyName: '导航1',
       missReason: 'hesitation',
-      noteMarkdown: '- 犹豫错过',
     }), localEnv, effects)
     executeAssistantTool('plan_create_quick_note', JSON.stringify({
       title: '测试随记',
@@ -258,10 +259,8 @@ export async function testExecuteAndUndoAgentActionPlanRestoresStoreState() {
     }), localEnv, effects)
     executeAssistantTool('plan_fill_weekly_review', JSON.stringify({
       weekStart: '2026-12-01',
-      executionScore: 4,
       commitmentText: '只做顺势',
       commitmentCriteria: '逆势为 0',
-      contentMarkdown: '### 本周总结\n- 表现稳定',
     }), localEnv, effects)
 
     const plan = { id: 'plan-test-1', librarySession: 7, items: effects.actionItems }
@@ -281,7 +280,8 @@ export async function testExecuteAndUndoAgentActionPlanRestoresStoreState() {
     assert.equal(after.trades.length, 3)
     assert.equal(after.quickNotes.length, 1)
     assert.equal(after.weeklyReviews.length, 1)
-    assert.equal(after.weeklyReviews[0].executionScore, 4)
+    assert.equal(after.weeklyReviews[0].executionScore, null)
+    assert.equal(after.weeklyReviews[0].contentHtml, '')
 
     useStore.getState().updateNote('t-1', '<p>执行后补记。</p>')
     useStore.getState().setTags('t-2', ['用户后来修改的标签'])
@@ -441,5 +441,83 @@ export async function testAgentLoopExecutesMultiStepToolsAndAutoLightPolicy() {
       quickNotes: prevSnapshot.quickNotes,
       starredIds: prevSnapshot.starredIds,
     })
+  }
+}
+
+export async function testLegacyProtectedReviewActionsAreRejectedBeforeAnyWrite() {
+  const original = useStore.getState()
+  const seed = makeTrade(1)
+  useStore.setState({ trades: [seed], weeklyReviews, librarySession: 7 })
+  const blocked: AgentActionPayload[] = [
+    { kind: 'append_trade_note', tradeId: seed.id, tradeRef: seed.ref, noteMarkdown: '杜撰正文' },
+    { kind: 'update_trades', tradeIds: [seed.id], tradeRefs: [seed.ref], patch: { reviewStatus: 'reviewed' } },
+    { kind: 'update_trades', tradeIds: [seed.id], tradeRefs: [seed.ref], patch: { reviewStatus: 'focus' } },
+    { kind: 'create_trade', symbol: 'EURUSD', side: 'short', status: 'missed', strategyId: 's1', noteMarkdown: '杜撰正文' },
+    { kind: 'create_case', sourceTradeId: seed.id, sourceRef: seed.ref, title: '案例', noteMarkdown: '杜撰案例正文' },
+    ...(['contentMarkdown', 'executionScore', 'riskScore', 'emotionScore', 'mistakeTags'] as const).map(field => ({
+      kind: 'fill_weekly_review' as const, weekStart: '2026-11-23', stageId: 'stage-1',
+      [field]: field === 'contentMarkdown' ? '杜撰周判断' : field === 'mistakeTags' ? ['杜撰归因'] : 4,
+    })),
+  ]
+  const allowed: AgentActionItem = {
+    id: 'allowed', risk: 'L1', title: '补标签', summary: '', diffs: [],
+    payload: { kind: 'update_trades', tradeRefs: [seed.ref], tradeIds: [seed.id], patch: { addTags: ['可独立执行'] } },
+  }
+  try {
+    for (const payload of blocked) {
+      const plan = JSON.parse(JSON.stringify({ id: 'historical', librarySession: 7,
+        items: [allowed, { id: 'old', risk: 'L1', title: '旧计划', summary: '', diffs: [], payload }] }))
+      await assert.rejects(executeAgentActionPlan(plan, ['allowed', 'old'], { autoExecuted: true }), /由你填写/)
+      assert.equal(useStore.getState().trades[0], seed)
+      assert.equal(useStore.getState().weeklyReviews, weeklyReviews)
+    }
+    const effects = emptySideEffects()
+    for (const [name, args] of [
+      ['plan_update_trades', { refs: [seed.ref], reviewStatus: 'focus' }],
+      ['plan_fill_weekly_review', { executionScore: 5, commitmentText: '可独立建议' }],
+      ['plan_append_trade_note', { ref: seed.ref, noteMarkdown: '杜撰正文' }],
+      ['propose_note_draft', { ref: seed.ref, kind: 'review-case', noteMarkdown: '杜撰正文' }],
+    ] as const) {
+      const response = JSON.parse(executeAssistantTool(name, JSON.stringify(args), env, effects))
+      assert.match(response.error, /由你填写/)
+    }
+    assert.equal(effects.actionItems.length, 0)
+    await executeAgentActionPlan({ id: 'allowed', librarySession: 7, items: [allowed] }, ['allowed'])
+    assert(useStore.getState().trades[0].tags.includes('可独立执行'))
+    assert.equal(useStore.getState().trades[0].note, seed.note)
+  } finally {
+    useStore.setState(original, true)
+  }
+}
+
+export function testManualReviewOnlyRemindsForEmptyOrScreenshotRecordsAndKeepsSourcesForWrittenNotes() {
+  const execute = makeTrade(20, { note: '<p>本人记录的判断。</p>', settlement: {
+    source: 'oanda', symbol: 'EURUSD', currency: 'USD', net: 120, gross: 122, commission: 2, executions: [],
+  } })
+  const linked = makeTrade(21, { tradeKind: 'case', sourceTradeId: execute.id, ref: 'CAS-21' })
+  const scope = { kind: 'record' as const, tradeId: execute.id, librarySession: 7 }
+  const question = '帮我复盘 TRD-20。'
+  const plan = { question, scope, topic: { kind: 'general' as const, question }, refs: [execute.ref],
+    symbols: [], facets: { strategyIds: [], sessions: [] } }
+  assert.equal(requestedManualReview(plan), 'note')
+  assert.equal(requestedManualReview({ ...plan, question: '对照相似案例' }), undefined)
+  for (const [note, state] of [['', 'missing'], ['<img src="journal-asset://chart">', 'screenshots'],
+    ['<p>HTF 背景：</p><p>复盘结论：</p>', 'missing'], [execute.note, 'supplement']] as const) {
+    const source = { ...execute, note }
+    const records = [source, linked]
+    const context = buildAssistantContext(scope, records, '2026-12-05', 0, null, new Map([['s1', '导航1']]))!
+    const result = buildManualReviewAnswer(context, records, 'note')
+    assert.equal(result.answer.reviewRecord?.state, state)
+    assert.deepEqual(result.answer.actions, [])
+    if (state === 'supplement') {
+      const broker = result.answer.blocks.find(block => block.title === 'OANDA 券商账单')!
+      assert.equal(result.context.tradesByAlias[broker.sourceRef!].id, execute.id)
+      const related = result.answer.blocks.find(block => block.title === '关联案例')!
+      assert.equal(result.context.tradesByAlias[related.sourceRef!].id, linked.id)
+    } else {
+      assert.equal(result.answer.blocks.length, 1)
+      assert.equal(result.answer.blocks[0].facts, undefined)
+      assert.equal(result.context.tradesByAlias[result.answer.reviewRecord!.original].id, execute.id)
+    }
   }
 }

@@ -99,7 +99,9 @@ export function loadPersistedConversations(libraryKey: string): Record<string, P
         scopeLabel: typeof candidate.scopeLabel === 'string' && candidate.scopeLabel ? candidate.scopeLabel : '历史对话',
         scope: candidate.scope,
         updatedAt: typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) ? candidate.updatedAt : Date.now(),
-        turns: candidate.turns.slice(-MAX_TURNS_PER_SCOPE),
+        turns: candidate.turns.slice(-MAX_TURNS_PER_SCOPE).map(turn => ({
+          ...turn, answer: stripNonSerializableAnswer(turn.answer),
+        })),
         chosen: candidate.chosen ?? null,
         ...(typeof candidate.followUpRef === 'string' ? { followUpRef: candidate.followUpRef } : {}),
       }

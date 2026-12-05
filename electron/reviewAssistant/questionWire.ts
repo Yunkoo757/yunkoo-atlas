@@ -1,6 +1,6 @@
 import {
   REVIEW_ACTION_LIMIT, REVIEW_CONTEXT_LIMIT, REVIEW_HISTORY_LIMIT, REVIEW_QUESTION_LIMIT,
-  REENTRY_WINDOW_MINUTES, REVIEW_GAP_KEYS, questionRecordRefs, type ReviewAnswer, type ReviewEvidenceItem, type ReviewGap,
+  REENTRY_WINDOW_MINUTES, REVIEW_GAP_KEYS, questionRecordRefs, requestedRecordRefs, type ReviewAnswer, type ReviewEvidenceItem, type ReviewGap,
   type ReviewPriceEvidence, type ReviewQuestion,
 } from '../../src/features/reviewAssistant/contracts'
 import { REVIEW_JOURNAL_FIELD_LABELS } from '../../src/features/reviewAssistant/journalFieldsContract'
@@ -130,9 +130,9 @@ export function readReviewAnswer(
       const content = field(text, 2400)
       const blockRefs = refs(evidence)
       if (refByDisplayRef?.size) {
-        const mentioned = `${heading} ${content}`.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []
+        const mentioned = requestedRecordRefs(`${heading} ${content}`)
         for (const token of mentioned) {
-          const mapped = refByDisplayRef.get(token.toUpperCase())
+          const mapped = refByDisplayRef.get(token)
           if (mapped && allowed.has(mapped) && !blockRefs.includes(mapped) && blockRefs.length < 12) {
             blockRefs.push(mapped)
           }

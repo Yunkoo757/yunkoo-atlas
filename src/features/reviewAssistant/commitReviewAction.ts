@@ -1,4 +1,4 @@
-import { createWeeklyReview, weekEndFor, type WeeklyReview } from '@/data/weeklyReviews'
+import { createWeeklyReview, weekEndFor, type WeeklyReview, type WeeklyReconciliationSummary } from '@/data/weeklyReviews'
 import { commitSnapshotBatch } from '@/lib/committedPublish'
 import { stageContainsWeeklyReviewPeriod } from '@/lib/weeklyReviewPeriod'
 import { flushStorageBeforeCutover } from '@/storage/cutover'
@@ -8,6 +8,7 @@ import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/
 import { useStore } from '@/store/useStore'
 import { REVIEW_ACTION_LIMIT, type ReviewActionDraft } from './contracts'
 import type { ReviewAssistantTarget } from './reviewTarget'
+import { weekendReviewAction } from './weekendReview'
 
 export const REVIEW_ACTION_DRAFT_LIMIT = REVIEW_ACTION_LIMIT
 export interface ReviewActionPreview {
@@ -20,13 +21,14 @@ export interface ReviewActionPreview {
 }
 
 type ReviewActionState = Pick<ReturnType<typeof useStore.getState>, 'librarySession' | 'weeklyReviews' | 'liveStages'>
-type WeekendFields = Pick<WeeklyReview, 'contentHtml' | 'commitmentText' | 'commitmentCriteria'>
+type ReviewFields = Pick<WeeklyReview, 'reconciliationSummary' | 'commitmentText' | 'commitmentCriteria'>
 
-export interface WeekendReviewPreview {
+export interface ReconciliationSummaryPreview {
   target: ReviewAssistantTarget
   reportTrades: ReturnType<typeof useStore.getState>['trades']
-  before: WeekendFields
-  after: WeekendFields
+  previousSummary?: WeeklyReconciliationSummary
+  summary: WeeklyReconciliationSummary
+  action?: ReviewActionDraft
 }
 
 function getOwnedReview(state: ReviewActionState, target: ReviewAssistantTarget): WeeklyReview | undefined {
@@ -74,7 +76,7 @@ export function previewReviewAction(state: ReviewActionState, target: ReviewAssi
 
 async function writeReviewPatch(target: ReviewAssistantTarget, patch: (
   state: ReturnType<typeof useStore.getState>, current: WeeklyReview | undefined,
-) => Partial<WeekendFields>): Promise<string> {
+) => Partial<ReviewFields>): Promise<string> {
   const storage = getStorage()
   const { id } = await commitSnapshotBatch({
     source: 'ReviewAssistant', beforeCommit: flushStorageBeforeCutover, persist: snapshot => storage.saveSnapshot(snapshot),
@@ -113,14 +115,21 @@ function writeReviewAction(
   })
 }
 
-export function saveWeekendReviewDraft({ target, reportTrades, before, after }: WeekendReviewPreview): Promise<string> {
+export function saveReconciliationSummary(preview: ReconciliationSummaryPreview, adoptAction: boolean): Promise<string> {
+  const { target, reportTrades, previousSummary, summary, action } = preview
   return writeReviewPatch(target, (state, current) => {
     if (current?.status === 'completed' || state.trades !== reportTrades ||
-      (current?.contentHtml ?? '') !== before.contentHtml ||
-      (current?.commitmentText ?? '') !== before.commitmentText || (current?.commitmentCriteria ?? '') !== before.commitmentCriteria) {
-      throw new Error('交易或周复盘内容已变化，请重新核对账单和草稿。')
+      current?.reconciliationSummary !== previousSummary) {
+      throw new Error('交易或账单摘要已变化，请重新核对。')
     }
-    return { contentHtml: after.contentHtml, commitmentText: after.commitmentText, commitmentCriteria: after.commitmentCriteria }
+    const suggestion = adoptAction && weekendReviewAction(current)
+    if (adoptAction && (!action || !suggestion || !sameFields(suggestion, action))) {
+      throw new Error('下周行动已变化，请重新查看预览。')
+    }
+    return {
+      reconciliationSummary: summary,
+      ...(suggestion ? { commitmentText: suggestion.action, commitmentCriteria: suggestion.criteria } : {}),
+    }
   })
 }
 

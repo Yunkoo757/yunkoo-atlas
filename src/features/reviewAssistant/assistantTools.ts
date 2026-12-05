@@ -1,7 +1,8 @@
 import type { QuickNote } from '@/data/quickNotes'
 import { textFromQuickNoteHtml } from '@/data/quickNotes'
+import { quickNoteMatches } from '@/lib/quickNoteSearch'
 import type { Strategy } from '@/data/strategies'
-import { MISS_REASON_META, type Conviction, type MissReason, type ReviewStatus, type Trade } from '@/data/trades'
+import { MISS_REASON_META, type Conviction, type MissReason, type Trade } from '@/data/trades'
 import { formatWeeklyReviewRange, weekStartFor, type WeeklyReview } from '@/data/weeklyReviews'
 import type { BacktestProject } from '@/lib/backtestProjects'
 import { resolveTradeCashCurrencyFact } from '@/lib/cashCurrency'
@@ -15,15 +16,19 @@ import { resolveTradeTruth } from '@/lib/tradeTruth'
 import { getTradeSessionMeta, normalizeSession } from '@/lib/tradeView'
 import type { LegacyCashCurrencyAssumption } from '@/storage/types'
 import type {
-  AgentToolDef, AssistantMetricBarItem, AssistantMetricChart, AssistantNoteDraftProposal, AssistantWorkbenchProposal,
+  AgentToolDef, AssistantMetricBarItem, AssistantMetricChart,
 } from './agentContracts'
-import type { AgentActionDiffLine, AgentActionItem } from './agentActionPlan'
+import { MANUAL_REVIEW_MESSAGE, type AgentActionDiffLine, type AgentActionItem } from './agentActionPlan'
 import { journalFacts } from './journalFacts'
 import { tradePositionEvidence } from './positionEvidence'
 import { tradePriceEvidence } from './priceEvidence'
 import { recordedReentryTimes } from './reentryDiagnosis'
 import { extractTradeAssetIds } from './tradeImageEvidence'
 import { verifyRecentCommitments } from './traderMemory'
+import {
+  ASSISTANT_MODULES, assistantModule, moduleTitle, registerAssistantReference, weeklyReferenceLabel,
+  type AssistantDestination, type AssistantNavigationReference,
+} from './assistantNavigation'
 
 export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
   // —— L0 只读查库与探索 ——
@@ -136,18 +141,19 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'control_workspace',
-      description: '生成一键跳转与筛选控制按钮，让用户一键打开交易日志/看板/案例库/周复盘/统计分析/随记并应用指定筛选条件。',
+      description: '准备 Atlas 正文引用。已有随记、周复盘、回测项目或策略优先传工具返回的 reference；模块传 target。用返回的 [[REF编号]] 嵌入正文。',
       parameters: {
         type: 'object',
         properties: {
-          label: { type: 'string', description: '按钮文案，如「查看本周亏损单」' },
-          target: { type: 'string', enum: ['trades', 'board', 'cases', 'weekly-review', 'dashboard', 'quick-notes'] },
+          label: { type: 'string', description: '筛选目标的简短名称，如「本周亏损单」' },
+          target: { type: 'string', enum: ASSISTANT_MODULES },
+          reference: { type: 'string', description: '本轮工具结果提供的引用编号，如 REF1' },
+          keyword: { type: 'string', description: '在随记中筛选的关键词；单条匹配时直达原文' },
           status: { type: 'string', enum: ['win', 'loss', 'breakeven', 'missed', 'open'] },
           symbol: { type: 'string' },
           strategyName: { type: 'string' },
           period: { type: 'string', enum: ['this-week', 'this-month', 'all'] },
         },
-        required: ['label'],
       },
     },
   },
@@ -156,7 +162,7 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'plan_update_trades',
-      description: '【L1 轻量可逆操作】批量修改 1~N 笔交易/案例的属性：交易时段、周期、策略、心理、信心等级、复盘状态、增删标签/错因、加星标或设重点案例。',
+      description: '【L1 轻量可逆操作】批量修改 1~N 笔交易/案例的属性：交易时段、周期、策略、心理、信心等级、增删标签/错因、加星标或设重点案例。',
       parameters: {
         type: 'object',
         properties: {
@@ -166,7 +172,6 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
           strategyName: { type: 'string', description: '已有策略名称' },
           psychology: { type: 'string', description: '如 冷静 / 犹豫 / FOMO / 报复性交易' },
           conviction: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'], description: '信心等级' },
-          reviewStatus: { type: 'string', enum: ['unreviewed', 'reviewed', 'focus'] },
           addTags: { type: 'array', items: { type: 'string' } },
           removeTags: { type: 'array', items: { type: 'string' } },
           addMistakeTags: { type: 'array', items: { type: 'string' } },
@@ -176,23 +181,6 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
           reason: { type: 'string', description: '简述修改依据（供用户在执行计划卡核对）' },
         },
         required: ['refs'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'plan_append_trade_note',
-      description: '【L2 需确认】为指定交易或案例追加结构化复盘正文（支持语音整理、看图复盘起稿），可同时建议补充普通标签或错因标签。',
-      parameters: {
-        type: 'object',
-        properties: {
-          ref: { type: 'string' },
-          noteMarkdown: { type: 'string', description: '简洁结构化复盘正文' },
-          addTags: { type: 'array', items: { type: 'string' } },
-          addMistakeTags: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['ref', 'noteMarkdown'],
       },
     },
   },
@@ -211,7 +199,6 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
           session: { type: 'string' },
           timeframe: { type: 'string' },
           missReason: { type: 'string', enum: ['hesitation', 'away', 'limit-unfilled', 'fear', 'other'], description: '仅 missed 时可用' },
-          noteMarkdown: { type: 'string' },
           tags: { type: 'array', items: { type: 'string' } },
           mistakeTags: { type: 'array', items: { type: 'string' } },
         },
@@ -222,36 +209,12 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
   {
     type: 'function',
     function: {
-      name: 'plan_create_case',
-      description: '【L2 需确认】从指定交易提炼一条新案例（关联原交易），写入抽离的结构条件、触发点与教训。',
-      parameters: {
-        type: 'object',
-        properties: {
-          sourceRef: { type: 'string', description: '原交易编号，如 TRD-368' },
-          title: { type: 'string', description: '案例标题' },
-          noteMarkdown: { type: 'string', description: '案例分析正文' },
-          addTags: { type: 'array', items: { type: 'string' } },
-          addMistakeTags: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['sourceRef', 'title', 'noteMarkdown'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
       name: 'plan_fill_weekly_review',
-      description: '【L2 需确认】整套填充指定周次的周复盘草稿：本周判断正文、执行/风控/情绪评分(1-5)、优势/错因标签、下周唯一行动与验收标准。',
+      description: '【L2 需确认】提出指定周次的下周行动和验收标准，由用户确认。',
       parameters: {
         type: 'object',
         properties: {
           weekStart: { type: 'string', description: '该周周一 YYYY-MM-DD，省略则默认本周' },
-          contentMarkdown: { type: 'string', description: '本周判断与复盘总结正文' },
-          executionScore: { type: 'number', description: '1-5' },
-          riskScore: { type: 'number', description: '1-5' },
-          emotionScore: { type: 'number', description: '1-5' },
-          strengthTags: { type: 'array', items: { type: 'string' } },
-          mistakeTags: { type: 'array', items: { type: 'string' } },
           commitmentText: { type: 'string', description: '下周要做的一件事' },
           commitmentCriteria: { type: 'string', description: '可逐笔核对的验收标准' },
         },
@@ -350,10 +313,8 @@ export const TOOL_STEP_LABELS: Record<string, string> = {
   inspect_tags_and_backtests: '盘点标签库与回测项目',
   control_workspace: '准备页面跳转与筛选',
   plan_update_trades: '规划批量属性与标签修改',
-  plan_append_trade_note: '规划复盘正文起稿',
   plan_create_trade: '规划新建记录草稿',
-  plan_create_case: '规划提炼案例草稿',
-  plan_fill_weekly_review: '规划周复盘整套草稿',
+  plan_fill_weekly_review: '整理下周行动建议',
   plan_create_quick_note: '规划新建随记',
   plan_rename_tag: '规划全局标签合并重命名',
   plan_delete_tag: '规划批量移除与删除标签',
@@ -383,8 +344,7 @@ export interface ToolExecutionEnv {
 
 export interface ToolExecutionSideEffects {
   charts: AssistantMetricChart[]
-  workbenchProposal?: AssistantWorkbenchProposal
-  noteDraft?: AssistantNoteDraftProposal
+  navigation?: AssistantNavigationReference[]
   actionItems: AgentActionItem[]
   referencedTrades: Trade[]
 }
@@ -421,12 +381,6 @@ function summarizeTradeRow(trade: Trade, strategyNames: Map<string, string>) {
   }
 }
 
-function clampScore(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
-  const rounded = Math.round(value)
-  return rounded >= 1 && rounded <= 5 ? rounded : undefined
-}
-
 function cleanStringArray(input: unknown, max = 8): string[] | undefined {
   if (!Array.isArray(input)) return undefined
   const out = [...new Set(input.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map(x => x.trim().slice(0, 32)))].slice(0, max)
@@ -447,6 +401,16 @@ export function executeAssistantTool(
     return JSON.stringify({ error: '工具参数不是有效 JSON，请修正后重试。' })
   }
 
+  if (['plan_append_trade_note', 'propose_note_draft', 'plan_create_case'].includes(name) ||
+      (name === 'plan_update_trades' && 'reviewStatus' in args) ||
+      (name === 'plan_create_trade' && 'noteMarkdown' in args) ||
+      (name === 'plan_fill_weekly_review' && ['contentMarkdown', 'executionScore', 'riskScore', 'emotionScore',
+        'strengthTags', 'mistakeTags'].some(field => field in args))) {
+    return JSON.stringify({ error: MANUAL_REVIEW_MESSAGE })
+  }
+
+  const registerReference = (destination: AssistantDestination, label: string, requested = false) =>
+    registerAssistantReference(sideEffects.navigation ??= [], destination, label, requested)
   const strategyNames = new Map(env.strategies.map(s => [s.id, s.name]))
   const activeTrades = env.trades.filter(trade => !trade.deletedAt)
   const tradeByRef = new Map(activeTrades.map(t => [t.ref.toUpperCase(), t]))
@@ -693,6 +657,7 @@ export function executeAssistantTool(
     const verifyMap = new Map(verifications.map(v => [v.weekStart, v.followUpStats]))
     return JSON.stringify({
       reviews: reviews.map(r => ({
+        ...registerReference({ kind: 'week', id: r.id }, weeklyReferenceLabel(r)),
         weekStart: r.weekStart,
         range: formatWeeklyReviewRange(r.weekStart),
         status: r.status,
@@ -749,15 +714,12 @@ export function executeAssistantTool(
     const limit = Math.min(15, Math.max(1, typeof args.limit === 'number' ? Math.round(args.limit) : 8))
     const notes = [...env.quickNotes]
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt))
-      .filter(n => {
-        if (!keyword) return true
-        return n.title.toLowerCase().includes(keyword) || textFromQuickNoteHtml(n.contentHtml).toLowerCase().includes(keyword)
-      })
+      .filter(note => !keyword || quickNoteMatches(note, keyword))
       .slice(0, limit)
     return JSON.stringify({
       total: env.quickNotes.length,
       notes: notes.map(n => ({
-        title: n.title,
+        ...registerReference({ kind: 'note', id: n.id }, n.title),
         pinned: n.pinned,
         updatedAt: n.updatedAt.slice(0, 10),
         excerpt: textFromQuickNoteHtml(n.contentHtml).trim().slice(0, 260),
@@ -779,7 +741,9 @@ export function executeAssistantTool(
       mistakeTagPresets: env.mistakeTagPresets,
       historicalGeneralTags: historicalGeneral,
       historicalMistakeTags: historicalMistake,
+      strategies: env.strategies.map(strategy => ({ ...registerReference({ kind: 'strategy', id: strategy.id }, strategy.name), name: strategy.name })),
       backtestProjects: env.backtestProjects.map(p => ({
+        ...registerReference({ kind: 'backtest', id: p.id }, p.name),
         name: p.name,
         archived: Boolean(p.archivedAt),
         defaultStrategy: p.defaultStrategyId ? (strategyNames.get(p.defaultStrategyId) ?? null) : null,
@@ -789,38 +753,42 @@ export function executeAssistantTool(
 
   // ===== 工作台导航与筛选联动 =====
   if (name === 'control_workspace' || name === 'propose_workbench_filter') {
-    const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim().slice(0, 48) : '在工作台查看'
-    const target = typeof args.target === 'string' ? args.target : 'trades'
-    const routeMap: Record<string, string> = {
-      trades: '/list',
-      board: '/board',
-      cases: '/review-cases',
-      'weekly-review': '/weekly-review',
-      dashboard: '/dashboard',
-      'quick-notes': '/quick-notes',
+    if (typeof args.reference === 'string') {
+      const token = args.reference.trim().toUpperCase().replace(/^\[\[|\]\]$/g, '')
+      const existing = sideEffects.navigation?.find(item => item.token === token)
+      if (!existing) return JSON.stringify({ error: '请使用本轮检索结果中的引用编号。' })
+      return JSON.stringify({ ok: true, ...registerReference(existing.destination, existing.label, true) })
     }
-    const basePath = routeMap[target] ?? '/list'
+    const target = assistantModule(args.target ?? (args.page === 'list' ? 'trades' : args.page) ?? 'trades')
+    if (!target) return JSON.stringify({ error: '未找到这个 Atlas 模块。', available: ASSISTANT_MODULES })
+    const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim().slice(0, 80) : moduleTitle(target)
     const params = new URLSearchParams()
-    if (typeof args.status === 'string' && args.status) params.set('status', args.status)
-    if (typeof args.symbol === 'string' && args.symbol) params.set('symbol', args.symbol.trim().toUpperCase())
-    if (typeof args.period === 'string' && args.period && args.period !== 'all') params.set('period', args.period)
-    if (typeof args.strategyName === 'string' && args.strategyName) {
-      const matchedStrategy = findStrategyByName(args.strategyName)
-      if (matchedStrategy) params.set('strategy', matchedStrategy.id)
+    if (target === 'quick-notes') {
+      const keyword = typeof args.keyword === 'string' ? args.keyword.trim() : ''
+      const matching = keyword ? env.quickNotes.filter(note => quickNoteMatches(note, keyword)) : []
+      if (matching.length === 1) {
+        const [note] = matching
+        return JSON.stringify({ ok: true, ...registerReference({ kind: 'note', id: note.id }, note.title, true) })
+      }
+      if (keyword) params.set('q', keyword)
+      else {
+        const notes = sideEffects.navigation?.filter(item => item.destination.kind === 'note') ?? []
+        if (notes.length === 1) return JSON.stringify({ ok: true, ...registerReference(notes[0].destination, notes[0].label, true) })
+      }
     }
-    const matchedCount = target === 'trades' || target === 'board' || target === 'cases'
-      ? activeTrades.filter(t => {
-          if (target === 'cases' ? t.tradeKind !== 'case' : t.tradeKind !== 'live') return false
-          if (t.tradeKind === 'live' && t.liveStageId !== env.stageId) return false
-          if (params.get('status') && t.status !== params.get('status')) return false
-          if (params.get('symbol') && t.symbol.toUpperCase() !== params.get('symbol')) return false
-          if (params.get('strategy') && t.strategyId !== params.get('strategy')) return false
-          return true
-        }).length
-      : 0
-    const search = params.toString() ? `?${params.toString()}` : ''
-    sideEffects.workbenchProposal = { label, path: basePath, search, matchedCount }
-    return JSON.stringify({ ok: true, label, path: basePath + search, matchedCount })
+    if ((target === 'trades' || target === 'board') && env.readScope?.stageId) params.set('liveStage', env.readScope.stageId)
+    if (target === 'trades' || target === 'board' || target === 'cases' || target === 'paper-trades' || target === 'live-history') {
+      if (typeof args.status === 'string' && ['win', 'loss', 'breakeven', 'missed', 'open'].includes(args.status)) params.set('status', args.status)
+      if (typeof args.symbol === 'string' && args.symbol.trim()) params.set('symbol', args.symbol.trim().toUpperCase())
+      if (args.period === 'this-week' || args.period === 'this-month') params.set('period', args.period)
+      if (typeof args.strategyName === 'string' && args.strategyName.trim()) {
+        const strategy = findStrategyByName(args.strategyName)
+        if (!strategy) return JSON.stringify({ error: '未找到指定策略，请核对策略名称。' })
+        params.set('strategyId', strategy.id)
+      }
+    }
+    if (target === 'dashboard' && (args.period === 'this-week' || args.period === 'this-month')) params.set('range', args.period)
+    return JSON.stringify({ ok: true, ...registerReference({ kind: 'module', id: target, query: params.toString() }, label, true) })
   }
 
   // ===== 实操执行工具（聚合进统一 Action Plan）=====
@@ -850,10 +818,6 @@ export function executeAssistantTool(
       args.conviction === 'low' || args.conviction === 'medium' || args.conviction === 'high' || args.conviction === 'urgent'
         ? args.conviction
         : undefined
-    const reviewStatus: ReviewStatus | undefined =
-      args.reviewStatus === 'reviewed' || args.reviewStatus === 'unreviewed' || args.reviewStatus === 'focus'
-        ? args.reviewStatus
-        : undefined
     const addTags = cleanStringArray(args.addTags)
     const removeTags = cleanStringArray(args.removeTags)
     const addMistakeTags = cleanStringArray(args.addMistakeTags)
@@ -867,7 +831,6 @@ export function executeAssistantTool(
     if (strategyId) diffs.push({ label: '策略', after: strategyNames.get(strategyId) ?? strategyId })
     if (psychology) diffs.push({ label: '心理状态', after: psychology })
     if (conviction !== undefined) diffs.push({ label: '信心等级', after: conviction })
-    if (reviewStatus) diffs.push({ label: '复盘状态', after: reviewStatus === 'reviewed' ? '已复盘' : reviewStatus === 'focus' ? '重点复盘' : '待复盘' })
     if (addTags?.length) diffs.push({ label: '添加普通标签', after: addTags.join('、') })
     if (removeTags?.length) diffs.push({ label: '移除普通标签', after: removeTags.join('、') })
     if (addMistakeTags?.length) diffs.push({ label: '添加错因标签', after: addMistakeTags.join('、') })
@@ -896,7 +859,6 @@ export function executeAssistantTool(
           ...(strategyId ? { strategyId } : {}),
           ...(psychology ? { psychology } : {}),
           ...(conviction !== undefined ? { conviction } : {}),
-          ...(reviewStatus ? { reviewStatus } : {}),
           ...(addTags ? { addTags } : {}),
           ...(removeTags ? { removeTags } : {}),
           ...(addMistakeTags ? { addMistakeTags } : {}),
@@ -907,54 +869,6 @@ export function executeAssistantTool(
       },
     })
     return JSON.stringify({ ok: true, queuedCount: matchedTrades.length, refs: refsList })
-  }
-
-  if (name === 'plan_append_trade_note' || name === 'propose_note_draft') {
-    const kind = name === 'propose_note_draft' && args.kind === 'review-case' ? 'review-case' : 'trade-note'
-    const ref = typeof args.ref === 'string' ? args.ref.trim().toUpperCase() : ''
-    const trade = tradeByRef.get(ref)
-    if (!trade) return JSON.stringify({ error: `未找到编号 ${ref}`, hint: '请核对准确编号。' })
-    const noteMarkdown = typeof args.noteMarkdown === 'string' ? args.noteMarkdown.trim().slice(0, 3200) : ''
-    if (!noteMarkdown) return JSON.stringify({ error: '正文不能为空。' })
-    const addTags = cleanStringArray(args.addTags ?? args.suggestedTags)
-    const addMistakeTags = cleanStringArray(args.addMistakeTags ?? args.suggestedMistakeTags)
-    sideEffects.referencedTrades.push(trade)
-
-    if (kind === 'review-case') {
-      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 80) : `${trade.ref} 案例提炼`
-      sideEffects.noteDraft = {
-        kind: 'review-case', tradeId: trade.id, tradeRef: trade.ref, title, noteMarkdown,
-        ...(addTags ? { suggestedTags: addTags } : {}),
-        ...(addMistakeTags ? { suggestedMistakeTags: addMistakeTags } : {}),
-      }
-      sideEffects.actionItems.push({
-        id: nextActionId(),
-        risk: 'L2',
-        title: `从 ${trade.ref} 提炼新案例：${title}`,
-        summary: noteMarkdown.replace(/\s+/g, ' ').slice(0, 120),
-        diffs: [
-          { label: '来源记录', after: `${trade.ref} · ${trade.symbol}` },
-          { label: '案例正文预览', after: noteMarkdown.slice(0, 260) },
-          ...(addTags ? [{ label: '补充标签', after: addTags.join('、') }] : []),
-        ],
-        payload: { kind: 'create_case', sourceTradeId: trade.id, sourceRef: trade.ref, title, noteMarkdown, addTags, addMistakeTags },
-      })
-      return JSON.stringify({ ok: true, queued: 'create_case', sourceRef: trade.ref })
-    }
-
-    sideEffects.actionItems.push({
-      id: nextActionId(),
-      risk: 'L2',
-      title: `为 ${trade.ref} 追加复盘正文`,
-      summary: noteMarkdown.replace(/\s+/g, ' ').slice(0, 120),
-      diffs: [
-        { label: '追加正文', after: noteMarkdown.slice(0, 300) + (noteMarkdown.length > 300 ? '…' : '') },
-        ...(addTags ? [{ label: '补充标签', after: addTags.join('、') }] : []),
-        ...(addMistakeTags ? [{ label: '补充错因', after: addMistakeTags.join('、') }] : []),
-      ],
-      payload: { kind: 'append_trade_note', tradeId: trade.id, tradeRef: trade.ref, noteMarkdown, addTags, addMistakeTags },
-    })
-    return JSON.stringify({ ok: true, queued: 'append_trade_note', ref: trade.ref })
   }
 
   if (name === 'plan_create_trade') {
@@ -971,7 +885,6 @@ export function executeAssistantTool(
     const timeframe = typeof args.timeframe === 'string' && args.timeframe.trim() ? args.timeframe.trim().toUpperCase().slice(0, 16) : undefined
     const missReason = status === 'missed' && typeof args.missReason === 'string' && args.missReason in MISS_REASON_META
       ? args.missReason as MissReason : undefined
-    const noteMarkdown = typeof args.noteMarkdown === 'string' && args.noteMarkdown.trim() ? args.noteMarkdown.trim().slice(0, 2400) : undefined
     const tags = cleanStringArray(args.tags)
     const mistakeTags = cleanStringArray(args.mistakeTags)
 
@@ -986,78 +899,35 @@ export function executeAssistantTool(
         { label: '策略', after: strategyNames.get(strategyId) ?? '未分类' },
         ...(session ? [{ label: '交易时段', after: session }] : []),
         ...(missReason ? [{ label: '错过原因', after: MISS_REASON_META[missReason].label }] : []),
-        ...(noteMarkdown ? [{ label: '复盘正文', after: noteMarkdown.slice(0, 200) }] : []),
       ],
-      payload: { kind: 'create_trade', symbol, side, status, strategyId, session, timeframe, missReason, noteMarkdown, tags, mistakeTags },
+      payload: { kind: 'create_trade', symbol, side, status, strategyId, session, timeframe, missReason, tags, mistakeTags },
     })
     return JSON.stringify({ ok: true, queued: 'create_trade', symbol, status })
-  }
-
-  if (name === 'plan_create_case') {
-    const sourceRef = typeof args.sourceRef === 'string' ? args.sourceRef.trim().toUpperCase() : ''
-    const source = tradeByRef.get(sourceRef)
-    if (!source || source.tradeKind === 'case') {
-      return JSON.stringify({ error: `未找到可提炼的原交易 ${sourceRef}`, hint: '案例只能从交易记录提炼。' })
-    }
-    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 80) : `${source.ref} 复盘案例`
-    const noteMarkdown = typeof args.noteMarkdown === 'string' ? args.noteMarkdown.trim().slice(0, 3200) : ''
-    if (!noteMarkdown) return JSON.stringify({ error: '案例正文不能为空。' })
-    const addTags = cleanStringArray(args.addTags)
-    const addMistakeTags = cleanStringArray(args.addMistakeTags)
-    sideEffects.referencedTrades.push(source)
-    sideEffects.actionItems.push({
-      id: nextActionId(),
-      risk: 'L2',
-      title: `提炼案例 · ${title}`,
-      summary: `源自 ${source.ref}（${source.symbol}）`,
-      diffs: [
-        { label: '原交易', after: `${source.ref} · ${source.symbol}` },
-        { label: '案例正文', after: noteMarkdown.slice(0, 260) },
-      ],
-      payload: { kind: 'create_case', sourceTradeId: source.id, sourceRef: source.ref, title, noteMarkdown, addTags, addMistakeTags },
-    })
-    return JSON.stringify({ ok: true, queued: 'create_case', sourceRef: source.ref })
   }
 
   if (name === 'plan_fill_weekly_review') {
     const weekStart = typeof args.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.weekStart)
       ? weekStartFor(args.weekStart)
       : weekStartFor(env.currentTradingDayKey)
-    const contentMarkdown = typeof args.contentMarkdown === 'string' && args.contentMarkdown.trim() ? args.contentMarkdown.trim().slice(0, 3200) : undefined
-    const executionScore = clampScore(args.executionScore)
-    const riskScore = clampScore(args.riskScore)
-    const emotionScore = clampScore(args.emotionScore)
-    const strengthTags = cleanStringArray(args.strengthTags)
-    const mistakeTags = cleanStringArray(args.mistakeTags)
     const commitmentText = typeof args.commitmentText === 'string' && args.commitmentText.trim() ? args.commitmentText.trim().slice(0, 500) : undefined
     const commitmentCriteria = typeof args.commitmentCriteria === 'string' && args.commitmentCriteria.trim() ? args.commitmentCriteria.trim().slice(0, 500) : undefined
 
     const diffs: AgentActionDiffLine[] = []
-    if (contentMarkdown) diffs.push({ label: '本周判断正文', after: contentMarkdown.slice(0, 240) + (contentMarkdown.length > 240 ? '…' : '') })
-    if (executionScore || riskScore || emotionScore) {
-      diffs.push({ label: '本周自评', after: `执行 ${executionScore ?? '-'} · 风控 ${riskScore ?? '-'} · 情绪 ${emotionScore ?? '-'}` })
-    }
     if (commitmentText) diffs.push({ label: '下周要做的一件事', after: commitmentText })
     if (commitmentCriteria) diffs.push({ label: '验收标准', after: commitmentCriteria })
-    if (!diffs.length) return JSON.stringify({ error: '至少提供一项周复盘填充内容。' })
+    if (!diffs.length) return JSON.stringify({ error: '至少提供下周行动或验收标准。' })
 
     const range = formatWeeklyReviewRange(weekStart)
     sideEffects.actionItems.push({
       id: nextActionId(),
       risk: 'L2',
-      title: `填充 ${range} 周复盘草稿`,
+      title: `整理 ${range} 的下周行动`,
       summary: diffs.map(d => d.label).join(' · '),
       diffs,
       payload: {
         kind: 'fill_weekly_review',
         weekStart,
-        stageId: env.stageId,
-        contentMarkdown,
-        executionScore,
-        riskScore,
-        emotionScore,
-        strengthTags,
-        mistakeTags,
+        stageId,
         commitmentText,
         commitmentCriteria,
       },

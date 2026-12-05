@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/Button'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { InlineStatus } from '@/components/ui/InlineStatus'
@@ -328,7 +328,7 @@ function AssistantShortcutCard() {
         </div>
       </div>
       <p className="assistant-settings-description">
-        默认按 ` / ~ 键随时打开或收起复盘助手（兼容中英文输入法，正在输入文字时不触发），修改会与「键盘快捷键」同步。
+        默认按 ` / ~ 展开或收起复盘助手。输入问题时可按 Esc 收起。
       </p>
     </section>
   )
@@ -343,6 +343,12 @@ function TraderPlaybookCard({ initial, save }: {
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; error: boolean }>()
   const changed = text.trim() !== base.trim()
+  const { search } = useLocation()
+  const form = useRef<HTMLFormElement>(null)
+  const openPlaybook = new URLSearchParams(search).get('section') === 'playbook'
+  useEffect(() => {
+    if (openPlaybook) form.current?.scrollIntoView({ block: 'start' })
+  }, [openPlaybook])
 
   const apply = async () => {
     if (busy || !changed) return
@@ -363,7 +369,7 @@ function TraderPlaybookCard({ initial, save }: {
   }
 
   return (
-    <form className="settings-card assistant-settings" onSubmit={event => { event.preventDefault(); void apply() }}>
+    <form ref={form} className="settings-card assistant-settings" onSubmit={event => { event.preventDefault(); void apply() }}>
       <h2>交易系统手册（Playbook 长期记忆）</h2>
       <label>
         核心规则、入场条件与纪律禁区
@@ -372,7 +378,7 @@ function TraderPlaybookCard({ initial, save }: {
           onChange={event => { setText(event.target.value); setFeedback(undefined) }} />
       </label>
       <p className="assistant-settings-description">
-        助手每次深度复盘、起草正文和验收周复盘承诺时，都会结合这份手册与近期错因进行针对性诊断（最多 {PLAYBOOK_LIMIT} 字）。
+        助手核对复盘证据和周复盘承诺时，都会结合这份手册与近期错因进行针对性诊断（最多 {PLAYBOOK_LIMIT} 字）。
       </p>
       {feedback && <InlineStatus tone={feedback.error ? 'error' : 'success'} compact title={feedback.text} />}
       <div className="assistant-settings-actions">
