@@ -3433,6 +3433,8 @@ export function testNotionMultiSelectTagsStripEveryEmbeddedUrl(): void {
   assert(tags.includes('情绪化交易'), 'keeps second mistake tag text')
   assert(!tags.some((tag) => tag.includes('http')), 'removes embedded Notion URLs')
   assert(result.previews[0]?.trade.session === 'London Open', 'preserves session as structured trade data')
+  assert(result.previews[0]?.trade.stopLossPips === 100, 'S/L Pips 按点数导入')
+  assert(result.previews[0]?.trade.stopLoss == null, '点数不能进入止损价格')
 }
 
 export function testNotionPsychologyAndNarrativeBecomeTradeProperties(): void {

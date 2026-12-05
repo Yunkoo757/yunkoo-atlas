@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import { REVIEW_ASSISTANT_CHANNELS as assistantChannel } from '../src/features/reviewAssistant/contracts'
 import type { AppUpdateState } from '../src/lib/appUpdate'
 import type { JournalBridge, QuitIntent, StorageRecoveryRequiredState, TrayDestination, WindowsClosePreference } from '../src/types/journalBridge'
 import { AsyncGeneration } from '../src/lib/asyncGeneration'
@@ -24,6 +25,15 @@ function adoptSnapshotReceipt<T>(receipt: T & { writerGrant?: WriterGrant; revis
 
 const bridge: NonNullable<Window['journalBridge']> = {
   isElectron: true,
+  reviewAssistant: {
+    getSettings: () => ipcRenderer.invoke(assistantChannel.settings),
+    configure: update => ipcRenderer.invoke(assistantChannel.configure, update),
+    savePrompts: prompts => ipcRenderer.invoke(assistantChannel.prompts, prompts),
+    test: () => ipcRenderer.invoke(assistantChannel.test),
+    generate: evidence => ipcRenderer.invoke(assistantChannel.draft, evidence),
+    ask: question => ipcRenderer.invoke(assistantChannel.ask, question),
+    cancel: id => ipcRenderer.invoke(assistantChannel.cancel, id),
+  },
   copyCaseContent: (content) => ipcRenderer.invoke('case:copy-content', content),
   outputImage: (action, bytes) => ipcRenderer.invoke('image:output', action, bytes),
   platform: process.platform === 'win32' || process.platform === 'darwin'

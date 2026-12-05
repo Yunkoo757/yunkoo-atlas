@@ -321,6 +321,12 @@ const UpdatesSettingsPanel = lazy(() =>
 const ReviewTemplatesPanel = lazy(() =>
   import('./views/settings/ReviewTemplatesPanel').then((module) => ({ default: module.ReviewTemplatesPanel })),
 )
+const ReviewAssistantSettingsPanel = lazy(() =>
+  import('./views/settings/ReviewAssistantSettingsPanel').then(module => ({ default: module.ReviewAssistantSettingsPanel })),
+)
+const ReviewAssistantLauncher = lazy(() =>
+  import('./features/reviewAssistant/ReviewAssistantLauncher').then(module => ({ default: module.ReviewAssistantLauncher })),
+)
 
 export function TradeLogPage() {
   const { pathname, search, state } = useLocation()
@@ -577,6 +583,7 @@ function Shell() {
             <Route path="tags" element={<TagPresetsPanel />} />
             <Route path="symbols" element={<SymbolsPanel />} />
             <Route path="review-templates" element={<ReviewTemplatesPanel />} />
+            <Route path="review-assistant" element={<ReviewAssistantSettingsPanel />} />
             <Route path="dispute-types" element={<Navigate to="/settings/tags" replace />} />
             <Route path="display" element={<DisplaySettingsPanel />} />
             <Route path="data" element={<DataSettingsPanel />} />
@@ -597,6 +604,7 @@ function Shell() {
         returnFocusTo={cmdkReturnFocus}
       />
       <DeferredTradeOverlays />
+      {desktop && <Suspense fallback={null}><ReviewAssistantLauncher /></Suspense>}
       <ImageActions />
       <ToastHost />
     </>

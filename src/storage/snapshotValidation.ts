@@ -289,6 +289,9 @@ export function isValidPersistedTrade(
   if (value.settlement !== undefined && !isTradeSettlement(value.settlement)) return false
   if (value.stopLoss !== undefined && !isNullableFiniteNumber(value.stopLoss)) return false
   if (value.initialStopLoss !== undefined && !isNullableFiniteNumber(value.initialStopLoss)) return false
+  if (value.stopLossPips !== undefined && !isNullableFiniteNumber(value.stopLossPips)) return false
+  if (value.stopLossPoints !== undefined && (!isNullableFiniteNumber(value.stopLossPoints) ||
+    (typeof value.stopLossPoints === 'number' && value.stopLossPoints < 0))) return false
   if (value.resultSource !== undefined && !isEnumMember(RESULT_SOURCES, value.resultSource)) return false
   if (!isTradeResultAuthorityConsistent(value)) return false
   if (value.closedAt !== null && typeof value.closedAt !== 'string') return false

@@ -32,6 +32,8 @@ export interface ShortcutActionMeta {
 }
 
 export interface ListNavigationContext {
+  /** Matches the workspace filters, including records in collapsed groups. */
+  visibleIds?: readonly string[]
   filter: import('@/lib/tradeFilters').ListFilter
   listPath: string
   /** 列表页当前 search（含自定义视图筛选），用于详情返回时还原 */

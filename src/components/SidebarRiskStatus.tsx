@@ -140,6 +140,7 @@ function SidebarRiskDisclosure({ rows, scope }: { rows: SidebarRiskRow[]; scope:
   const summary = buildSidebarRiskSummary(rows, scope)
   if (!summary) return null
   const { row, prefix, detail, value } = summary
+  const isNear = row.presentation.kind === 'near'
   const needsReview = rows.some(item => item.outcome.coverage !== 'complete')
   return (
     <>
@@ -149,16 +150,16 @@ function SidebarRiskDisclosure({ rows, scope }: { rows: SidebarRiskRow[]; scope:
         className={`sb-item sb-risk-summary is-${row.presentation.kind}`}
         data-sidebar-risk-state={row.presentation.kind}
         data-risk-scope={row.scope}
-        aria-label={row.presentation.kind === 'near' ? `风险额度，${value}，接近限额` : undefined}
+        aria-label={`风险额度，${value}${isNear ? '，接近限额' : ''}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         onClick={() => setOpen(wasOpen => !wasOpen)}
       >
         <SidebarRiskGauge row={row} />
-        <span className="sb-risk-reading">
-          <span className="sb-risk-label">风险额度{row.presentation.kind === 'near' && ' · 接近限额'}</span>
-          <span className="sb-risk-value"><span>{prefix}</span><strong>{detail}</strong></span>
+        <span className="sb-risk-value">
+          <span>{prefix}</span><strong>{detail}</strong>
+          {isNear && <span className="sb-risk-warning">· 接近限额</span>}
         </span>
         <DisclosureIcon kind="upward-menu" className="sb-risk-chevron" size={ICON_SM} />
       </button>
@@ -213,10 +214,7 @@ export function SidebarRiskStatus({ currentTradingDayKey }: { currentTradingDayK
     return (
       <Link to="/settings/risk" className="sb-item sb-risk-summary" data-sidebar-risk-state="unconfigured" aria-label="设置风险额度">
         <RiskNavIcon size={ICON_MD} aria-hidden="true" />
-        <span className="sb-risk-reading">
-          <span className="sb-risk-label">风险额度</span>
-          <span className="sb-risk-value"><strong>设置规则</strong></span>
-        </span>
+        <span className="sb-risk-value">设置风险额度</span>
         <ChevronRight className="sb-risk-chevron" size={ICON_SM} aria-hidden="true" />
       </Link>
     )

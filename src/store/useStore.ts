@@ -332,6 +332,8 @@ interface State {
         | 'closedAt'
         | 'stopLoss'
         | 'initialStopLoss'
+        | 'stopLossPips'
+        | 'stopLossPoints'
         | 'openingRisk'
         | 'missReason'
         | 'mistakeTags'

@@ -18,7 +18,9 @@ function isExecution(value: unknown): value is TradeExecution {
     typeof value.quantity === 'number' && Number.isFinite(value.quantity) && value.quantity > 0 &&
     typeof value.price === 'number' && Number.isFinite(value.price) &&
     (value.commission === null || isMoney(value.commission)) &&
-    (value.reason === undefined || typeof value.reason === 'string')
+    (value.reason === undefined || typeof value.reason === 'string') &&
+    (value.attachedStopPrice === undefined || (value.kind === 'open' && typeof value.attachedStopPrice === 'number' &&
+      Number.isFinite(value.attachedStopPrice) && value.attachedStopPrice !== 0))
 }
 
 export function isTradeSettlement(value: unknown): value is TradeSettlement {

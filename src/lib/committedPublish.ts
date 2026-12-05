@@ -36,7 +36,7 @@ interface BatchWriter {
 interface SnapshotBatchOptions {
   persist(snapshot: PersistedSnapshot, options?: LibraryImportOptions): Promise<void>
   beforeCommit: () => Promise<void>
-  source: 'NotionImport' | 'TradeComposer' | 'JsonImport' | 'StageBoundaryRepair' | 'BrokerReconciliation' | 'TagLibrary'
+  source: 'NotionImport' | 'TradeComposer' | 'JsonImport' | 'StageBoundaryRepair' | 'BrokerReconciliation' | 'TagLibrary' | 'ReviewAssistant'
 }
 
 interface BatchOutcome<Result> {

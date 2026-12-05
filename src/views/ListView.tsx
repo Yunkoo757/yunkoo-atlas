@@ -118,7 +118,7 @@ export function ListView({
     () => groups.flatMap((group) => collapsedGroups.has(group.key) ? [] : group.items),
     [groups, collapsedGroups],
   )
-  useListContextSync(filter, orderedItems, collapsedGroups)
+  useListContextSync(filter, orderedItems, visible, collapsedGroups)
   const orderedIdsKey = useMemo(
     () => orderedItems.map((trade) => trade.id).join('\u0000'),
     [orderedItems],

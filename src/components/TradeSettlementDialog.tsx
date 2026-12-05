@@ -65,8 +65,11 @@ export function TradeSettlementDialog({ trade, masked, onClose }: { trade: Trade
                     <tr key={fill.kind + ':' + fill.id}>
                       <th scope="row">
                         <span className="trade-settlement-action" data-kind={fill.kind}>
-                          <ActionIcon size={ICON_SM} aria-hidden />{action}
+                          <ActionIcon size={ICON_SM} aria-hidden />{action === '止损' ? '止损成交' : action}
                         </span>
+                        {fill.attachedStopPrice !== undefined && <small className="trade-settlement-id">
+                          开仓止损价 {fmtPrice(fill.attachedStopPrice)}
+                        </small>}
                         {showIds && <small className="trade-settlement-id">{fill.id}</small>}
                       </th>
                       <td><time dateTime={fill.at}>{fmtFullDateTime(fill.at, 'second')}</time></td>

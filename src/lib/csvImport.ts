@@ -28,7 +28,7 @@ export interface ImportPreview {
 export type TradeField =
   | 'symbol' | 'side' | 'status' | 'conviction' | 'strategyId'
   | 'tags' | 'tradeKind' | 'reviewCategory' | 'entry' | 'exit' | 'size' | 'pnl'
-  | 'rMultiple' | 'openedAt' | 'closedAt' | 'note' | 'stopLoss' | 'missReason'
+  | 'rMultiple' | 'openedAt' | 'closedAt' | 'note' | 'stopLoss' | 'stopLossPips' | 'missReason'
   | 'session' | 'timeframe'
 
 const TRADE_FIELDS: { key: TradeField; label: string; required: boolean; type: string }[] = [
@@ -51,6 +51,7 @@ const TRADE_FIELDS: { key: TradeField; label: string; required: boolean; type: s
   { key: 'closedAt', label: '平仓日期', required: false, type: 'date' },
   { key: 'note', label: '备注', required: false, type: 'string' },
   { key: 'stopLoss', label: '止损价', required: false, type: 'number' },
+  { key: 'stopLossPips', label: '止损点数（pips）', required: false, type: 'number' },
   { key: 'missReason', label: '错过原因', required: false, type: 'missReason' },
 ]
 
@@ -144,7 +145,8 @@ export function autoMapFields(headers: string[]): FieldMapping {
     [/^(开仓|日期|date|time|open date|开仓日|opened|created)/i, 'openedAt'],
     [/^(平仓|closed|close date|平仓日|end date|结束)/i, 'closedAt'],
     [/^(备注|note|notes?|comment|remark|memo|说明)/i, 'note'],
-    [/^(止损|stop|stoploss|sl|止损价)/i, 'stopLoss'],
+    [/^(?:止损点数(?:[\s（(]*pips?[)）]?)?|(?:stop(?:\s*loss)?|s\/?l)\s*pips?)$/i, 'stopLossPips'],
+    [/^(?!.*(?:点数|pips?\b))(?:止损|stop|stoploss|sl)/i, 'stopLoss'],
     [/^(错过|miss|missreason|miss_reason|错过原因)/i, 'missReason'],
   ]
 
@@ -347,6 +349,11 @@ export function mapRowToTrade(
         if (n !== null) trade.stopLoss = n
         break
       }
+      case 'stopLossPips': {
+        const n = parseNumber(raw)
+        if (n !== null) trade.stopLossPips = n
+        break
+      }
       case 'openedAt': {
         const d = parseDate(raw)
         if (d) trade.openedAt = d
@@ -427,6 +434,7 @@ export function finalizeTrade(
     exit: partial.exit ?? null,
     stopLoss: partial.stopLoss ?? null,
     initialStopLoss: partial.initialStopLoss ?? null,
+    stopLossPips: partial.stopLossPips,
     size: partial.size,
     pnl: partial.pnl ?? null,
     rMultiple: partial.rMultiple ?? null,

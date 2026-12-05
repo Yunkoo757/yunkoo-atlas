@@ -76,7 +76,8 @@ function isResolvedMemory(
   return resolved.pathname === memory.pathname && resolved.search === (memory.search ?? '')
 }
 
-export function useListContextSync(filter: ListFilter, orderedItems: readonly Trade[], collapsedGroups?: ReadonlySet<string>) {
+export function useListContextSync(filter: ListFilter, orderedItems: readonly Trade[], visible: readonly Trade[],
+  collapsedGroups?: ReadonlySet<string>) {
   useWorkspaceMemorySync()
   const filterKey = JSON.stringify(filter)
   const { pathname, search } = useLocation()
@@ -84,12 +85,14 @@ export function useListContextSync(filter: ListFilter, orderedItems: readonly Tr
   useLayoutEffect(() => {
     const listPath = listPathFromPathname(pathname)
     if (!listPath) return
+    const orderedIds = orderedItems.map((trade) => trade.id)
     useShortcutStore.getState().setListContext({
       filter,
       listPath,
       listSearch: search,
-      orderedIds: orderedItems.map((trade) => trade.id),
+      orderedIds,
+      visibleIds: visible === orderedItems ? orderedIds : visible.map((trade) => trade.id),
       collapsedGroups,
     })
-  }, [pathname, search, filterKey, orderedItems, collapsedGroups])
+  }, [pathname, search, filterKey, orderedItems, visible, collapsedGroups])
 }

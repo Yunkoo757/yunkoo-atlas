@@ -110,6 +110,7 @@ import { resolveTradeTruth } from '@/lib/tradeTruth'
 import { tradeMetricTone } from '@/lib/tradeRowPresentation'
 import { transitionTradeStatus } from '@/lib/tradeTransition'
 import { prepareTradeResultEdit, type TradeResultEdit } from '@/lib/tradeResult'
+import { stopDistanceField } from '@/lib/stopDistance'
 import { completeTradeReview } from '@/lib/completeTradeReview'
 import { evaluateReviewCompletion } from '@/lib/reviewCompletion'
 import { addDaysToCurrentTradingDay } from '@/lib/periods'
@@ -893,6 +894,9 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
     </Button>
   )
 
+  const stopPointField = stopDistanceField(trade.settlement?.symbol ?? trade.symbol)
+  const stopPointUnit = stopPointField === 'stopLossPoints' ? '点' : 'pips'
+
   return (
     <>
       <TradeDetailLayout
@@ -1432,7 +1436,24 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
               })}
             />
             <EditableDataRow
-              label="止损"
+              label="止损点数"
+              value={trade[stopPointField] ?? null}
+              format={(v) => (v == null ? '—' : `${v} ${stopPointUnit}`)}
+              inputType="number"
+              step="any"
+              nullable
+              onSave={(v) => {
+                if (v != null && (!Number.isFinite(v) || v < 0)) {
+                  toast('请输入大于或等于 0 的止损点数', { tone: 'warning' })
+                  return
+                }
+                updateTradeData(trade.id, { [stopPointField]: v })
+              }}
+            />
+            {stopPointField === 'stopLossPoints' && trade.stopLossPips != null &&
+              <DataRow label="旧点数登记" value={`${trade.stopLossPips} pips`} />}
+            <EditableDataRow
+              label="止损价"
               value={trade.stopLoss ?? null}
               format={(v) => (v == null ? '—' : fmtPrice(v))}
               inputType="number"

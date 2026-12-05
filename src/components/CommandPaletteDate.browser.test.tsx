@@ -7,6 +7,7 @@ import { CommandPalette } from './CommandPalette'
 import { useStore } from '@/store/useStore'
 import type { Trade } from '@/data/trades'
 import type { CommandSearchSession } from '@/lib/commandDateSearch'
+import { SETTINGS_NAV } from '@/lib/settingsNav'
 import '@/styles/tokens.css'
 import '@/styles/global.css'
 
@@ -108,7 +109,11 @@ async function run() {
       document.querySelector('.cmdk-list')?.getAttribute('aria-busy') === 'false', '清除失败')
     assert(!document.querySelector('.cmdk-item-date'), '清除应恢复命令导航')
     queryInput('设置')
-    await waitFor(() => results().length === 10, '搜索设置应列出全部十个设置分区')
+    await waitFor(() => {
+      const entries = [...results()]
+      return entries.length === SETTINGS_NAV.length &&
+        SETTINGS_NAV.every(({ label }) => entries.some(entry => entry.textContent?.includes(label)))
+    }, '搜索设置应列出所有设置分区，包括复盘助手')
     queryInput('风险管理')
     await waitFor(() => results().length === 1 && results()[0]?.textContent?.includes('风险管理') === true,
       '特定设置应可通过名称直接检索')

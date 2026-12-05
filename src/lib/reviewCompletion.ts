@@ -17,9 +17,16 @@ function stripReviewStarterLabels(text: string): string {
     .trim()
 }
 
+export function reviewNoteContent(noteHtml: string) {
+  const html = noteHtml.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+  const text = stripReviewStarterLabels(stripNoteToPlainText(html)
+    .replace(/(?:&#0*160;|&#x0*a0;|&(?:ZeroWidthSpace|zwnj|zwj);|[\u200b-\u200d\ufeff])/gi, ' '))
+  return { hasText: Boolean(text), imageCount: countImages(html) }
+}
+
 export function evaluateReviewCompletion(noteHtml: string): ReviewCompletionResult {
-  const noteText = stripReviewStarterLabels(stripNoteToPlainText(noteHtml))
-  if (!noteText && countImages(noteHtml) === 0) {
+  const { hasText, imageCount } = reviewNoteContent(noteHtml)
+  if (!hasText && imageCount === 0) {
     return { ready: false, reason: 'empty' }
   }
 

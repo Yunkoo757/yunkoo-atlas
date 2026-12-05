@@ -6,6 +6,7 @@ import { flushNoteDraftToStore, noteDraftKey, setNoteDraft } from '@/storage/not
 import { getStorage } from '@/storage/provider'
 import { useSaveStatus } from '@/store/saveStatus'
 import { useStore } from '@/store/useStore'
+import { RECORD_ACTION_SAVED } from '@/features/reviewAssistant/contracts'
 import { loadDetailNote, removeMissingAssetReferences, type DetailNoteLoadResult } from './detailNoteLoad'
 
 const loading = { status: 'loading' } as const
@@ -46,6 +47,14 @@ export function useTradeNote(tradeId: string | undefined, librarySession: number
       if (useStore.getState().librarySession === librarySession) void flushNoteDraftToStore(key)
     }
   }, [tradeId, librarySession, attempt])
+
+  useEffect(() => {
+    const refresh = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === tradeId) setAttempt(value => value + 1)
+    }
+    window.addEventListener(RECORD_ACTION_SAVED, refresh)
+    return () => window.removeEventListener(RECORD_ACTION_SAVED, refresh)
+  }, [tradeId])
 
   const load = loaded && loaded.tradeId === tradeId ? loaded.result : loading
   const ready = load.status === 'ready'

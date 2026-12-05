@@ -127,6 +127,8 @@ interface OandaOrder extends TradeExecution {
   signedSide: 'buy' | 'sell'
 }
 
+export type OandaOpeningOrder = Pick<OandaOrder, 'id' | 'symbol' | 'signedSide' | 'price' | 'quantity' | 'at'> & { attachedStopPrice: number }
+
 interface OandaDeal extends TradeExecution {
   symbol: string
   openedSide: 'buy' | 'sell'
@@ -137,9 +139,13 @@ interface OandaDeal extends TradeExecution {
 function parseOandaOrders(table: CsvParseResult, unmatched: string[]): OandaOrder[] {
   const orders: OandaOrder[] = []
   const ids = new Set<string>()
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
   for (const row of csvObjects(table)) {
     if (row['状态'] !== '已成交') continue
     const id = row['订单编号'] ?? ''
+    if (seen.has(id)) duplicates.add(id)
+    seen.add(id)
     const quantity = numberOf(row['已成交数量'])
     const price = numberOf(row['成交均价'])
     const signedSide = row['买/卖'] === '买入' ? 'buy' : row['买/卖'] === '卖出' ? 'sell' : null
@@ -150,9 +156,25 @@ function parseOandaOrders(table: CsvParseResult, unmatched: string[]): OandaOrde
     }
     ids.add(id)
     const fee = usdCell(row['佣金'])
-    orders.push({ symbol: row['商品代码'], id, quantity, price, at, signedSide, kind: 'open', commission: fee === null ? null : -fee })
+    const stop = numberOf(row['止损价格'])
+    const attachedStopPrice = stop !== null && stop !== 0 && (signedSide === 'buy' ? stop < price : stop > price) ? stop : undefined
+    orders.push({ symbol: row['商品代码'], id, quantity, price, at, signedSide, kind: 'open', commission: fee === null ? null : -fee,
+      ...(attachedStopPrice !== undefined ? { attachedStopPrice } : {}) })
   }
+  for (const order of orders) if (duplicates.has(order.id)) delete order.attachedStopPrice
   return orders
+}
+
+/** For older reconciled records the opening order can be recovered independently of the close report. */
+export function readOandaOpeningOrders(text: string): OandaOpeningOrder[] {
+  const { kind, table } = identifyReport(text)
+  if (kind !== 'oanda-orders' || !table.headers.includes('止损价格')) {
+    throw new Error('请选择含「止损价格」列的 OANDA 订单历史 CSV。')
+  }
+  return parseOandaOrders(table, []).flatMap(order => order.attachedStopPrice === undefined ? [] : [{
+    id: order.id, symbol: order.symbol, signedSide: order.signedSide, price: order.price, quantity: order.quantity,
+    at: order.at, attachedStopPrice: order.attachedStopPrice,
+  }])
 }
 
 function parseOandaDeals(table: CsvParseResult, unmatched: string[]): OandaDeal[] {
@@ -233,6 +255,7 @@ function parseOanda(ordersTable: CsvParseResult, dealsTable: CsvParseResult): Br
     const executions: TradeExecution[] = [pos.opened, ...pos.exits].map(fill => ({
       id: fill.id, kind: fill.kind, at: fill.at, quantity: fill.quantity, price: fill.price,
       commission: fill.commission, reason: fill.reason,
+      ...(fill.kind === 'open' && fill.attachedStopPrice !== undefined ? { attachedStopPrice: fill.attachedStopPrice } : {}),
     }))
     const centsGross = pos.exits.reduce((sum, fill) => sum + toMoneyCents(fill.gross), 0)
     const centsFee = executions.reduce((sum, fill) => sum + toMoneyCents(fill.commission!), 0)
@@ -463,13 +486,21 @@ export function reconcileBrokerWeek(
 export function applyBrokerResult(trade: Trade, evidence: BrokerResult, startHour: number): Trade {
   const existing = migrateLegacySettlement(trade)
   const statement = evidence.settlement
+  const previous = existing.settlement
+  const executions = statement.source === 'oanda' && previous?.source === statement.source &&
+    brokerSymbolKey(previous.symbol) === brokerSymbolKey(statement.symbol) ? statement.executions.map(fill => {
+      if (fill.kind !== 'open' || fill.attachedStopPrice !== undefined) return fill
+      const retained = previous.executions.find(old => old.kind === 'open' && old.id === fill.id &&
+        old.at === fill.at && old.price === fill.price && old.quantity === fill.quantity)
+      return retained?.attachedStopPrice === undefined ? fill : { ...fill, attachedStopPrice: retained.attachedStopPrice }
+    }) : statement.executions
   const pnl = statement.net
   const automaticR = resultRFromOpeningRisk({ ...trade, cashCurrency: statement.currency }, pnl)
   const existingR = pnl === trade.pnl && (trade.cashCurrency === undefined || trade.cashCurrency === statement.currency) ? trade.rMultiple : null
   const r = automaticR ?? existingR
   return {
     ...existing,
-    settlement: statement,
+    settlement: executions === statement.executions ? statement : { ...statement, executions },
     pnl, rMultiple: r, resultSource: r === null ? 'pnl' : 'imported', cashCurrency: statement.currency,
     status: isExecutedClosed(trade.status) && trade.status === 'breakeven' ? 'breakeven' : pnlToStatus(pnl),
     openedAt: evidence.openedAt ?? trade.openedAt,
@@ -485,7 +516,7 @@ export type BrokerCorrectionField = (typeof settlementFields)[number] | (typeof 
 export function previewBrokerCorrection(trade: Trade, evidence: BrokerResult, startHour: number) {
   const after = projectTradeUpsert(trade, applyBrokerResult(trade, evidence, startHour), startHour)
   const previous = trade.settlement
-  const settlement = evidence.settlement
+  const settlement = after.settlement ?? evidence.settlement
   const fields: BrokerCorrectionField[] = []
   if (trade.pnl !== after.pnl) fields.push('pnl')
   else if (trade.cashCurrency !== after.cashCurrency) fields.push('cashCurrency')
@@ -509,7 +540,8 @@ export function previewBrokerCorrection(trade: Trade, evidence: BrokerResult, st
     const old = oldFills.get(keyOf(fill))
     if (!old) changes.added += 1
     else if (!sameBrokerInstant(old.at, fill.at) || old.quantity !== fill.quantity || old.price !== fill.price ||
-      old.commission !== fill.commission || tradeExecutionLabel(old) !== tradeExecutionLabel(fill)) changes.updated += 1
+      old.commission !== fill.commission || old.attachedStopPrice !== fill.attachedStopPrice ||
+      tradeExecutionLabel(old) !== tradeExecutionLabel(fill)) changes.updated += 1
     oldFills.delete(keyOf(fill))
   }
   changes.removed = oldFills.size

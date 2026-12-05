@@ -547,8 +547,8 @@ function buildTradeFromFrontmatter(
   const parsedR = parseFloat(stripNotionUrl(fm['max r/r'] ?? ''))
   const rMultiple = Number.isFinite(parsedR) ? parsedR : null
 
-  // Stop Loss
-  const stopLoss = parseFloat(stripNotionUrl(fm['s/l pips'] ?? '')) || null
+  const parsedStopPips = parseFloat(stripNotionUrl(fm['s/l pips'] ?? ''))
+  const stopLossPips = Number.isFinite(parsedStopPips) ? parsedStopPips : null
 
   // Strategy
   const modelRaw = stripNotionUrl(fm['model'] ?? '')
@@ -629,7 +629,7 @@ function buildTradeFromFrontmatter(
       pnl,
       cashCurrency,
       rMultiple,
-      stopLoss,
+      stopLossPips,
       openedAt: openedAt ?? '',
       closedAt: isTerminalStatus ? sourceClosedAt : null,
       tags: collectedTags,
@@ -923,7 +923,7 @@ export async function parseNotionZip(
 
 type NotionField =
   | 'id' | 'symbol' | 'date' | 'position' | 'status' | 'profitLoss'
-  | 'closedDate' | 'pnl' | 'cashCurrency' | 'rMultiple' | 'stopLoss' | 'model' | 'weight'
+  | 'closedDate' | 'pnl' | 'cashCurrency' | 'rMultiple' | 'stopLossPips' | 'model' | 'weight'
   | 'confluences' | 'entrySignal' | 'timeFrame' | 'session'
   | 'mistakes' | 'narrative' | 'psychology' | 'orderType'
   | 'tradeType' | 'entryPerformance' | 'newsImpact'
@@ -935,7 +935,7 @@ const NOTION_FIELD_PATTERNS: [RegExp, NotionField][] = [
   [/^Status$/i, 'status'], [/^Profit\/Loss$/i, 'profitLoss'],
   [/^Net PnL$/i, 'pnl'], [/^Max R\/R$/i, 'rMultiple'],
   [/^(?:Cash )?Currency$/i, 'cashCurrency'], [/^(?:币种|货币)$/i, 'cashCurrency'],
-  [/^S\/L Pips$/i, 'stopLoss'], [/^Model$/i, 'model'],
+  [/^S\/L Pips$/i, 'stopLossPips'], [/^Model$/i, 'model'],
   [/^Weight$/i, 'weight'], [/^Confluences$/i, 'confluences'],
   [/^Entry Signal$/i, 'entrySignal'], [/^Time Frame$/i, 'timeFrame'],
   [/^Session$/i, 'session'], [/^Mistakes$/i, 'mistakes'],
@@ -973,7 +973,7 @@ function mapCsvRowToPreview(
     pnl: 'net pnl',
     cashCurrency: 'cash currency',
     rMultiple: 'max r/r',
-    stopLoss: 's/l pips',
+    stopLossPips: 's/l pips',
     timeFrame: 'time frame',
     entrySignal: 'entry signal',
     orderType: 'order type',
@@ -1215,6 +1215,7 @@ export function executeNotionImport(
       entry: preview.trade.entry ?? 0,
       exit: null,
       stopLoss: preview.trade.stopLoss ?? null,
+      stopLossPips: preview.trade.stopLossPips ?? null,
       size: 0,
       pnl: preview.trade.pnl ?? 0,
       rMultiple: preview.trade.rMultiple ?? 0,

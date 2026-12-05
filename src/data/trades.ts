@@ -125,6 +125,10 @@ interface TradeBase {
   exit: number | null
   stopLoss?: number | null
   initialStopLoss?: number | null // 首次按价格平仓时冻结，避免后续移动止损改写历史 R
+  /** 日志登记的止损距离，单位为 pips。止损价格及成交另存。 */
+  stopLossPips?: number | null
+  /** BTC 报价距离。报价每变动 1 个单位记 1 点。 */
+  stopLossPoints?: number | null
   size: number // 仓位
   pnl: number | null // 盈亏金额；null 表示尚未填写，0 表示真实保本
   /** 现金盈亏的来源币种；大写 ISO 4217 三字母代码，null 表示来源无法确认。 */
@@ -164,6 +168,8 @@ export interface TradeExecution {
   price: number
   commission: number | null
   reason?: string
+  /** 附在已成交开仓订单上的计划止损价，来源于 OANDA 订单历史的「止损价格」。 */
+  attachedStopPrice?: number
 }
 
 /** Origin amounts are retained so reconciling a net statement never deducts fees twice. */

@@ -96,7 +96,7 @@ export function BoardView({
     )
   }, [visible, display.showEmptyGroups])
   const orderedItems = useMemo(() => cols.flatMap((column) => column.items), [cols])
-  useListContextSync(filter, orderedItems)
+  useListContextSync(filter, orderedItems, visible)
   const orderedIdsKey = useMemo(
     () => orderedItems.map((item) => item.id).join('\u0000'),
     [orderedItems],

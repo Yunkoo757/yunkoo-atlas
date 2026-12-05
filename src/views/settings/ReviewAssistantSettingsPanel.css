@@ -1,0 +1,59 @@
+.assistant-settings {
+  display: grid;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
+}
+
+.assistant-settings h2 {
+  margin: 0;
+  font-size: var(--type-section-title-size);
+  font-weight: var(--type-section-title-weight);
+  line-height: var(--type-section-title-line-height);
+}
+
+.assistant-settings + .assistant-settings {
+  margin-block-start: var(--space-section-gap);
+}
+
+.assistant-settings label,
+.assistant-settings-field {
+  display: grid;
+  gap: var(--space-row-gap);
+  color: var(--text-secondary);
+  font-size: var(--type-row-size);
+  line-height: var(--type-row-line-height);
+}
+
+.assistant-settings input:not([type='checkbox']),
+.assistant-settings textarea {
+  width: 100%;
+  min-height: var(--field-height-md);
+}
+
+.assistant-settings-field > button {
+  width: 100%;
+}
+
+.assistant-settings textarea {
+  padding: var(--sp-2) var(--sp-3);
+  line-height: var(--type-body-line-height);
+  resize: vertical;
+}
+
+.assistant-settings .assistant-settings-remove {
+  display: flex;
+  align-items: center;
+}
+
+.assistant-settings-description {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--type-metadata-size);
+  line-height: var(--type-metadata-line-height);
+}
+
+.assistant-settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-control-gap);
+}

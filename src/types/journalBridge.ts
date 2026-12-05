@@ -1,4 +1,8 @@
 import type { AppUpdateState } from '@/lib/appUpdate'
+import type {
+  ModelReviewActionDraft, ReviewDiagnosisEvidence, ReviewAnswer, ReviewQuestion, ReviewAssistantResponse, ReviewAssistantSettings, ReviewAssistantSettingsUpdate,
+} from '@/features/reviewAssistant/contracts'
+import type { ReviewAssistantPrompts } from '@/features/reviewAssistant/diagnosisPrompts'
 import type { WindowHotkeyState, WindowHotkeyUpdateResult } from '@/lib/windowHotkeyBinding'
 import type { KeyChord } from '@/shortcuts/types'
 import type { WindowSizePresetId } from '@/lib/windowBounds'
@@ -136,6 +140,15 @@ export type LibraryLocationState =
 export type TrayDestination = '/list' | '/dashboard' | '/settings'
 
 export interface JournalBridge {
+  reviewAssistant?: {
+    getSettings(): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
+    configure(update: ReviewAssistantSettingsUpdate): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
+    savePrompts(prompts: ReviewAssistantPrompts): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
+    test(): Promise<ReviewAssistantResponse<{ model: string }>>
+    generate(evidence: ReviewDiagnosisEvidence): Promise<ReviewAssistantResponse<ModelReviewActionDraft>>
+    ask(question: ReviewQuestion): Promise<ReviewAssistantResponse<ReviewAnswer>>
+    cancel(id: string): Promise<ReviewAssistantResponse<boolean>>
+  }
   copyCaseContent?: (content: CaseClipboardContent) => Promise<CaseClipboardResult>
   outputImage?: (action: 'copy' | 'save', bytes: Uint8Array) => Promise<boolean>
   isElectron: true
