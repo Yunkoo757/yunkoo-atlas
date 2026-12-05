@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useLocation, useMatch, useNavigate } from 'react-router-dom'
+import { useLocation, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
 import {
   ArrowLeft, ArrowUp, ArrowUpRight, BookmarkPlus, BookOpen, CalendarCheck2, CheckSquare, FileEdit,
   History, Layers, ListChecks, Mic, MicOff, NotebookPen, PanelRight, PictureInPicture2,
@@ -29,6 +29,7 @@ import { getJournalBridge } from '@/storage/runtime'
 import { getNoteDraft, noteDraftKey } from '@/storage/noteDrafts'
 import { useStore } from '@/store/useStore'
 import { useShortcutStore } from '@/store/shortcutStore'
+import { AssistantAttachments } from './AssistantAttachments'
 import { AssistantEvidence } from './AssistantEvidence'
 import { AssistantMark, type AssistantPhase } from './AssistantMark'
 import { AssistantRecordList } from './AssistantRecordList'
@@ -127,7 +128,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
   const [recentOpen, setRecentOpen] = useState(false)
   const [recentPos, setRecentPos] = useState<{ top: number; right: number } | null>(null)
   const [draftOpen, setDraftOpen] = useState(false)
-  const [excerptEditorOpen, setExcerptEditorOpen] = useState(false)
   const [expandedEvidence, setExpandedEvidence] = useState<ReadonlySet<string>>(() => new Set())
   const [previewError, setPreviewError] = useState('')
   const [sendError, setSendError] = useState('')
@@ -258,7 +258,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     setRepair(null)
     setConfirmNewChat(false)
     setRecentOpen(false)
-    setExcerptEditorOpen(false)
     setPreviewError('')
     setSendError('')
     setAutofillError('')
@@ -648,16 +647,27 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       ...(visionImages?.length ? { visionImages } : {}),
     })
   }
+  const detailStateFor = (trade: Trade) => currentTrade
+    ? relatedTradeDetailState(currentTrade.id, trade.id, location.state)
+    : tradeDetailNavState({ pathname: location.pathname, search: location.search, anchorTradeId: trade.id })
   const openOriginal = (trade: Trade) => {
     if (currentTrade?.id === trade.id) return
-    const state = currentTrade ? relatedTradeDetailState(currentTrade.id, trade.id, location.state) :
-      tradeDetailNavState({ pathname: location.pathname, search: location.search, anchorTradeId: trade.id })
-    navigate(tradeDetailPath(trade), { state })
+    navigate(tradeDetailPath(trade), { state: detailStateFor(trade) })
   }
   const openForReview = (trade: Trade) => {
     openOriginal(trade)
     if (layout.mode !== 'docked') onClose()
   }
+  const referenceLink = (trade: Trade): Pick<LinkProps, 'to' | 'state' | 'onClick'> => ({
+    to: tradeDetailPath(trade),
+    state: currentTrade?.id === trade.id ? location.state : detailStateFor(trade),
+    onClick: event => {
+      if (event.button !== 0 || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (currentTrade?.id === trade.id) event.preventDefault()
+      if (threadScroll.current) positions.current[activeKey] = threadScroll.current.scrollTop
+      if (layout.mode !== 'docked') onClose()
+    },
+  })
   const applyWorkbenchProposal = (proposal: AssistantWorkbenchProposal) => {
     navigate(proposal.path + proposal.search)
     if (layout.mode !== 'docked') onClose()
@@ -703,7 +713,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       includeExcerpt: include,
       excerpt: include ? (conversation.excerptManual ? conversation.excerpt : latestNotePlainText) : conversation.excerpt,
     })
-    if (!include) setExcerptEditorOpen(false)
   }
 
   const draftDestinationLabel = chosen
@@ -1072,7 +1081,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
           applying={applying}
           canAskAi={canThink}
           allTrades={trades}
-          strategyNames={strategyNames}
+          referenceLink={referenceLink}
           expandedEvidence={expandedEvidence}
           onToggleEvidence={toggleEvidence}
           waitingStatus={status?.kind === 'waiting' ? status : undefined}
@@ -1117,39 +1126,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
           <IconButton label="移除追问依据" size="sm" disabled={isWaitingHere}
             onClick={() => update({ followUpRef: undefined })}><X size={ICON_SM} aria-hidden /></IconButton>
         </div>}
-        {scopeTrade && (
-          <div className="assistant-excerpt-bar">
-            <div className="assistant-context-toggles">
-              <label className="assistant-check">
-                <input type="checkbox" checked={conversation.includeExcerpt} disabled={isWaitingHere}
-                  onChange={event => toggleExcerpt(event.target.checked)} />
-                <span>附带复盘正文</span>
-              </label>
-              {scopeTradeImageCount > 0 && (
-                <label className="assistant-check" title={visionSupported ? '将盘面截图发给多模态模型看图复盘' : '需在设置页切换支持看图的模型（如 Gemini / GPT-4o）'}>
-                  <input type="checkbox" checked={conversation.includeImages && visionSupported}
-                    disabled={isWaitingHere || !visionSupported}
-                    onChange={event => update({ includeImages: event.target.checked })} />
-                  <span>附带截图（{Math.min(3, scopeTradeImageCount)} 张）</span>
-                  {!visionSupported && <span className="assistant-meta">需看图模型</span>}
-                </label>
-              )}
-            </div>
-            {conversation.includeExcerpt && (
-              <Button size="sm" variant="ghost" disabled={isWaitingHere} onClick={() => setExcerptEditorOpen(open => !open)}>
-                {excerptEditorOpen ? '收起摘录' : '查看摘录'}
-              </Button>
-            )}
-          </div>
-        )}
-        {scopeTrade && conversation.includeExcerpt && excerptEditorOpen && (
-          <div className="assistant-payload">
-            <textarea aria-label="正文摘录" value={effectiveExcerpt} rows={3}
-              maxLength={DIAGNOSIS_EXCERPT_LIMIT} disabled={isWaitingHere}
-              placeholder="附带给模型的复盘正文摘录（最多 800 字）"
-              onChange={event => update({ excerpt: event.target.value, excerptManual: true })} />
-          </div>
-        )}
         {voice.listening && (
           <p className="assistant-meta assistant-voice-live">
             正在听写中文语音…{voice.interim ? `「${voice.interim}」` : '请开始说话'}
@@ -1191,7 +1167,6 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
                   },
                 ]}
               />
-              <span className="assistant-toolbar-divider" aria-hidden />
               <SegmentedControl<AgentExecutionMode>
                 label="执行授权模式"
                 size="sm"
@@ -1213,10 +1188,17 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
               />
             </div>
             <div className="assistant-composer-actions">
+              {scopeTrade && <AssistantAttachments key={scopeTrade.id}
+                includeExcerpt={conversation.includeExcerpt} excerpt={effectiveExcerpt}
+                includeImages={conversation.includeImages && visionSupported && scopeTradeImageCount > 0}
+                imageCount={Math.min(3, scopeTradeImageCount)} canAttachImages={visionSupported} busy={isWaitingHere}
+                onToggleExcerpt={toggleExcerpt} onToggleImages={includeImages => update({ includeImages })}
+                onChangeExcerpt={excerpt => update({ excerpt, excerptManual: true })} onOpenSettings={openSettings} />}
               <IconButton
-                label={voice.listening ? '停止语音速记' : '语音速记'}
+                label="语音速记"
                 tooltip={voice.listening ? '停止听写' : '语音速记'}
-                className={voice.listening ? 'assistant-mic-active' : undefined}
+                className="assistant-voice-btn"
+                pressed={voice.listening}
                 disabled={applying}
                 onClick={voice.toggle}>
                 {voice.listening ? <MicOff size={ICON_SM} aria-hidden /> : <Mic size={ICON_SM} aria-hidden />}

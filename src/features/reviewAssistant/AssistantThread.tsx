@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, Check, Copy, Database, FileText, Image as ImageIcon, PencilLine, RotateCw, Sparkles } from 'lucide-react'
+import { Link, type LinkProps } from 'react-router-dom'
 import { Button } from '@/components/ui/Button'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { IconButton } from '@/components/ui/IconButton'
@@ -7,8 +8,6 @@ import { InlineStatus } from '@/components/ui/InlineStatus'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { Trade } from '@/data/trades'
 import { ICON_SM } from '@/icons/iconSize'
-import { formatTradeCashPnl } from '@/lib/cashCurrency'
-import { fmtR } from '@/lib/format'
 import type {
   AssistantNoteDraftProposal, AssistantWorkbenchProposal, RichReviewAnswer,
 } from './agentContracts'
@@ -22,64 +21,32 @@ import {
   AssistantActionPlanCard, AssistantMetricChartCard, AssistantNoteDraftCard, AssistantWorkbenchCard,
 } from './AssistantRichCards'
 import type { AgentExecutionReceipt } from './agentActionPlan'
-import { extractTradeAssetIds } from './tradeImageEvidence'
 
 const INLINE_TOKEN_RE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\b(?:TRD|CAS|BT|BKT)-\d+\b)/gi
+type ReferenceLink = (target: Trade) => Pick<LinkProps, 'to' | 'state' | 'onClick'>
 
-function TradeRefPill({ token, trade, masked, strategyName, onOpen }: {
-  token: string
-  trade: Trade
-  masked: boolean
-  strategyName?: string
-  onOpen(trade: Trade): void
-}) {
-  const imageCount = extractTradeAssetIds(trade.note).length
-  const summaryParts = [
-    trade.symbol,
-    trade.tradeKind === 'case' ? '案例' : trade.side === 'short' ? '做空' : '做多',
-    ...(trade.tradeKind !== 'case' && (trade.status === 'win' || trade.status === 'loss' || trade.status === 'breakeven')
-      ? [formatTradeCashPnl(trade, null, masked), fmtR(trade.rMultiple)]
-      : []),
-    ...(strategyName ? [strategyName] : []),
-    ...(imageCount > 0 ? [`${imageCount} 张图`] : []),
-  ].filter(Boolean)
-
-  const tooltipText = `${summaryParts.join(' · ')}（点击查看证据）`
+function TradeRefPill({ token, target, referenceLink }: { token: string; target: Trade; referenceLink: ReferenceLink }) {
+  const label = `打开${target.tradeKind === 'case' ? '案例' : '交易详情'} ${target.ref}`
 
   return (
-    <Tooltip label={tooltipText} content={tooltipText}>
-      <button type="button" className="assistant-ref-pill" onClick={() => onOpen(trade)}>
-        {token}
-      </button>
+    <Tooltip label={label} content={label} asChild>
+      <Link {...referenceLink(target)} className="assistant-ref-pill" aria-label={token === target.ref ? label : `${token}，${label}`}>
+        {token}<ArrowUpRight size={ICON_SM} aria-hidden />
+      </Link>
     </Tooltip>
   )
 }
 
-function inlineRichText(
-  text: string,
-  tradeByRef: ReadonlyMap<string, Trade>,
-  strategyNames: ReadonlyMap<string, string>,
-  masked: boolean,
-  onEvidence: (trade: Trade) => void,
-) {
+function inlineRichText(text: string, targetByRef: ReadonlyMap<string, Trade>, referenceLink: ReferenceLink): React.ReactNode[] {
   return text.split(INLINE_TOKEN_RE).filter(Boolean).map((part, index) => {
-    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>
-    if (part.startsWith('`') && part.endsWith('`')) return <code className="assistant-inline-code" key={index}>{part.slice(1, -1)}</code>
-    if (/^(?:TRD|CAS|BT|BKT)-\d+$/i.test(part)) {
-      const matched = tradeByRef.get(part.toUpperCase())
-      if (matched) {
-        return (
-          <TradeRefPill
-            key={index}
-            token={part.toUpperCase()}
-            trade={matched}
-            masked={masked}
-            strategyName={strategyNames.get(matched.strategyId)}
-            onOpen={onEvidence}
-          />
-        )
-      }
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={index}>{inlineRichText(part.slice(2, -2), targetByRef, referenceLink)}</strong>
     }
+    const code = part.startsWith('`') && part.endsWith('`') ? part.slice(1, -1) : null
+    const token = (code ?? part).toUpperCase()
+    const target = targetByRef.get(token)
+    if (target) return <TradeRefPill key={index} token={token} target={target} referenceLink={referenceLink} />
+    if (code !== null) return <code className="assistant-inline-code" key={index}>{code}</code>
     return part
   })
 }
@@ -157,7 +124,7 @@ function formatTurnCopyText(turn: AssistantTurn, masked: boolean): string {
 }
 
 export function AssistantThread({
-  turns, chosen, waitingStatus, masked, applying, canAskAi, allTrades, strategyNames, expandedEvidence,
+  turns, chosen, waitingStatus, masked, applying, canAskAi, allTrades, referenceLink, expandedEvidence,
   onToggleEvidence, onEvidence, onReviewTrade, onDraft, onSendFollowUp, onRepair, onConfirmAutofill,
   onRegenerate, onPromoteToAi, onCancel, onApplyWorkbench, onOpenNoteDraft,
   onExecuteActionPlan, onUndoActionPlan, onNavigateTradeId, onNavigateQuickNotes,
@@ -169,7 +136,7 @@ export function AssistantThread({
   applying: boolean
   canAskAi: boolean
   allTrades: readonly Trade[]
-  strategyNames: ReadonlyMap<string, string>
+  referenceLink: ReferenceLink
   expandedEvidence: ReadonlySet<string>
   onToggleEvidence(id: string, open: boolean): void
   onEvidence(trade: Trade, stopLineAt?: string | null): void
@@ -196,12 +163,22 @@ export function AssistantThread({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const copyTimer = useRef<number>()
 
-  const globalTradeByRef = useMemo(() => {
-    const map = new Map<string, Trade>()
-    for (const t of allTrades) {
-      if (!t.deletedAt) map.set(t.ref.toUpperCase(), t)
+  const targetByRef = useMemo(() => {
+    const active = allTrades.filter(trade => trade.deletedAt === undefined)
+    const caseBySource = new Map<string, Trade>()
+    for (const trade of active) {
+      if (trade.tradeKind !== 'case' || !trade.sourceTradeId) continue
+      const existing = caseBySource.get(trade.sourceTradeId)
+      if (!existing || (trade.recordedAt ?? trade.openedAt) > (existing.recordedAt ?? existing.openedAt)) {
+        caseBySource.set(trade.sourceTradeId, trade)
+      }
     }
-    return map
+    const targets = new Map<string, Trade>()
+    for (const trade of active) {
+      const linkedCase = trade.tradeKind === 'case' ? undefined : caseBySource.get(trade.id)
+      targets.set(trade.ref.toUpperCase(), linkedCase ?? trade)
+    }
+    return targets
   }, [allTrades])
 
   useLayoutEffect(() => {
@@ -314,15 +291,15 @@ export function AssistantThread({
                   {parseReadingBlocks(block.text).map((item, idx) => {
                     if (item.kind === 'ul') {
                       return <ul className="assistant-answer-list" key={idx}>
-                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, globalTradeByRef, strategyNames, masked, openTradeEvidence)}</li>)}
+                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, targetByRef, referenceLink)}</li>)}
                       </ul>
                     }
                     if (item.kind === 'ol') {
                       return <ol className="assistant-answer-list" key={idx}>
-                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, globalTradeByRef, strategyNames, masked, openTradeEvidence)}</li>)}
+                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, targetByRef, referenceLink)}</li>)}
                       </ol>
                     }
-                    return <p key={idx}>{inlineRichText(item.text, globalTradeByRef, strategyNames, masked, openTradeEvidence)}</p>
+                    return <p key={idx}>{inlineRichText(item.text, targetByRef, referenceLink)}</p>
                   })}
                   {block.facts?.length ? <dl className="assistant-facts">
                     {block.facts.map((fact, index) => <div key={index}>
