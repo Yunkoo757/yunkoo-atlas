@@ -57,3 +57,96 @@
   justify-content: flex-end;
   gap: var(--space-control-gap);
 }
+
+.assistant-model-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-control-gap);
+}
+
+.assistant-model-presets .ui-btn.is-selected {
+  background: var(--surface-control-active);
+  border-color: var(--accent-readable);
+  color: var(--text-primary);
+}
+
+.assistant-advanced-details {
+  display: grid;
+  gap: var(--space-row-gap);
+}
+
+.assistant-advanced-body {
+  display: grid;
+  gap: var(--sp-3);
+  padding-block-start: var(--sp-2);
+}
+
+.assistant-shortcut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-control-gap);
+}
+
+.assistant-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-row-gap);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-8);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.assistant-shortcut-label {
+  color: var(--text-primary);
+  font-size: var(--type-row-size);
+  line-height: var(--type-row-line-height);
+}
+
+.assistant-shortcut-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-control-gap);
+}
+
+.assistant-shortcut-capture {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 72px;
+  block-size: var(--control-height-sm);
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-6);
+  border: 1px solid var(--border-default);
+  background: var(--surface-control);
+  color: var(--text-secondary);
+  font-size: var(--type-metadata-size);
+  line-height: var(--type-metadata-line-height);
+  cursor: pointer;
+  transition: background var(--motion-state) var(--ease-out), border-color var(--motion-state) var(--ease-out), color var(--motion-state) var(--ease-out);
+}
+
+.assistant-shortcut-capture:hover {
+  background: var(--surface-control-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.assistant-shortcut-capture.is-recording {
+  background: var(--surface-control-active);
+  border-color: var(--accent-readable);
+  color: var(--text-primary);
+}
+
+.assistant-shortcut-prompt {
+  color: var(--accent-readable);
+  font-size: var(--type-metadata-size);
+}
+
+.assistant-shortcut-caps {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}

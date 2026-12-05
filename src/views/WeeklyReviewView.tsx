@@ -771,6 +771,13 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
           <SaveStatusIndicator />
           {tab === 'review' ? (
             <nav className="wr-view-switch" aria-label="周期复盘视图">
+              {window.journalBridge?.isElectron && (
+                <Button variant="ghost" size="sm" onClick={() => {
+                  dispatchEvent(new CustomEvent('atlas:ai-open', {
+                    detail: { prompt: '结合本周实盘成交与历史周复盘承诺，验收上周承诺并对比本周各策略与时段表现，给出下周唯一重点行动和验收标准。' },
+                  }))
+                }}>AI 复盘初稿</Button>
+              )}
               <Button id="weekly-review-tab-year" variant="ghost" size="sm" onClick={() => changeTab('year')}>年度趋势</Button>
             </nav>
           ) : null}

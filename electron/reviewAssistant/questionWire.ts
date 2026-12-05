@@ -105,28 +105,51 @@ export function readReviewQuestion(input: unknown, readSummary: (input: unknown)
   return { id, prompt: configuredPrompt, question: question.trim(), followUpRef, history: past, summary: facts, records: rows }
 }
 
-export function readReviewAnswer(raw: unknown, allowed: ReadonlySet<string>, expected: readonly string[] = []): ReviewAnswer {
+export function readReviewAnswer(
+  raw: unknown,
+  allowed: ReadonlySet<string>,
+  expected: readonly string[] = [],
+  refByDisplayRef?: ReadonlyMap<string, string>,
+): ReviewAnswer {
   let answer: ReviewAnswer
   try {
     if (typeof raw !== 'string') throw new Error()
     const { blocks, actions, followUps } = record(JSON.parse(raw))
-    if (!Array.isArray(blocks) || !blocks.length || blocks.length > 5 || !Array.isArray(actions) || actions.length > 3) throw new Error()
+    if (!Array.isArray(blocks) || !blocks.length) throw new Error()
+    const safeActions = Array.isArray(actions) ? actions.slice(0, 4) : []
     const refs = (value: unknown) => Array.isArray(value)
       ? [...new Set(value.filter((ref): ref is string => typeof ref === 'string' && allowed.has(ref)))].slice(0, 12)
       : []
     const field = (value: unknown, max: number) => {
-      if (typeof value !== 'string' || !value.trim() || value.trim().length > max) throw new Error()
-      return value.trim()
+      if (typeof value !== 'string' || !value.trim()) throw new Error()
+      return value.trim().slice(0, max)
     }
+    const normalizedBlocks = blocks.slice(0, 8).map(item => {
+      const { title, text, evidence } = record(item)
+      const heading = typeof title === 'string' ? title.trim().slice(0, 70) : ''
+      const content = field(text, 2400)
+      const blockRefs = refs(evidence)
+      if (refByDisplayRef?.size) {
+        const mentioned = `${heading} ${content}`.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []
+        for (const token of mentioned) {
+          const mapped = refByDisplayRef.get(token.toUpperCase())
+          if (mapped && allowed.has(mapped) && !blockRefs.includes(mapped) && blockRefs.length < 12) {
+            blockRefs.push(mapped)
+          }
+        }
+      }
+      return { ...(heading ? { title: heading } : {}), text: content, evidence: blockRefs }
+    })
     answer = {
-      blocks: blocks.map(item => {
-        const { title, text, evidence } = record(item)
-        const heading = typeof title === 'string' ? title.trim().slice(0, 70) : ''
-        return { ...(heading ? { title: heading } : {}), text: field(text, 1200), evidence: refs(evidence) }
-      }),
-      actions: actions.map(item => {
+      blocks: normalizedBlocks,
+      actions: safeActions.flatMap(item => {
         const { action, criteria, evidence } = record(item)
-        return { action: field(action, REVIEW_ACTION_LIMIT), criteria: field(criteria, REVIEW_ACTION_LIMIT), evidence: refs(evidence) }
+        if (typeof action !== 'string' || !action.trim() || typeof criteria !== 'string' || !criteria.trim()) return []
+        return [{
+          action: action.trim().slice(0, REVIEW_ACTION_LIMIT),
+          criteria: criteria.trim().slice(0, REVIEW_ACTION_LIMIT),
+          evidence: refs(evidence),
+        }]
       }),
       ...(Array.isArray(followUps) ? { followUps: [...new Set(followUps.flatMap(item =>
         typeof item === 'string' && item.trim() && item.trim().length <= 100 ? [item.trim()] : []))].slice(0, 2) } : {}),

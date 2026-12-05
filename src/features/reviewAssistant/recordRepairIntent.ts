@@ -20,7 +20,8 @@ export function parseRecordRepair(question: string): RecordRepairIntent | undefi
   const lead = valueMatch?.index != null ? question.slice(0, valueMatch.index) : question
   const command = valueMatch && !/[:：]/.test(valueMatch[1]) ? lead + valueMatch[1] : lead
   if (declinedRepair.test(command) ||
-    /^(?:哪些|哪几笔|哪笔|看看|怎么|如何|为什么|为啥).{0,28}(?:补|修改|修正|录入)/.test(command)) return undefined
+    /^(?:哪些|哪几笔|哪笔|看看|怎么|如何|为什么|为啥).{0,28}(?:补|修改|修正|录入)/.test(command) ||
+    /(?:为什么|为何|原因|分析|诊断|怎么看|复盘一下)/.test(lead)) return undefined
   const actualStop = /实际止损|止损(?:的)?成交/.test(lead)
   if (actualStop) return undefined
   const stopPips = /止损.{0,5}(?:点数|pips?)|(?:点数|pips?).{0,5}止损/i.test(lead)

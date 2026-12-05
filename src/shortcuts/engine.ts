@@ -189,7 +189,8 @@ function runAction(id: string): boolean {
 }
 
 export function handleShortcutKeydown(e: KeyboardEvent, pathname?: string): boolean {
-  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) {
+  const typing = isTypingTarget(e.target)
+  if (e.defaultPrevented || e.repeat || ((e.code !== 'Backquote' || typing) && (e.isComposing || e.keyCode === 229))) {
     clearSequence()
     return false
   }
@@ -197,15 +198,13 @@ export function handleShortcutKeydown(e: KeyboardEvent, pathname?: string): bool
   // Guard against race: host 与当前页面都还没注册动作。
   if (Object.keys(handlers).length === 0 && registeredHandlerMaps.length === 0) return false
 
-  const { cmdkOpen } = useShortcutStore.getState()
+  const { cmdkOpen, modalOverlayCount, lightbox } = useShortcutStore.getState()
   if (cmdkOpen) return false
 
   const chord = chordFromEvent(e)
   if (!chord.key) return false
 
-  const typing = isTypingTarget(e.target)
   const { composerOpen, closeTradeRequest } = useStore.getState()
-  const { modalOverlayCount, lightbox } = useShortcutStore.getState()
   const modalOpen = modalOverlayCount > 0
 
   if (typing && !lightbox) {

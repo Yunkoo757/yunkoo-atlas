@@ -1,12 +1,19 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useLocation, useMatch, useNavigate } from 'react-router-dom'
-import { ArrowLeft, ArrowUp, Settings, SquarePen, X } from 'lucide-react'
+import {
+  ArrowLeft, ArrowUp, ArrowUpRight, BookmarkPlus, BookOpen, CalendarCheck2, CheckSquare, FileEdit,
+  History, Layers, ListChecks, Mic, MicOff, NotebookPen, PanelRight, PictureInPicture2,
+  SearchCheck, Settings, SquarePen, X,
+} from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { IconButton } from '@/components/ui/IconButton'
 import { InlineStatus } from '@/components/ui/InlineStatus'
 import { PopoverSurface } from '@/components/ui/PopoverSurface'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { Select } from '@/components/ui/Select'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { ModalShell, useModalShortcutScope } from '@/components/ui/ModalShell'
 import type { Trade } from '@/data/trades'
 import { formatWeeklyReviewRange, weekEndFor, weekStartFor } from '@/data/weeklyReviews'
@@ -28,6 +35,7 @@ import { AssistantRecordList } from './AssistantRecordList'
 import { AssistantReadinessPanel } from './AssistantReadinessPanel'
 import { AssistantThread } from './AssistantThread'
 import { AssistantWritePreview, type AssistantPreview } from './AssistantWritePreview'
+import { AssistantNoteDraftModal } from './AssistantRichCards'
 import { RecordRepairDialog } from './RecordRepairDialog'
 import { AutomaticRepairDialog } from './AutomaticRepairDialog'
 import type { OandaOpeningOrder } from '@/lib/brokerReconciliation'
@@ -40,6 +48,13 @@ import {
   DIAGNOSIS_EXCERPT_LIMIT, REVIEW_ACTION_LIMIT, REVIEW_ASSISTANT_SETTINGS_PATH, REVIEW_QUESTION_LIMIT,
   type ReviewAssistantSettings,
 } from './contracts'
+import {
+  inferVisionSupport, type AgentExecutionMode, type AgentThinkingMode,
+  type AssistantNoteDraftProposal, type AssistantWorkbenchProposal, type RichReviewAnswer,
+} from './agentContracts'
+import {
+  executeAgentActionPlan, undoAgentActionPlan, type AgentExecutionReceipt,
+} from './agentActionPlan'
 import { assistantScopeKey, buildAssistantContext, type AssistantScope } from './conversationEvidence'
 import { resolveAssistantTarget } from './reviewTarget'
 import { assistantPageScope } from './pageScope'
@@ -47,9 +62,22 @@ import { useAssistantConversation, type AssistantTurn } from './useAssistantConv
 import { answerAssistantQuestion, STOP_LINE_REVIEW_QUESTION } from './groundedAnswers'
 import { planAssistantQuestion } from './assistantQuestion'
 import { WEEKLY_DIAGNOSIS_QUESTION, WEEKLY_READINESS_QUESTION } from './weeklyReviewQuestion'
+import {
+  hashLibraryIdentity, readAssistantAgentPref, readAssistantLayoutPref,
+  saveAssistantAgentPref, saveAssistantLayoutPref,
+  type AssistantAgentPref, type AssistantLayoutPref,
+} from './conversationStorage'
+import { extractTradeAssetIds, loadTradeVisionImages } from './tradeImageEvidence'
+import { useVoiceDictation } from './useVoiceDictation'
 
-export function AssistantWorkspace({ visible, onClose, onPhase }: {
-  visible: boolean; onClose(): void; onPhase(phase: AssistantPhase): void
+const SETTINGS_RELATED_ERROR = /密钥|余额|模型|设置|地址/
+
+export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, onConsumePendingPrompt }: {
+  visible: boolean
+  onClose(): void
+  onPhase(phase: AssistantPhase): void
+  pendingPrompt?: string | null
+  onConsumePendingPrompt?(): void
 }) {
   const { currentTradingDayKey, tradingDayStartHour } = useBusinessDateAnchor()
   const location = useLocation()
@@ -57,6 +85,11 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
   const routeRef = useMatch('/trade/:id')?.params.id
   const trades = useStore(state => state.trades)
   const strategies = useStore(state => state.strategies)
+  const weeklyReviews = useStore(state => state.weeklyReviews)
+  const quickNotes = useStore(state => state.quickNotes)
+  const backtestProjects = useStore(state => state.backtestProjects)
+  const tagPresets = useStore(state => state.tagPresets)
+  const mistakeTagPresets = useStore(state => state.mistakeTagPresets)
   const strategyNames = useMemo(() => new Map(strategies.map(strategy => [strategy.id, strategy.name])), [strategies])
   const stageId = useStore(state => state.currentLiveStageId)
   const stages = useStore(state => state.liveStages)
@@ -69,7 +102,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
   const current = findTradeByRouteParam(trades, routeRef)
   const selectedWeek = resolveAssistantTarget(location, useStore.getState(), currentTradingDayKey)
   const weekStart = weekStartFor(currentTradingDayKey)
-  const week = { librarySession: sessionId, stageId, weekStart }
+  const week = useMemo(() => ({ librarySession: sessionId, stageId, weekStart }), [sessionId, stageId, weekStart])
   const currentTrade = current && !current.deletedAt ? current : undefined
   const pageScope = useMemo(() => assistantPageScope({
     location, list, record: currentTrade ?? (routeRef ? { id: routeRef } : undefined),
@@ -79,14 +112,22 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
   const pageKey = pageScope.kind === 'week' ? `${location.pathname}:${assistantScopeKey(pageScope)}` : assistantScopeKey(pageScope)
   const [override, setOverride] = useState<{ pageKey: string; scope: AssistantScope } | null>(null)
   const scope = override?.pageKey === pageKey ? override.scope : pageScope
+  const [layout, setLayout] = useState<AssistantLayoutPref>(() => readAssistantLayoutPref())
+  const [agentPref, setAgentPref] = useState<AssistantAgentPref>(() => readAssistantAgentPref())
+  const [resizing, setResizing] = useState(false)
+  const [libraryKey, setLibraryKey] = useState<string>('')
   const [evidence, setEvidence] = useState<{ trade: Trade; stopLineAt?: string | null } | null>(null)
   const [settings, setSettings] = useState<ReviewAssistantSettings | null>(null)
   const [settingsError, setSettingsError] = useState('')
   const [preview, setPreview] = useState<AssistantPreview | null>(null)
+  const [noteDraftModal, setNoteDraftModal] = useState<AssistantNoteDraftProposal | null>(null)
   const [repair, setRepair] = useState<{ request: RecordRepairRequest; trigger: HTMLElement | null; manual?: boolean } | null>(null)
   const [orderHistory, setOrderHistory] = useState<{ session: number; history: readonly OandaOpeningOrder[] } | null>(null)
   const [confirmNewChat, setConfirmNewChat] = useState(false)
+  const [recentOpen, setRecentOpen] = useState(false)
+  const [recentPos, setRecentPos] = useState<{ top: number; right: number } | null>(null)
   const [draftOpen, setDraftOpen] = useState(false)
+  const [excerptEditorOpen, setExcerptEditorOpen] = useState(false)
   const [expandedEvidence, setExpandedEvidence] = useState<ReadonlySet<string>>(() => new Set())
   const [previewError, setPreviewError] = useState('')
   const [sendError, setSendError] = useState('')
@@ -100,39 +141,135 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
   const evidenceHeader = useRef<HTMLDivElement>(null)
   const draftBack = useRef<HTMLButtonElement>(null)
   const newChatTrigger = useRef<HTMLButtonElement>(null)
+  const recentTriggerRef = useRef<HTMLButtonElement>(null)
+  const recentPopoverRef = useRef<HTMLDivElement>(null)
   const previewTrigger = useRef<HTMLButtonElement>(null)
   const panelId = useId()
   const draftFieldId = useId()
   const criteriaFieldId = `${draftFieldId}-criteria`
   const api = getJournalBridge()?.reviewAssistant
   const activeKey = assistantScopeKey(scope)
-  const { conversation, status, waiting, hasHistory, resetting, update, submit, cancel, retry, reset } =
-    useAssistantConversation(activeKey)
-  const chosen = conversation.chosen
-  const draftTurn = draftOpen && chosen ? conversation.turns.find(turn => turn.id === chosen.turnId) : undefined
+
+  useEffect(() => {
+    let ignore = false
+    const bridge = getJournalBridge()
+    if (!bridge?.getLibraryPath) {
+      setLibraryKey(`session-${sessionId}`)
+      return
+    }
+    void bridge.getLibraryPath().then(path => {
+      if (!ignore) setLibraryKey(path ? hashLibraryIdentity(path) : `session-${sessionId}`)
+    }).catch(() => {
+      if (!ignore) setLibraryKey(`session-${sessionId}`)
+    })
+    return () => { ignore = true }
+  }, [sessionId])
+
   const scopeTradeId = scope.kind === 'record' ? scope.tradeId : null
   const scopeTrade = scopeTradeId ? trades.find(trade => trade.id === scopeTradeId && !trade.deletedAt) : undefined
-  const context = useMemo(() => buildAssistantContext(scope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames,
-    conversation.includeExcerpt ? conversation.excerpt : ''),
-  [scope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, conversation.includeExcerpt, conversation.excerpt])
+  const scopeLabelFor = useCallback((target: AssistantScope) => {
+    if (target.kind === 'week') {
+      return `${target.target.weekStart.slice(0, 4)}年 · ${formatWeeklyReviewRange(target.target.weekStart)} · ${stages.find(stage => stage.id === target.target.stageId)?.name ?? '实盘'}`
+    }
+    if (target.kind === 'workbench') return target.label
+    const matched = trades.find(trade => trade.id === target.tradeId && !trade.deletedAt)
+    return matched ? `${matched.ref} · ${matched.symbol}` : '当前记录已不可用'
+  }, [stages, trades])
+
+  const rebuildContext = useCallback((targetScope: AssistantScope, targetPlan: Parameters<typeof buildAssistantContext>[7]) => {
+    return buildAssistantContext(targetScope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, '', targetPlan)
+  }, [trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames])
+
+  const agentEnv = useMemo(() => ({
+    trades,
+    strategies,
+    weeklyReviews,
+    quickNotes,
+    backtestProjects,
+    tagPresets,
+    mistakeTagPresets,
+    selectedIds: list?.selectedIds,
+    librarySession: sessionId,
+    stageId,
+    currentTradingDayKey,
+    startHour: tradingDayStartHour,
+    legacyCurrency: currency ?? null,
+  }), [
+    trades, strategies, weeklyReviews, quickNotes, backtestProjects, tagPresets, mistakeTagPresets,
+    list?.selectedIds, sessionId, stageId, currentTradingDayKey, tradingDayStartHour, currency,
+  ])
+
+  const refreshSettings = useCallback(() => {
+    void api?.getSettings().then(reply => {
+      if (reply.ok) setSettings(reply.value)
+    }).catch(() => {})
+  }, [api])
+
+  const {
+    conversation, status, waiting, waitingElsewhere, hasCurrentHistory, recentConversations, resetting,
+    update, submit, regenerate, resolvePendingAutofill, updateTurnExecutionReceipt, cancel, retry, resetCurrent,
+  } = useAssistantConversation({
+    scopeKey: activeKey,
+    scope,
+    scopeLabel: scopeLabelFor(scope),
+    libraryKey,
+    agentEnv,
+    thinkingMode: agentPref.thinkingMode,
+    executionMode: agentPref.executionMode,
+    onPlaybookUpdated: refreshSettings,
+    rebuildContext,
+  })
+
+  const voice = useVoiceDictation(useCallback((spoken: string) => {
+    update({ input: conversation.input ? `${conversation.input} ${spoken}`.slice(0, REVIEW_QUESTION_LIMIT) : spoken.slice(0, REVIEW_QUESTION_LIMIT) })
+  }, [conversation.input, update]))
+
+  const chosen = conversation.chosen
+  const draftTurn = draftOpen && chosen ? conversation.turns.find(turn => turn.id === chosen.turnId) : undefined
+
+  const latestNoteRaw = scopeTrade ? (getNoteDraft(noteDraftKey('trade', scopeTrade.id)) ?? scopeTrade.note) : ''
+  const latestNotePlainText = useMemo(() => {
+    if (!scopeTrade) return ''
+    return stripNoteToPlainText(latestNoteRaw).slice(0, DIAGNOSIS_EXCERPT_LIMIT)
+  }, [scopeTrade, latestNoteRaw])
+
+  const scopeTradeImageCount = useMemo(() => (scopeTrade ? extractTradeAssetIds(latestNoteRaw).length : 0), [scopeTrade, latestNoteRaw])
+  const visionSupported = settings
+    ? (settings.visionEnabled ?? inferVisionSupport(settings.model, settings.baseUrl))
+    : false
+
+  const effectiveExcerpt = conversation.includeExcerpt
+    ? (conversation.excerptManual ? conversation.excerpt : (latestNotePlainText || conversation.excerpt))
+    : ''
+
+  const context = useMemo(() => buildAssistantContext(
+    scope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, effectiveExcerpt,
+  ), [scope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, effectiveExcerpt])
 
   useLayoutEffect(() => {
     setOverride(null)
   }, [pageKey])
+
   useLayoutEffect(() => {
     setEvidence(null)
     setDraftOpen(false)
     setPreview(null)
+    setNoteDraftModal(null)
     setRepair(null)
     setConfirmNewChat(false)
+    setRecentOpen(false)
+    setExcerptEditorOpen(false)
     setPreviewError('')
     setSendError('')
     setAutofillError('')
   }, [activeKey, pageKey])
+
   useModalShortcutScope(visible && focused)
+
   useEffect(() => {
     onPhase(waiting || applying ? 'thinking' : conversation.turns.length ? 'answered' : 'idle')
   }, [waiting, applying, conversation.turns.length, onPhase])
+
   useEffect(() => {
     if (!visible) return
     setSettingsError('')
@@ -144,17 +281,214 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
     }).catch(() => { if (!ignore) setSettingsError('无法读取模型设置。') })
     return () => { ignore = true }
   }, [api, visible])
+
   useEffect(() => {
     if (!visible) return
     if (evidence) evidenceHeader.current?.focus({ preventScroll: true })
     else if (draftTurn) draftBack.current?.focus({ preventScroll: true })
     else input.current?.focus({ preventScroll: true })
   }, [visible, evidence, draftTurn])
+
   useLayoutEffect(() => {
-    if (visible && !evidence && !draftTurn && threadScroll.current) threadScroll.current.scrollTop = positions.current[activeKey] ?? 0
+    if (visible && !evidence && !draftTurn && threadScroll.current) {
+      threadScroll.current.scrollTop = positions.current[activeKey] ?? 0
+    }
   }, [activeKey, evidence, draftTurn, visible])
 
+  useLayoutEffect(() => {
+    const el = input.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 148)}px`
+  }, [conversation.input, visible, layout.mode, layout.dockedWidth])
+
+  useEffect(() => {
+    if (!recentOpen) return
+    const syncPosition = () => {
+      const rect = recentTriggerRef.current?.getBoundingClientRect()
+      if (!rect) return
+      setRecentPos({
+        top: Math.round(rect.bottom + 6),
+        right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+      })
+    }
+    syncPosition()
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (recentTriggerRef.current?.contains(target) || recentPopoverRef.current?.contains(target)) return
+      setRecentOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setRecentOpen(false)
+      }
+    }
+    window.addEventListener('resize', syncPosition)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('resize', syncPosition)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [recentOpen, layout.mode, layout.dockedWidth])
+
+  useEffect(() => {
+    if (!resizing) return
+    const onMove = (event: MouseEvent) => {
+      const nextWidth = Math.min(680, Math.max(360, Math.round(window.innerWidth - event.clientX)))
+      setLayout(previous => ({ ...previous, dockedWidth: nextWidth }))
+    }
+    const onUp = () => {
+      setResizing(false)
+      setLayout(currentLayout => {
+        saveAssistantLayoutPref(currentLayout)
+        return currentLayout
+      })
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [resizing])
+
+  const symbolsFor = useCallback((target: typeof week) => {
+    const start = shiftCalendarDay(target.weekStart, -1)
+    const end = shiftCalendarDay(weekEndFor(target.weekStart), 1)
+    return [...new Set(trades.filter(trade =>
+      trade.tradeKind === 'live' && trade.liveStageId === target.stageId && !trade.deletedAt && trade.symbol.trim() &&
+      (trade.closedTradingDayKey ?? trade.closedAt?.slice(0, 10) ?? trade.openedAt.slice(0, 10)) >= start &&
+      trade.openedAt.slice(0, 10) <= end).map(trade => trade.symbol))].sort()
+  }, [trades])
+
+  const send = useCallback(async (overrideText?: string, sendOptions?: { forceLocal?: boolean }) => {
+    const rawQuestion = (overrideText ?? conversation.input).trim()
+    if (!rawQuestion || waiting || resetting || applyingRef.current || !context) return
+    if (voice.listening) voice.stop()
+    setPreviewError('')
+    setSendError('')
+    setAutofillError('')
+    const plan = planAssistantQuestion({
+      question: rawQuestion, scope, currentWeek: week, symbolCatalog, symbolsFor, strategies,
+      currentRecordSymbol: scopeTrade?.symbol,
+      workbenchSymbols: context.auditedTrades?.map(trade => trade.symbol),
+      findRecord: ref => trades.find(trade => !trade.deletedAt && trade.ref.toUpperCase() === ref.toUpperCase()),
+      previous: conversation.turns.at(-1)?.plan, openedRef: conversation.followUpRef,
+    })
+    const { scope: effectiveScope, topic } = plan
+    const excerpt = effectiveScope.kind === 'record' && scope.kind === 'record' && effectiveScope.tradeId === scope.tradeId
+      ? effectiveExcerpt : ''
+    const requestContext = buildAssistantContext(effectiveScope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, excerpt, plan)
+    if (!requestContext) return
+    const readinessFilter = topic.kind === 'diagnosis' ? 'all' : topic.kind === 'readiness' ? topic.filter : undefined
+    const canThinkNow = Boolean(api && settings?.configured)
+    // 已连接 AI 模型时默认采用「Agent 优先」：自然语言直达具备 18 项本地工具的 Agent，彻底杜绝正则截胡；
+    // 仅在未配置模型（离线本地核算）或显式触发本地快查时走本地静态回答。
+    const useLocalEngine = !canThinkNow || Boolean(sendOptions?.forceLocal)
+    const local = useLocalEngine ? answerAssistantQuestion(requestContext, plan, canThinkNow) : undefined
+    if (!local && !canThinkNow) {
+      setSendError(settingsError || '连接 AI 模型后可以自由对话、看图或让 Agent 执行批量操作。')
+      return
+    }
+    const subScope = [...plan.facets.strategyIds.map(id => strategyNames.get(id) ?? id), ...plan.facets.sessions]
+    const scopeHint = effectiveScope.kind === 'workbench'
+      ? [effectiveScope.label, ...(plan.workbenchWeek ? [formatWeeklyReviewRange(plan.workbenchWeek)] : []),
+        ...subScope, ...plan.symbols].join(' · ')
+      : assistantScopeKey(effectiveScope) !== activeKey || plan.symbols.length > 1 || subScope.length
+        ? effectiveScope.kind === 'week'
+          ? [formatWeeklyReviewRange(effectiveScope.target.weekStart), ...subScope, ...plan.symbols].join(' · ')
+          : requestContext.records[0]?.displayRef
+        : undefined
+    const repairs = useLocalEngine || topic.kind === 'repair'
+      ? verifiedAutofill(plan, requestContext, {
+          librarySession: sessionId, trades, strategies,
+          orders: orderHistory?.session === sessionId ? orderHistory.history : [], startHour: tradingDayStartHour,
+        })
+      : []
+
+    if (repairs.length && topic.kind === 'repair') {
+      applyingRef.current = true
+      setApplying(true)
+      try {
+        const saved = await saveRecordRepairs(repairs)
+        const state = useStore.getState()
+        if (state.librarySession !== sessionId) return
+        const refreshedContext = buildAssistantContext(effectiveScope, state.trades, currentTradingDayKey, tradingDayStartHour,
+          currency, strategyNames, excerpt, plan) ?? requestContext
+        const response = {
+          blocks: [{
+            title: '止损点数已登记', text: '依据已核对的开仓订单写入空白点数栏。',
+            evidence: refreshedContext.records.filter(row => repairs.some(item => item.before.ref === row.displayRef)).map(row => row.ref),
+          }],
+          actions: [],
+        }
+        const receipt = saved.actionId ? {
+          actionId: saved.actionId, librarySession: sessionId,
+          rows: repairs.map(item => ({ ref: item.before.ref, value: item.changes[0].after, source: item.changes[0].source })),
+        } : undefined
+        submit(plan, refreshedContext, response, { questionText: rawQuestion, scopeHint, readinessFilter, autofill: receipt })
+      } catch (error) {
+        setAutofillError(userFacingErrorMessage(error, '自动补录未完成，请重试。'))
+      } finally {
+        applyingRef.current = false
+        setApplying(false)
+      }
+      return
+    }
+
+    let visionImages: string[] | undefined
+    if (!local && scopeTrade && conversation.includeImages && scopeTradeImageCount > 0 && visionSupported) {
+      visionImages = await loadTradeVisionImages(latestNoteRaw)
+    }
+
+    const promptId = effectiveScope.kind === 'week' ? effectiveScope.mode : requestContext.summary.type
+    submit(plan, requestContext, local, {
+      questionText: rawQuestion,
+      scopeHint,
+      readinessFilter,
+      ...(repairs.length ? { pendingAutofill: repairs } : {}),
+      ...(visionImages?.length ? { visionImages } : {}),
+      customPrompt: settings?.prompts?.[promptId],
+      playbook: settings?.playbook,
+      thinkingMode: agentPref.thinkingMode,
+      executionMode: agentPref.executionMode,
+    })
+    if (topic.kind === 'repair' && useLocalEngine) {
+      const manual = Boolean(topic.intent.field && topic.intent.value)
+      const rows = manual ? repairRows(requestContext, plan.refs, true) : automaticRepairRows(requestContext, plan.refs)
+      if (rows.length && (!manual || rows.length === 1)) {
+        setRepair({ request: { librarySession: sessionId, rows, intent: topic.intent }, trigger: input.current, manual })
+      }
+    }
+  }, [
+    conversation.input, conversation.turns, conversation.followUpRef, conversation.includeImages,
+    waiting, resetting, context, scope, week, symbolCatalog, symbolsFor, strategies, scopeTrade, scopeTradeImageCount,
+    visionSupported, latestNoteRaw, trades, effectiveExcerpt, currentTradingDayKey, tradingDayStartHour, currency,
+    strategyNames, api, settings, settingsError, activeKey, sessionId, orderHistory, submit, voice,
+    agentPref.thinkingMode, agentPref.executionMode,
+  ])
+
+  useEffect(() => {
+    if (!visible || !pendingPrompt || !context) return
+    onConsumePendingPrompt?.()
+    void send(pendingPrompt)
+  }, [visible, pendingPrompt, context, onConsumePendingPrompt, send])
+
   if (!visible) return null
+
+  const cutoff30d = shiftCalendarDay(currentTradingDayKey, -29)
+  const stageLiveTrades = trades.filter(trade => trade.tradeKind === 'live' && trade.liveStageId === stageId && !trade.deletedAt)
+  const last30dIds = stageLiveTrades.filter(trade => {
+    const key = trade.closedTradingDayKey ?? trade.closedAt?.slice(0, 10) ?? trade.openedAt.slice(0, 10)
+    return key >= cutoff30d
+  }).map(trade => trade.id)
+  const stageAllIds = stageLiveTrades.map(trade => trade.id)
+  const currentStageName = stages.find(stage => stage.id === stageId)?.name ?? '实盘'
 
   const options = new Map<string, { scope: AssistantScope; label: string }>()
   const add = (option: AssistantScope, label: string) => options.set(assistantScopeKey(option), { scope: option, label })
@@ -162,46 +496,96 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
   add({ kind: 'week', mode: 'weekly-trades', target: week, symbol: '' }, '本周实盘')
   add({ kind: 'week', mode: 'weekly-trades', target: { ...week, weekStart: shiftCalendarDay(weekStart, -7) }, symbol: '' }, '上周实盘')
   add({ kind: 'week', mode: 'loss-reentry', target: week, symbol: '' }, '本周连亏重进')
+  add({
+    kind: 'workbench', mode: 'journal', librarySession: sessionId,
+    key: `live-30d:${stageId}:${currentTradingDayKey}`,
+    label: `近 30 天实盘 · ${currentStageName}`,
+    visibleIds: last30dIds,
+  }, '近 30 天实盘')
+  add({
+    kind: 'workbench', mode: 'journal', librarySession: sessionId,
+    key: `live-stage:${stageId}`,
+    label: `当前阶段实盘 · ${currentStageName}`,
+    visibleIds: stageAllIds,
+  }, '当前阶段实盘')
   if (selectedWeek.weekStart !== weekStart || selectedWeek.stageId !== stageId) {
     add({ kind: 'week', mode: 'weekly-trades', target: selectedWeek, symbol: '' }, '当前周复盘')
   }
   if (currentTrade) add({ kind: 'record', tradeId: currentTrade.id, librarySession: sessionId }, `${currentTrade.ref} · ${currentTrade.symbol}`)
-  const symbolsFor = (target: typeof week) => {
-    const start = shiftCalendarDay(target.weekStart, -1)
-    const end = shiftCalendarDay(weekEndFor(target.weekStart), 1)
-    return [...new Set(trades.filter(trade =>
-      trade.tradeKind === 'live' && trade.liveStageId === target.stageId && !trade.deletedAt && trade.symbol.trim() &&
-      (trade.closedTradingDayKey ?? trade.closedAt?.slice(0, 10) ?? trade.openedAt.slice(0, 10)) >= start &&
-      trade.openedAt.slice(0, 10) <= end).map(trade => trade.symbol))].sort()
-  }
+
   const symbols = scope.kind === 'week' ? symbolsFor(scope.target) : []
-  // The symbol acts as a secondary filter and does not invent another primary scope option.
   const primaryScope = scope.kind === 'week' ? { ...scope, symbol: '' } : scope
   const primaryKey = assistantScopeKey(primaryScope)
-  if (!options.has(primaryKey)) add(primaryScope,
-    scope.kind === 'record' ? scopeTrade ? `${scopeTrade.ref} · ${scopeTrade.symbol}` : '已选交易'
-      : scope.kind === 'week' ? formatWeeklyReviewRange(scope.target.weekStart) : scope.label)
-  const scopeLabel = scope.kind === 'week'
-    ? `${scope.target.weekStart.slice(0, 4)}年 · ${formatWeeklyReviewRange(scope.target.weekStart)} · ${stages.find(stage => stage.id === scope.target.stageId)?.name ?? '实盘'}`
+  if (!options.has(primaryKey)) {
+    add(primaryScope,
+      scope.kind === 'record' ? scopeTrade ? `${scopeTrade.ref} · ${scopeTrade.symbol}` : '已选交易'
+        : scope.kind === 'week' ? formatWeeklyReviewRange(scope.target.weekStart) : scope.label)
+  }
+
+  const scopeMetaText = scope.kind === 'week'
+    ? `${formatWeeklyReviewRange(scope.target.weekStart)} · ${stages.find(stage => stage.id === scope.target.stageId)?.name ?? '实盘'}`
     : scope.kind === 'workbench'
-      ? context ? `当前筛选 · ${context.eligibleCount} ${scope.mode === 'cases' ? '个案例' : '条记录'}` : '正在读取当前筛选'
-      : scopeTrade ? `${scopeTrade.ref} · ${scopeTrade.tradeKind === 'case' ? '案例' : '交易'}` : '当前记录已不可用'
-  const isWaiting = status?.kind === 'waiting'
+      ? context ? `${context.eligibleCount} ${scope.mode === 'cases' ? '个案例' : '条记录'}` : '读取中…'
+      : scopeTrade ? (scopeTrade.tradeKind === 'case' ? '案例详情' : '实盘详情') : '当前记录已不可用'
+
+  const isWaitingHere = status?.kind === 'waiting'
   const canThink = Boolean(api && settings?.configured)
   const canAsk = Boolean(context)
   const openSettings = () => { onClose(); navigate(REVIEW_ASSISTANT_SETTINGS_PATH) }
-  const clearTransient = () => { setEvidence(null); setDraftOpen(false); setRepair(null); setPreviewError(''); setSendError(''); setAutofillError('') }
+  const clearTransient = () => { setEvidence(null); setDraftOpen(false); setRepair(null); setNoteDraftModal(null); setPreviewError(''); setSendError(''); setAutofillError('') }
+  const toggleLayoutMode = () => {
+    setLayout(previous => {
+      const next: AssistantLayoutPref = { ...previous, mode: previous.mode === 'docked' ? 'floating' : 'docked' }
+      saveAssistantLayoutPref(next)
+      return next
+    })
+  }
+  const updateAgentPref = (patch: Partial<AssistantAgentPref>) => {
+    setAgentPref(previous => {
+      const next = { ...previous, ...patch }
+      saveAssistantAgentPref(next)
+      return next
+    })
+  }
+  const handleExecuteActionPlan = async (turn: AssistantTurn, selectedIds: string[]) => {
+    const plan = (turn.answer as RichReviewAnswer).rich?.actionPlan
+    if (!plan) return
+    const receipt = await executeAgentActionPlan(plan, selectedIds, {
+      currentPlaybook: settings?.playbook,
+      autoExecuted: false,
+    })
+    updateTurnExecutionReceipt(turn.id, receipt)
+    if (plan.items.some(item => selectedIds.includes(item.id) && item.payload.kind === 'update_playbook')) {
+      refreshSettings()
+    }
+  }
+  const handleUndoActionPlan = async (turn: AssistantTurn, receipt: AgentExecutionReceipt) => {
+    await undoAgentActionPlan(receipt)
+    updateTurnExecutionReceipt(turn.id, { ...receipt, undone: true })
+    if (receipt.rollback?.previousPlaybook !== undefined) {
+      refreshSettings()
+    }
+  }
+  const navigateToTradeId = (tradeId: string) => {
+    const found = useStore.getState().trades.find(t => t.id === tradeId && !t.deletedAt)
+    if (found) openForReview(found)
+  }
+  const navigateToQuickNotes = () => {
+    navigate('/quick-notes')
+    if (layout.mode !== 'docked') onClose()
+  }
   const startNewChat = () => {
-    reset()
+    resetCurrent()
     clearTransient()
     setConfirmNewChat(false)
     setExpandedEvidence(new Set())
-    positions.current = {}
+    delete positions.current[activeKey]
     if (threadScroll.current) threadScroll.current.scrollTop = 0
     requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
   }
   const selectScope = (next: AssistantScope) => {
     setEvidence(null)
+    setRecentOpen(false)
     setOverride(assistantScopeKey(next) === assistantScopeKey(pageScope) ? null : { pageKey, scope: next })
   }
   const toggleEvidence = (key: string, open: boolean) => setExpandedEvidence(previous => {
@@ -216,71 +600,53 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
     update({ followUpRef: trade.ref })
     setEvidence({ trade, stopLineAt })
   }
-  const send = async () => {
-    if (!waiting && !resetting && !applyingRef.current && canAsk && context) {
-      setPreviewError('')
-      setSendError('')
-      setAutofillError('')
-      const plan = planAssistantQuestion({ question: conversation.input, scope, currentWeek: week, symbolCatalog, symbolsFor, strategies,
-        currentRecordSymbol: scopeTrade?.symbol,
-        workbenchSymbols: context.auditedTrades?.map(trade => trade.symbol),
-        findRecord: ref => trades.find(trade => !trade.deletedAt && trade.ref.toUpperCase() === ref.toUpperCase()),
-        previous: conversation.turns.at(-1)?.plan, openedRef: conversation.followUpRef })
-      const { scope: effectiveScope, topic } = plan
-      const excerpt = effectiveScope.kind === 'record' && scope.kind === 'record' && effectiveScope.tradeId === scope.tradeId &&
-        conversation.includeExcerpt ? conversation.excerpt : ''
-      const requestContext = buildAssistantContext(effectiveScope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, excerpt, plan)
-      if (!requestContext) return
-      const readinessFilter = topic.kind === 'diagnosis' ? 'all' : topic.kind === 'readiness' ? topic.filter : undefined
-      const local = answerAssistantQuestion(requestContext, plan, canThink)
-      if (!local && !canThink) {
-        setSendError(settingsError || '连接 DeepSeek 后可以分析这类问题。')
-        return
-      }
-      const subScope = [...plan.facets.strategyIds.map(id => strategyNames.get(id) ?? id), ...plan.facets.sessions]
-      const scopeHint = effectiveScope.kind === 'workbench'
-        ? [effectiveScope.label, ...(plan.workbenchWeek ? [formatWeeklyReviewRange(plan.workbenchWeek)] : []),
-          ...subScope, ...plan.symbols].join(' · ')
-        : assistantScopeKey(effectiveScope) !== activeKey || plan.symbols.length > 1 || subScope.length
-        ? effectiveScope.kind === 'week'
-          ? [formatWeeklyReviewRange(effectiveScope.target.weekStart), ...subScope, ...plan.symbols].join(' · ')
-          : requestContext.records[0]?.displayRef
-        : undefined
-      const repairs = verifiedAutofill(plan, requestContext, { librarySession: sessionId, trades, strategies,
-        orders: orderHistory?.session === sessionId ? orderHistory.history : [], startHour: tradingDayStartHour })
-      if (repairs.length) {
-        applyingRef.current = true
-        setApplying(true)
-        try {
-          const saved = await saveRecordRepairs(repairs)
-          const state = useStore.getState()
-          if (state.librarySession !== sessionId) return
-          const refreshedContext = buildAssistantContext(effectiveScope, state.trades, currentTradingDayKey, tradingDayStartHour,
-            currency, strategyNames, excerpt, plan) ?? requestContext
-          const response = topic.kind === 'repair' ? { blocks: [{
-            title: '止损点数已登记', text: '依据已核对的开仓订单写入空白点数栏。',
-            evidence: refreshedContext.records.filter(row => repairs.some(item => item.before.ref === row.displayRef)).map(row => row.ref),
-          }], actions: [] } : answerAssistantQuestion(refreshedContext, plan, false)
-          const receipt = saved.actionId ? { actionId: saved.actionId, librarySession: sessionId,
-            rows: repairs.map(item => ({ ref: item.before.ref, value: item.changes[0].after, source: item.changes[0].source })) } : undefined
-          submit(plan, refreshedContext, response ?? local, { scopeHint, readinessFilter, autofill: receipt })
-        } catch (error) {
-          setAutofillError(userFacingErrorMessage(error, '自动补录未完成，请重试。'))
-        } finally {
-          applyingRef.current = false
-          setApplying(false)
-        }
-        return
-      }
-      submit(plan, requestContext, local, { scopeHint, readinessFilter })
-      if (topic.kind === 'repair') {
-        const manual = Boolean(topic.intent.field && topic.intent.value)
-        const rows = manual ? repairRows(requestContext, plan.refs, true) : automaticRepairRows(requestContext, plan.refs)
-        if (rows.length && (!manual || rows.length === 1)) {
-          setRepair({ request: { librarySession: sessionId, rows, intent: topic.intent }, trigger: input.current, manual })
-        }
-      }
+  const confirmPendingAutofill = async (turn: AssistantTurn) => {
+    if (applyingRef.current || !turn.pendingAutofill?.length) return
+    applyingRef.current = true
+    setApplying(true)
+    setAutofillError('')
+    try {
+      const saved = await saveRecordRepairs(turn.pendingAutofill)
+      const state = useStore.getState()
+      if (state.librarySession !== sessionId) return
+      const excerpt = turn.plan.scope.kind === 'record' && scope.kind === 'record' && turn.plan.scope.tradeId === scope.tradeId
+        ? effectiveExcerpt : ''
+      const refreshedContext = buildAssistantContext(turn.plan.scope, state.trades, currentTradingDayKey, tradingDayStartHour,
+        currency, strategyNames, excerpt, turn.plan) ?? turn.context
+      const refreshedAnswer = answerAssistantQuestion(refreshedContext, turn.plan, false)
+      const receipt = saved.actionId ? {
+        actionId: saved.actionId,
+        librarySession: sessionId,
+        rows: turn.pendingAutofill.map(item => ({ ref: item.before.ref, value: item.changes[0].after, source: item.changes[0].source })),
+      } : undefined
+      resolvePendingAutofill(turn.id, receipt, refreshedContext, refreshedAnswer)
+    } catch (error) {
+      setAutofillError(userFacingErrorMessage(error, '自动补录未完成，请重试。'))
+    } finally {
+      applyingRef.current = false
+      setApplying(false)
     }
+  }
+  const handleRegenerate = async (turn: AssistantTurn) => {
+    if (waiting || resetting || applyingRef.current) return
+    if (!canThink) {
+      setSendError(settingsError || '连接模型后可以重新生成诊断。')
+      return
+    }
+    const excerpt = turn.plan.scope.kind === 'record' && scope.kind === 'record' && turn.plan.scope.tradeId === scope.tradeId
+      ? effectiveExcerpt : ''
+    const latestContext = buildAssistantContext(turn.plan.scope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, excerpt, turn.plan)
+      ?? turn.context
+    const visionImages = scopeTrade && conversation.includeImages && scopeTradeImageCount > 0 && visionSupported
+      ? await loadTradeVisionImages(latestNoteRaw) : undefined
+    const promptId = turn.plan.scope.kind === 'week' ? turn.plan.scope.mode : latestContext.summary.type
+    regenerate(turn.id, latestContext, {
+      customPrompt: settings?.prompts?.[promptId],
+      playbook: settings?.playbook,
+      thinkingMode: agentPref.thinkingMode,
+      executionMode: agentPref.executionMode,
+      ...(visionImages?.length ? { visionImages } : {}),
+    })
   }
   const openOriginal = (trade: Trade) => {
     if (currentTrade?.id === trade.id) return
@@ -290,7 +656,11 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
   }
   const openForReview = (trade: Trade) => {
     openOriginal(trade)
-    onClose()
+    if (layout.mode !== 'docked') onClose()
+  }
+  const applyWorkbenchProposal = (proposal: AssistantWorkbenchProposal) => {
+    navigate(proposal.path + proposal.search)
+    if (layout.mode !== 'docked') onClose()
   }
   const startPreview = () => {
     if (!conversation.chosen) return
@@ -311,8 +681,12 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
     const action = turn.answer.actions[index]
     if (!action || turn.plan.scope.kind === 'workbench') return
     setPreviewError('')
-    update({ chosen: { turnId: turn.id, index, scope: turn.plan.scope,
-      draft: { action: action.action, criteria: action.criteria } } })
+    update({
+      chosen: {
+        turnId: turn.id, index, scope: turn.plan.scope,
+        draft: { action: action.action, criteria: action.criteria },
+      },
+    })
   }
   const openDraft = (turn: AssistantTurn) => {
     if (threadScroll.current) positions.current[activeKey] = threadScroll.current.scrollTop
@@ -325,63 +699,257 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
     update({ chosen: { ...chosen, draft: { ...chosen.draft, [field]: value } } })
   }
   const toggleExcerpt = (include: boolean) => {
-    const text = conversation.excerpt || (scopeTrade
-      ? stripNoteToPlainText(getNoteDraft(noteDraftKey('trade', scopeTrade.id)) ?? scopeTrade.note).slice(0, DIAGNOSIS_EXCERPT_LIMIT) : '')
-    update({ includeExcerpt: include, excerpt: text })
+    update({
+      includeExcerpt: include,
+      excerpt: include ? (conversation.excerptManual ? conversation.excerpt : latestNotePlainText) : conversation.excerpt,
+    })
+    if (!include) setExcerptEditorOpen(false)
   }
+
+  const draftDestinationLabel = chosen
+    ? chosen.scope.kind === 'week'
+      ? `${chosen.scope.target.weekStart.slice(0, 4)}年 · ${formatWeeklyReviewRange(chosen.scope.target.weekStart)} · 下周行动`
+      : chosen.scope.kind === 'record'
+        ? (() => {
+            const targetId = chosen.scope.tradeId
+            const targetTrade = trades.find(item => item.id === targetId && !item.deletedAt)
+            return targetTrade ? `${targetTrade.ref} · ${targetTrade.tradeKind === 'case' ? '案例正文' : '交易复盘正文'}` : '所选记录正文'
+          })()
+        : ''
+    : ''
+
   const evidenceSummary = context?.summary
   const summary = evidenceSummary?.type === 'weekly-trades' ||
     (evidenceSummary?.type === 'workbench' && evidenceSummary.kind === 'journal') ? evidenceSummary : null
   const isCaseScope = scope.kind === 'record' ? scopeTrade?.tradeKind === 'case' : scope.kind === 'workbench' && scope.mode === 'cases'
   const promptExamples = scope.kind === 'record'
     ? isCaseScope ? ['这个案例的复盘资料还缺什么？', '这个案例有哪些已登记的判断依据？']
-      : context?.records[0]?.prices?.actualStopDistance != null
-      ? ['这笔实际止损多少点？', '这笔最值得核对的执行偏差是什么？']
-      : ['这笔的净盈亏和佣金是多少？', '这笔最值得核对的执行偏差是什么？']
+      : [
+          context?.records[0]?.prices?.actualStopDistance != null ? '这笔实际止损多少点？' : '这笔的净盈亏和佣金是多少？',
+          `结合执行数据为 ${scopeTrade?.ref ?? '这笔交易'} 起草复盘正文，并对比案例库相似样本。`,
+          `把 ${scopeTrade?.ref ?? '这笔交易'} 提炼为一条案例草稿。`,
+        ]
     : scope.kind === 'workbench'
       ? scope.mode === 'cases'
         ? ['当前范围有多少个案例？', '看看当前案例哪些复盘资料需要补齐。']
-        : ['当前列表的胜率、净盈亏和平均 R 是多少？', '看看当前列表哪些复盘资料需要补齐。']
-    : scope.mode === 'loss-reentry'
-      ? [STOP_LINE_REVIEW_QUESTION, WEEKLY_READINESS_QUESTION]
-      : [WEEKLY_DIAGNOSIS_QUESTION, WEEKLY_READINESS_QUESTION]
-  const fillQuestion = (value: string) => {
-    setSendError('')
-    update({ input: value })
-    input.current?.focus()
-  }
+        : ['当前列表的胜率、净盈亏和平均 R 是多少？', '对比各策略与各交易时段的表现，并找出最大拖累。', '看看当前列表哪些复盘资料需要补齐。']
+      : scope.mode === 'loss-reentry'
+        ? [STOP_LINE_REVIEW_QUESTION, WEEKLY_READINESS_QUESTION]
+        : [WEEKLY_DIAGNOSIS_QUESTION, '验收上周周复盘承诺，并对比本周各策略与时段表现。', WEEKLY_READINESS_QUESTION]
 
-  return <PopoverSurface id="atlas-review-assistant-workspace" kind="modal" className="assistant-workspace" role="region" labelledBy={panelId}
+  const selectedCount = list?.selectedIds?.length ?? 0
+  const prefillQuickRecord = (promptPrefix: string) => {
+    update({ input: promptPrefix })
+    requestAnimationFrame(() => input.current?.focus())
+  }
+  const agentWorkflows = scope.kind === 'workbench' && scope.mode === 'cases'
+    ? [
+        {
+          id: 'cases-audit',
+          label: '盘点缺漏案例',
+          icon: ListChecks,
+          onRun: () => void send('盘点当前案例库中缺少正文、标签或待补充复盘依据的案例，并规划批量整理标签与重点标记。'),
+        },
+        {
+          id: 'cases-cluster',
+          label: '按错因聚类分析',
+          icon: Layers,
+          onRun: () => void send('按错因标签与策略维度汇总当前案例库，找出出现频率最高的 3 类重复问题并给出代表案例编号。'),
+        },
+        {
+          id: 'cases-playbook',
+          label: '提炼系统规则',
+          icon: BookOpen,
+          onRun: () => void send('结合当前案例库中的高频错因与标准案例，总结 1~3 条可直接执行的交易规则，并规划记入交易系统手册。'),
+        },
+        {
+          id: 'cases-quick-note',
+          label: '记一条随记',
+          icon: NotebookPen,
+          onRun: () => prefillQuickRecord('帮我记一条随记：'),
+        },
+      ]
+    : scope.kind === 'record' && scopeTrade
+      ? isCaseScope
+        ? [
+            {
+              id: 'case-complete',
+              label: '补全案例解析',
+              icon: FileEdit,
+              onRun: () => void send(`结合 ${scopeTrade.ref} 的已有数据与上下文，起草结构化的案例解析正文并建议补充标签。`),
+            },
+            {
+              id: 'case-similar',
+              label: '对照相似案例',
+              icon: SearchCheck,
+              onRun: () => void send(`在案例库中检索与 ${scopeTrade.ref} 同品种或同错因的相似案例，对比异同并总结要点。`),
+            },
+            {
+              id: 'case-playbook',
+              label: '提炼规则入库',
+              icon: BookOpen,
+              onRun: () => void send(`从案例 ${scopeTrade.ref} 中提炼一条清晰可验收的规则，规划追加到我的交易系统手册。`),
+            },
+            {
+              id: 'case-quick-note',
+              label: '记一条随记',
+              icon: NotebookPen,
+              onRun: () => prefillQuickRecord(`关于 ${scopeTrade.ref} 记一条随记：`),
+            },
+          ]
+        : [
+            {
+              id: 'trade-draft',
+              label: '起草复盘正文',
+              icon: FileEdit,
+              onRun: () => void send(`结合执行数据为 ${scopeTrade.ref} 起草结构化复盘正文，并对比案例库相似样本。`),
+            },
+            {
+              id: 'trade-extract-case',
+              label: '提炼为案例',
+              icon: BookmarkPlus,
+              onRun: () => void send(`评估 ${scopeTrade.ref} 的复盘价值，并规划将其提炼为一条案例草稿。`),
+            },
+            {
+              id: 'trade-audit',
+              label: '核对止损与标签',
+              icon: SearchCheck,
+              onRun: () => void send(`核对 ${scopeTrade.ref} 的止损登记、复盘资料完整度与标签归类，缺失项直接规划补齐。`),
+            },
+            {
+              id: 'trade-quick-note',
+              label: '记一条随记',
+              icon: NotebookPen,
+              onRun: () => prefillQuickRecord(`关于 ${scopeTrade.ref} 记一条随记：`),
+            },
+          ]
+      : [
+          {
+            id: 'organize-week',
+            label: '整理本周记录',
+            icon: ListChecks,
+            onRun: () => void send('盘点本周实盘记录中缺少正文、标签或未完成复盘的交易，规划批量补齐标签与状态，并整理待补事项。'),
+          },
+          {
+            id: 'weekly-deep',
+            label: '周度深度复盘',
+            icon: CalendarCheck2,
+            onRun: () => void send('深度复盘本周实盘表现：对比各策略与时段、验收上周承诺，并直接规划填好本周周复盘（正文、评分、标签与下周行动）。'),
+          },
+          {
+            id: 'dictate-record',
+            label: '记一笔 / 随记',
+            icon: NotebookPen,
+            onRun: () => prefillQuickRecord('帮我记一笔（交易计划 / 错过机会 / 随记）：'),
+          },
+          {
+            id: 'extract-mistake-case',
+            label: '错题提炼案例',
+            icon: BookmarkPlus,
+            onRun: () => void send('找出当前范围内最值得警醒的一笔亏损交易，分析根因并规划提炼为案例，同时建议一条可记入交易系统手册的规则。'),
+          },
+        ]
+
+  const otherRecent = recentConversations.filter(item => item.scopeKey !== activeKey)
+  const unreadCount = otherRecent.filter(item => item.unread).length
+  const statusNeedsSettings = status?.kind === 'error' && SETTINGS_RELATED_ERROR.test(status.message)
+  const remainingChars = REVIEW_QUESTION_LIMIT - conversation.input.length
+
+  return <PopoverSurface
+    id="atlas-review-assistant-workspace"
+    kind="modal"
+    className={`assistant-workspace${layout.mode === 'docked' ? ' is-docked' : ''}${resizing ? ' is-resizing' : ''}`}
+    style={layout.mode === 'docked' ? { inlineSize: `${layout.dockedWidth}px` } : undefined}
+    role="region"
+    labelledBy={panelId}
     onFocusCapture={() => setFocused(true)}
     onBlur={event => {
       if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocused(false)
     }}
     onKeyDown={event => {
-      if (event.key !== 'Escape' || preview || repair || confirmNewChat || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+      if (event.key !== 'Escape' || preview || noteDraftModal || repair || confirmNewChat || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
       if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return
       event.preventDefault()
       event.stopPropagation()
-      if (evidence) setEvidence(null)
+      if (recentOpen) setRecentOpen(false)
+      else if (evidence) setEvidence(null)
       else if (draftTurn) setDraftOpen(false)
       else onClose()
     }}>
+    {layout.mode === 'docked' && (
+      <div className="assistant-resize-handle" role="separator" aria-orientation="vertical" aria-label="调整复盘助手宽度"
+        onMouseDown={event => { event.preventDefault(); setResizing(true) }} />
+    )}
     <header className="assistant-workspace-header">
       <div className="assistant-title">
-        <AssistantMark phase={waiting ? 'thinking' : 'idle'} />
+        <AssistantMark phase={waiting || applying ? 'thinking' : 'idle'} />
         <h2 id={panelId}>复盘助手</h2>
       </div>
       <div className="assistant-header-actions">
-        <Button ref={newChatTrigger} variant="bordered" size="sm" disabled={resetting || applying}
-          onClick={() => hasHistory ? setConfirmNewChat(true) : startNewChat()}>
-          <SquarePen size={ICON_SM} aria-hidden />新对话
-        </Button>
-        <IconButton label="模型设置" onClick={openSettings}><Settings size={ICON_SM} aria-hidden /></IconButton>
-        <IconButton label="关闭复盘助手" onClick={onClose}><X size={ICON_SM} aria-hidden /></IconButton>
+        {otherRecent.length > 0 && (
+          <IconButton
+            ref={recentTriggerRef}
+            pressed={recentOpen}
+            aria-expanded={recentOpen}
+            aria-haspopup="menu"
+            label={unreadCount ? `最近对话（${unreadCount} 条未读）` : '最近对话'}
+            tooltip={unreadCount ? `最近对话 · ${unreadCount} 条已就绪` : '最近对话'}
+            className={unreadCount ? 'assistant-has-unread' : undefined}
+            onClick={() => setRecentOpen(open => !open)}>
+            <History size={ICON_SM} aria-hidden />
+          </IconButton>
+        )}
+        <IconButton
+          ref={newChatTrigger}
+          label="新对话"
+          tooltip="新对话"
+          disabled={resetting || applying || !hasCurrentHistory}
+          onClick={() => conversation.turns.length || conversation.chosen ? setConfirmNewChat(true) : startNewChat()}>
+          <SquarePen size={ICON_SM} aria-hidden />
+        </IconButton>
+        <IconButton label={layout.mode === 'docked' ? '切换为悬浮窗' : '停靠到右侧'}
+          tooltip={layout.mode === 'docked' ? '切换为悬浮窗' : '停靠到右侧'}
+          onClick={toggleLayoutMode}>
+          {layout.mode === 'docked' ? <PictureInPicture2 size={ICON_SM} aria-hidden /> : <PanelRight size={ICON_SM} aria-hidden />}
+        </IconButton>
+        <IconButton label="模型设置" tooltip="模型与 Playbook 设置" onClick={openSettings}><Settings size={ICON_SM} aria-hidden /></IconButton>
+        <IconButton label="关闭复盘助手" tooltip="关闭（Esc）" onClick={onClose}><X size={ICON_SM} aria-hidden /></IconButton>
       </div>
     </header>
+    {recentOpen && otherRecent.length > 0 && recentPos && createPortal(
+      <PopoverSurface
+        ref={recentPopoverRef}
+        kind="menu"
+        className="assistant-recent-popover"
+        style={{ top: `${recentPos.top}px`, right: `${recentPos.right}px` }}
+        role="menu"
+        aria-label="最近对话">
+        <p className="assistant-recent-header">最近对话 · 本资料库保留</p>
+        <ul className="assistant-recent-list">
+          {otherRecent.slice(0, 8).map(item => (
+            <li key={item.scopeKey} role="none">
+              <button
+                type="button"
+                role="menuitem"
+                className="assistant-recent-item"
+                onClick={() => selectScope(item.scope)}>
+                <span className="assistant-recent-title">
+                  {item.unread && <span className="assistant-unread-dot" aria-label="未读" />}
+                  <span>{item.scopeLabel}</span>
+                </span>
+                <span className="assistant-record-meta">
+                  {item.waiting ? '生成中…' : `${item.turnCount} 轮`}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </PopoverSurface>,
+      document.body,
+    )}
     {evidence ? <div className="assistant-workspace-scroll" ref={evidenceHeader} tabIndex={-1}>
       <AssistantEvidence key={evidence.trade.id} trade={evidence.trade} masked={masked} stopLineAt={evidence.stopLineAt}
-        scopeDisabled={waiting} strategyName={strategyNames.get(evidence.trade.strategyId)}
+        scopeDisabled={isWaitingHere} strategyName={strategyNames.get(evidence.trade.strategyId)}
         onBack={() => setEvidence(null)} onOriginal={() => openOriginal(evidence.trade)}
         onRepair={trigger => setRepair({ request: { librarySession: sessionId, rows: [{ id: evidence.trade.id, gaps: [] }] }, trigger })}
         onScope={() => selectScope({ kind: 'record', tradeId: evidence.trade.id, librarySession: sessionId })} />
@@ -393,6 +961,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
               <ArrowLeft size={ICON_SM} aria-hidden />返回问答
             </Button>
             <h3>行动草稿</h3>
+            {draftDestinationLabel && <p className="assistant-meta">将追加至：{draftDestinationLabel}</p>}
             {draftTurn.answer.actions[chosen.index]?.rule === 'stop-line' &&
               <p className="assistant-meta">依据 Atlas 停做线规则</p>}
           </header>
@@ -415,46 +984,112 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
       </div>
     </> : <>
       <section className="assistant-scope" aria-label="提问范围">
-        <div className="assistant-scope-controls">
-          <Select ariaLabel="诊断范围" value={primaryKey} disabled={waiting || applying}
-            options={[...options].map(([value, item]) => ({ value, label: item.label }))}
-            onValueChange={value => { const next = options.get(value); if (next) selectScope(next.scope) }} />
-          {scope.kind === 'week' && symbols.length > 0 &&
-            <Select ariaLabel="品种范围" value={scope.symbol} disabled={waiting || applying}
-              options={[{ value: '', label: '全部品种' }, ...symbols.map(symbol => ({ value: symbol, label: symbol }))]}
-              onValueChange={value => selectScope({ ...scope, symbol: value })} />}
+        <div className="assistant-scope-row">
+          <div className="assistant-scope-controls">
+            <Select ariaLabel="诊断范围" value={primaryKey} disabled={applying}
+              options={[...options].map(([value, item]) => ({ value, label: item.label }))}
+              onValueChange={value => { const next = options.get(value); if (next) selectScope(next.scope) }} />
+            {scope.kind === 'week' && symbols.length > 0 &&
+              <Select ariaLabel="品种范围" value={scope.symbol} disabled={applying}
+                options={[{ value: '', label: '全部品种' }, ...symbols.map(symbol => ({ value: symbol, label: symbol }))]}
+                onValueChange={value => selectScope({ ...scope, symbol: value })} />}
+          </div>
+          <span className="assistant-scope-meta">{scopeMetaText}</span>
         </div>
-        <p className="assistant-meta">{scopeLabel}</p>
+        {settings && !settings.configured && (
+          <InlineStatus tone="neutral" compact
+            title="本地核算模式 · 连接 AI 模型开启查库、看图与起稿"
+            action={<Button size="sm" variant="bordered" onClick={openSettings}>去配置</Button>} />
+        )}
+        {waitingElsewhere && (
+          <InlineStatus tone="progress" compact
+            title={`后台仍在生成：${waitingElsewhere.scopeLabel}`}
+            action={<div className="assistant-pending-autofill-actions">
+              <Button size="sm" variant="bordered" onClick={() => selectScope(waitingElsewhere.scope)}>查看</Button>
+              <Button size="sm" variant="ghost" onClick={() => cancel(waitingElsewhere.scopeKey)}>取消</Button>
+            </div>} />
+        )}
       </section>
       <div className="assistant-workspace-scroll" key={activeKey} ref={threadScroll}
         onScroll={event => { positions.current[activeKey] = event.currentTarget.scrollTop }}>
-        {conversation.turns.length === 0 && !isWaiting && <div className="assistant-intro">
+        {conversation.turns.length === 0 && !isWaitingHere && <div className="assistant-intro">
           {summary && <dl className="assistant-overview" aria-label="范围内交易结果">
             <div><dt>净盈亏 USD</dt><dd>{fmtMoney(summary.usdNet, 'USD', masked)}</dd></div>
             <div><dt>平均 R</dt><dd>{fmtR(summary.averageR)}</dd></div>
             <div><dt>已平仓</dt><dd>{summary.closed} 笔</dd>
               {summary.missed > 0 && <small>{summary.missed} 笔错过</small>}</div>
           </dl>}
+          {summary && summary.closed > 0 && summary.usdNet === null && (
+            <p className="assistant-meta">当前范围未含可汇总的 USD 净盈亏记录，仍可按单笔原币种或 R 值核对。</p>
+          )}
           {summary?.type === 'weekly-trades' && scope.kind === 'week' && scope.mode === 'loss-reentry' &&
             <p className="assistant-meta">{summary.reentry.fast} 次快速重进 · 停做线触发后 {summary.reentry.afterStop} 笔开仓</p>}
-          <div className="assistant-examples" aria-label="推荐问题">
-            {promptExamples.map(example => <Button key={example} variant="bordered" size="sm" disabled={waiting}
-              onClick={() => fillQuestion(example)}>{example}</Button>)}
-          </div>
+          <section className="assistant-workflow-section" aria-label="快捷工作流">
+            <p className="assistant-section-label">快捷工作流</p>
+            <div className="assistant-workflow-grid">
+              {agentWorkflows.map(wf => {
+                const Icon = wf.icon
+                return (
+                  <button key={wf.id} type="button" className="assistant-workflow-tile"
+                    disabled={waiting || applying} onClick={wf.onRun}>
+                    <Icon size={ICON_SM} aria-hidden />
+                    <span>{wf.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+          <section className="assistant-examples-section" aria-label="推荐问题">
+            <p className="assistant-section-label">试试这样问</p>
+            <ul className="assistant-examples">
+              {promptExamples.map(example => (
+                <li key={example}>
+                  <button type="button" className="assistant-example-row" disabled={waiting || applying}
+                    onClick={() => void send(example)}>
+                    <span>{example}</span>
+                    <ArrowUpRight size={ICON_SM} aria-hidden />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
           {context && context.records.length > 0 && <details open={expandedEvidence.has(activeKey)}
             onToggle={event => toggleEvidence(activeKey, event.currentTarget.open)}>
-            <DisclosureSummary>{scope.kind === 'record' && isCaseScope ? '案例证据' : isCaseScope ? '范围内案例' : '范围内交易证据'}（{context.records.length}{context.eligibleCount > context.records.length ? `／${context.eligibleCount}` : ''}）</DisclosureSummary>
+            <DisclosureSummary>
+              {scope.kind === 'record' && isCaseScope ? '案例证据' : isCaseScope ? '范围内案例' : '范围内交易证据'}（
+              {context.eligibleCount > context.records.length
+                ? `已按重点抽样 ${context.records.length}／${context.eligibleCount}`
+                : context.records.length}）
+            </DisclosureSummary>
             <AssistantRecordList trades={Object.values(context.tradesByAlias)}
               onEvidence={trade => openEvidence(trade, context.records.find(row => row.displayRef === trade.ref)?.stopLineAt)} />
           </details>}
         </div>}
-        <AssistantThread turns={conversation.turns} chosen={chosen} masked={masked}
-          expandedEvidence={expandedEvidence} onToggleEvidence={toggleEvidence}
-          pendingQuestion={status?.attempt.question}
-          onQuestion={fillQuestion}
+        <AssistantThread
+          turns={conversation.turns}
+          chosen={chosen}
+          masked={masked}
+          applying={applying}
+          canAskAi={canThink}
+          allTrades={trades}
+          strategyNames={strategyNames}
+          expandedEvidence={expandedEvidence}
+          onToggleEvidence={toggleEvidence}
+          waitingStatus={status?.kind === 'waiting' ? status : undefined}
+          onSendFollowUp={prompt => void send(prompt)}
           onEvidence={openEvidence}
           onReviewTrade={openForReview}
           onRepair={(request, trigger) => setRepair({ request, trigger, manual: Boolean(request.intent?.value) })}
+          onConfirmAutofill={turn => void confirmPendingAutofill(turn)}
+          onRegenerate={turn => void handleRegenerate(turn)}
+          onPromoteToAi={turn => void handleRegenerate(turn)}
+          onCancel={() => cancel(activeKey)}
+          onApplyWorkbench={applyWorkbenchProposal}
+          onOpenNoteDraft={setNoteDraftModal}
+          onExecuteActionPlan={handleExecuteActionPlan}
+          onUndoActionPlan={handleUndoActionPlan}
+          onNavigateTradeId={navigateToTradeId}
+          onNavigateQuickNotes={navigateToQuickNotes}
           onDraft={openDraft} />
         {status && status.kind !== 'cancelled' && status.attempt.readinessFilter &&
           <AssistantReadinessPanel context={status.attempt.context} filter={status.attempt.readinessFilter}
@@ -464,24 +1099,70 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
       </div>
       <form className="assistant-composer" onSubmit={event => { event.preventDefault(); void send() }}>
         {sendError && <InlineStatus tone="neutral" compact title={sendError} action={<Button size="sm" onClick={openSettings}>模型设置</Button>} />}
+        {voice.error && <InlineStatus tone="warning" compact title={voice.error} action={<Button size="sm" variant="ghost" onClick={voice.clearError}>知道了</Button>} />}
         {applying && <InlineStatus tone="progress" compact title="正在补录有开仓证据的止损点数" />}
         {autofillError && <InlineStatus tone="error" compact title={autofillError} />}
         {context?.eligibleCount === 0 && <InlineStatus tone="neutral" compact
           title={scope.kind === 'workbench' ? '当前筛选没有匹配记录。' : '当前范围没有可用的交易证据。'} />}
         {!context && scope.kind !== 'workbench' && <InlineStatus tone="warning" compact title="这笔记录已不可用，请切换范围。" />}
-        {status?.kind === 'waiting' && <InlineStatus tone="progress" compact title="DeepSeek 正在回答"
-          action={<Button size="sm" variant="bordered" onClick={cancel}>取消请求</Button>} />}
         {status?.kind === 'error' && <InlineStatus tone="error" compact title={status.message}
-          action={<Button size="sm" variant="bordered" onClick={retry}>重试</Button>} />}
+          action={<div className="assistant-pending-autofill-actions">
+            {statusNeedsSettings && <Button size="sm" variant="bordered" onClick={openSettings}>模型设置</Button>}
+            <Button size="sm" variant="bordered" onClick={retry}>重试</Button>
+          </div>} />}
         {status?.kind === 'cancelled' && <InlineStatus tone="neutral" compact title="已取消本次提问。"
           action={<Button size="sm" variant="bordered" onClick={retry}>重试</Button>} />}
         {conversation.followUpRef && <div className="assistant-follow-up">
           <span className="assistant-meta">追问依据 · {conversation.followUpRef}</span>
-          <IconButton label="移除追问依据" size="sm" disabled={waiting}
+          <IconButton label="移除追问依据" size="sm" disabled={isWaitingHere}
             onClick={() => update({ followUpRef: undefined })}><X size={ICON_SM} aria-hidden /></IconButton>
         </div>}
-        <div className="assistant-input-row">
-          <textarea aria-label="输入复盘问题" placeholder={conversation.turns.length ? '继续追问…' : '输入你的复盘问题…'}
+        {scopeTrade && (
+          <div className="assistant-excerpt-bar">
+            <div className="assistant-context-toggles">
+              <label className="assistant-check">
+                <input type="checkbox" checked={conversation.includeExcerpt} disabled={isWaitingHere}
+                  onChange={event => toggleExcerpt(event.target.checked)} />
+                <span>附带复盘正文</span>
+              </label>
+              {scopeTradeImageCount > 0 && (
+                <label className="assistant-check" title={visionSupported ? '将盘面截图发给多模态模型看图复盘' : '需在设置页切换支持看图的模型（如 Gemini / GPT-4o）'}>
+                  <input type="checkbox" checked={conversation.includeImages && visionSupported}
+                    disabled={isWaitingHere || !visionSupported}
+                    onChange={event => update({ includeImages: event.target.checked })} />
+                  <span>附带截图（{Math.min(3, scopeTradeImageCount)} 张）</span>
+                  {!visionSupported && <span className="assistant-meta">需看图模型</span>}
+                </label>
+              )}
+            </div>
+            {conversation.includeExcerpt && (
+              <Button size="sm" variant="ghost" disabled={isWaitingHere} onClick={() => setExcerptEditorOpen(open => !open)}>
+                {excerptEditorOpen ? '收起摘录' : '查看摘录'}
+              </Button>
+            )}
+          </div>
+        )}
+        {scopeTrade && conversation.includeExcerpt && excerptEditorOpen && (
+          <div className="assistant-payload">
+            <textarea aria-label="正文摘录" value={effectiveExcerpt} rows={3}
+              maxLength={DIAGNOSIS_EXCERPT_LIMIT} disabled={isWaitingHere}
+              placeholder="附带给模型的复盘正文摘录（最多 800 字）"
+              onChange={event => update({ excerpt: event.target.value, excerptManual: true })} />
+          </div>
+        )}
+        {voice.listening && (
+          <p className="assistant-meta assistant-voice-live">
+            正在听写中文语音…{voice.interim ? `「${voice.interim}」` : '请开始说话'}
+          </p>
+        )}
+        {selectedCount > 0 && (
+          <div className="assistant-selection-pill">
+            <CheckSquare size={ICON_SM} aria-hidden />
+            <span>已勾选列表 {selectedCount} 条记录 · 可直接让 Agent 批量处理</span>
+          </div>
+        )}
+        <div className="assistant-composer-box">
+          <textarea aria-label="输入复盘问题" placeholder={conversation.turns.length ? '继续追问或下达操作指令…' : '提问复盘、查数据，或让 Agent 整理记录…'}
             ref={input} rows={2} value={conversation.input} maxLength={REVIEW_QUESTION_LIMIT} disabled={applying}
             onChange={event => { setSendError(''); setAutofillError(''); update({ input: event.target.value }) }}
             onKeyDown={event => {
@@ -489,33 +1170,91 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
               event.preventDefault()
               void send()
             }} />
-          <Button type="submit" variant="primary" className="assistant-send" aria-label="发送问题"
-            disabled={!canAsk || waiting || resetting || applying || !conversation.input.trim()}>
-            <ArrowUp size={ICON_SM} aria-hidden />发送
-          </Button>
+          <div className="assistant-composer-toolbar" aria-label="输入与运行模式">
+            <div className="assistant-composer-modes">
+              <SegmentedControl<AgentThinkingMode>
+                label="推理深度"
+                size="sm"
+                className="assistant-composer-segment"
+                value={agentPref.thinkingMode}
+                onChange={thinkingMode => updateAgentPref({ thinkingMode })}
+                options={[
+                  {
+                    value: 'fast',
+                    label: '快速',
+                    wrap: btn => <Tooltip key="fast" label="快速响应模式" content="响应更快，适合日常查库、打标签与快速记录">{btn}</Tooltip>,
+                  },
+                  {
+                    value: 'deep',
+                    label: '深度',
+                    wrap: btn => <Tooltip key="deep" label="深度思考模式" content="延长推理与输出额度，适合周度深度复盘与复杂诊断">{btn}</Tooltip>,
+                  },
+                ]}
+              />
+              <span className="assistant-toolbar-divider" aria-hidden />
+              <SegmentedControl<AgentExecutionMode>
+                label="执行授权模式"
+                size="sm"
+                className="assistant-composer-segment"
+                value={agentPref.executionMode}
+                onChange={executionMode => updateAgentPref({ executionMode })}
+                options={[
+                  {
+                    value: 'confirm',
+                    label: '确认',
+                    wrap: btn => <Tooltip key="confirm" label="所有改动均先确认" content="全部写入操作均先展示执行计划与变更明细，确认后再执行">{btn}</Tooltip>,
+                  },
+                  {
+                    value: 'auto-light',
+                    label: '自动',
+                    wrap: btn => <Tooltip key="auto-light" label="轻量操作自动执行并支持整批撤销" content="打标签、加星、随记、手册等轻量可逆操作自动执行并附带一键撤销；删除与新建仍需确认">{btn}</Tooltip>,
+                  },
+                ]}
+              />
+            </div>
+            <div className="assistant-composer-actions">
+              <IconButton
+                label={voice.listening ? '停止语音速记' : '语音速记'}
+                tooltip={voice.listening ? '停止听写' : '语音速记'}
+                className={voice.listening ? 'assistant-mic-active' : undefined}
+                disabled={applying}
+                onClick={voice.toggle}>
+                {voice.listening ? <MicOff size={ICON_SM} aria-hidden /> : <Mic size={ICON_SM} aria-hidden />}
+              </IconButton>
+              <Tooltip asChild label="发送问题" content="发送（Enter）">
+                <Button type="submit" variant="primary" size="sm" className="assistant-send-btn" aria-label="发送问题"
+                  disabled={!canAsk || waiting || resetting || applying || !conversation.input.trim()}>
+                  <ArrowUp size={ICON_SM} aria-hidden />
+                </Button>
+              </Tooltip>
+            </div>
+          </div>
         </div>
-        {scopeTrade && <details className="assistant-payload">
-          <DisclosureSummary>本次发送的资料</DisclosureSummary>
-          <p className="assistant-meta">发送所选记录的成交与风险摘要。</p>
-          <label className="assistant-check">
-            <input type="checkbox" checked={conversation.includeExcerpt} disabled={waiting}
-              onChange={event => toggleExcerpt(event.target.checked)} />附带正文摘录
-          </label>
-          {conversation.includeExcerpt && <textarea aria-label="正文摘录" value={conversation.excerpt} rows={2}
-            maxLength={DIAGNOSIS_EXCERPT_LIMIT} disabled={waiting} onChange={event => update({ excerpt: event.target.value })} />}
-        </details>}
+        {remainingChars <= 200 && (
+          <p className="assistant-meta assistant-char-count">还可以输入 {remainingChars} 字</p>
+        )}
       </form>
     </>}
     {preview && <AssistantWritePreview preview={preview} returnFocusTo={previewTrigger.current}
       onClose={() => setPreview(null)} onFinish={() => { update({ chosen: null }); setPreview(null); setDraftOpen(false) }} />}
+    {noteDraftModal && (
+      <AssistantNoteDraftModal
+        draft={noteDraftModal}
+        onClose={() => setNoteDraftModal(null)}
+        onNavigateTrade={id => {
+          const found = useStore.getState().trades.find(t => t.id === id)
+          if (found) openForReview(found)
+        }}
+      />
+    )}
     {repair?.manual && <RecordRepairDialog request={repair.request} returnFocusTo={repair.trigger}
       onClose={() => setRepair(null)} onOriginal={trade => { setRepair(null); openForReview(trade) }} />}
     {repair && !repair.manual && <AutomaticRepairDialog request={repair.request} returnFocusTo={repair.trigger}
       history={orderHistory?.session === sessionId ? orderHistory.history : []}
       onHistory={history => setOrderHistory({ session: sessionId, history })}
       onClose={() => setRepair(null)} onManual={() => setRepair({ ...repair, manual: true })} />}
-    {confirmNewChat && <ModalShell size="compact" title="清空历史并开始新对话？"
-      description="将清空当前资料库中所有范围的助手对话、未发送内容和未写入的行动草稿。"
+    {confirmNewChat && <ModalShell size="compact" title="清空当前范围对话？"
+      description="将清空当前范围的问答记录和未写入的行动草稿，不影响其他范围的对话历史。"
       initialFocusSelector="[data-assistant-keep-chat]" returnFocusTo={newChatTrigger.current}
       onClose={() => setConfirmNewChat(false)}
       footer={<>

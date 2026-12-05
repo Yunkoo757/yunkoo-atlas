@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getJournalBridge } from '@/storage/runtime'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
 import {
@@ -8,6 +8,14 @@ import type { AssistantContext, AssistantScope } from './conversationEvidence'
 import type { ReadinessFilter } from './weeklyReviewQuestion'
 import type { AssistantQuestionPlan } from './assistantQuestion'
 import type { AutofillReceipt } from './verifiedAutofill'
+import type { RecordRepairPreview } from './recordRepair'
+import {
+  loadPersistedConversations, savePersistedConversations, type PersistedConversation,
+} from './conversationStorage'
+import { runReviewAgentLoop } from './agentLoop'
+import type { ToolExecutionEnv } from './assistantTools'
+import type { AgentExecutionMode, AgentThinkingMode, RichReviewAnswer } from './agentContracts'
+import type { AgentExecutionReceipt } from './agentActionPlan'
 
 export interface AssistantTurn {
   id: string
@@ -19,6 +27,7 @@ export interface AssistantTurn {
   scopeHint?: string
   readinessFilter?: ReadinessFilter
   autofill?: AutofillReceipt
+  pendingAutofill?: RecordRepairPreview[]
 }
 
 export interface ChosenAction {
@@ -28,42 +37,148 @@ export interface ChosenAction {
   scope: AssistantScope
 }
 
+export interface RecentConversationSummary {
+  scopeKey: string
+  scopeLabel: string
+  scope: AssistantScope
+  turnCount: number
+  updatedAt: number
+  unread: boolean
+  waiting: boolean
+}
+
 interface Conversation {
   turns: AssistantTurn[]
   input: string
   chosen: ChosenAction | null
   excerpt: string
+  excerptManual: boolean
   includeExcerpt: boolean
+  includeImages: boolean
   followUpRef?: string
+  scope?: AssistantScope
+  scopeLabel?: string
+  updatedAt: number
 }
 
 interface QuestionAttempt {
   scopeKey: string
+  scopeLabel: string
   request: ReviewQuestion
   question: string
   context: AssistantContext
   plan: AssistantQuestionPlan
   scopeHint?: string
   readinessFilter?: ReadinessFilter
+  replaceTurnId?: string
+  visionImages?: string[]
+  customPrompt?: string
+  playbook?: string
+  thinkingMode?: AgentThinkingMode
+  executionMode?: AgentExecutionMode
 }
 
-type RequestStatus =
-  | { kind: 'waiting'; attempt: QuestionAttempt }
+export type RequestStatus =
+  | { kind: 'waiting'; attempt: QuestionAttempt; streamPhase: 'connecting' | 'streaming'; streamText: string; toolStepLabel?: string }
   | { kind: 'error'; attempt: QuestionAttempt; message: string }
   | { kind: 'cancelled'; attempt: QuestionAttempt }
 
-const empty: Conversation = { turns: [], input: '', chosen: null, excerpt: '', includeExcerpt: false }
+const empty: Conversation = {
+  turns: [], input: '', chosen: null, excerpt: '', excerptManual: false, includeExcerpt: false, includeImages: false, updatedAt: 0,
+}
+
 const joinAnswer = (answer: ReviewAnswer) => answer.blocks.map(block => [
   block.title, block.text, ...(block.facts?.map(fact => `${fact.label} ${fact.value}`) ?? []),
 ].filter(Boolean).join(' · ')).join('\n').slice(0, 1800)
 
-export function useAssistantConversation(scopeKey: string) {
+export function useAssistantConversation(options: {
+  scopeKey: string
+  scope: AssistantScope
+  scopeLabel: string
+  libraryKey: string
+  agentEnv: ToolExecutionEnv
+  thinkingMode?: AgentThinkingMode
+  executionMode?: AgentExecutionMode
+  onPlaybookUpdated?: () => void
+  rebuildContext: (scope: AssistantScope, plan: AssistantQuestionPlan) => AssistantContext | null
+}) {
+  const {
+    scopeKey, scope, scopeLabel, libraryKey, agentEnv,
+    thinkingMode = 'fast', executionMode = 'confirm', onPlaybookUpdated, rebuildContext,
+  } = options
   const api = getJournalBridge()?.reviewAssistant
   const [conversations, setConversations] = useState<Record<string, Conversation>>({})
   const [statuses, setStatuses] = useState<Record<string, RequestStatus | undefined>>({})
+  const [unreadScopes, setUnreadScopes] = useState<ReadonlySet<string>>(() => new Set())
   const [resetting, setResetting] = useState(false)
   const active = useRef<QuestionAttempt | null>(null)
+  const activeScopeKeyRef = useRef(scopeKey)
+  activeScopeKeyRef.current = scopeKey
   const cancellingForReset = useRef(false)
+  const loadedLibraryRef = useRef<string>('')
+  const rebuildRef = useRef(rebuildContext)
+  rebuildRef.current = rebuildContext
+  const agentEnvRef = useRef(agentEnv)
+  agentEnvRef.current = agentEnv
+  const onPlaybookUpdatedRef = useRef(onPlaybookUpdated)
+  onPlaybookUpdatedRef.current = onPlaybookUpdated
+
+  // 从本机按资料库隔离恢复最近对话
+  useEffect(() => {
+    if (!libraryKey || loadedLibraryRef.current === libraryKey) return
+    loadedLibraryRef.current = libraryKey
+    const stored = loadPersistedConversations(libraryKey)
+    const restored: Record<string, Conversation> = {}
+    for (const [key, item] of Object.entries(stored)) {
+      const turns: AssistantTurn[] = []
+      for (const turn of item.turns) {
+        const ctx = rebuildRef.current(turn.plan.scope, turn.plan)
+        if (!ctx) continue
+        turns.push({ ...turn, context: ctx })
+      }
+      if (turns.length || item.chosen) {
+        restored[key] = {
+          ...empty,
+          turns,
+          chosen: item.chosen,
+          followUpRef: item.followUpRef,
+          scope: item.scope,
+          scopeLabel: item.scopeLabel,
+          updatedAt: item.updatedAt,
+        }
+      }
+    }
+    if (Object.keys(restored).length) {
+      setConversations(previous => ({ ...restored, ...previous }))
+    }
+  }, [libraryKey])
+
+  // 持久化当前资料库对话到本地存储
+  useEffect(() => {
+    if (!libraryKey || loadedLibraryRef.current !== libraryKey) return
+    const items: PersistedConversation[] = []
+    for (const [key, thread] of Object.entries(conversations)) {
+      if (!thread.scope || (!thread.turns.length && !thread.chosen)) continue
+      items.push({
+        scopeKey: key,
+        scopeLabel: thread.scopeLabel || '复盘对话',
+        scope: thread.scope,
+        updatedAt: thread.updatedAt || Date.now(),
+        turns: thread.turns.map(turn => ({
+          id: turn.id,
+          question: turn.question,
+          answer: turn.answer,
+          source: turn.source,
+          plan: turn.plan,
+          ...(turn.scopeHint ? { scopeHint: turn.scopeHint } : {}),
+          ...(turn.readinessFilter ? { readinessFilter: turn.readinessFilter } : {}),
+        })),
+        chosen: thread.chosen,
+        ...(thread.followUpRef ? { followUpRef: thread.followUpRef } : {}),
+      })
+    }
+    savePersistedConversations(libraryKey, items)
+  }, [conversations, libraryKey])
 
   useEffect(() => () => {
     const request = active.current
@@ -72,42 +187,177 @@ export function useAssistantConversation(scopeKey: string) {
   }, [api])
 
   useEffect(() => {
-    const request = active.current
-    if (!request || request.scopeKey === scopeKey) return
-    active.current = null
-    setStatuses(previous => ({
-      ...previous, [request.scopeKey]: { kind: 'cancelled', attempt: request },
-    }))
-    void api?.cancel(request.request.id).catch(() => {})
-  }, [api, scopeKey])
+    setUnreadScopes(previous => {
+      if (!previous.has(scopeKey)) return previous
+      const next = new Set(previous)
+      next.delete(scopeKey)
+      return next
+    })
+  }, [scopeKey])
+
+  // 监听主进程推送的流式生成事件
+  useEffect(() => {
+    if (!api?.onStream) return
+    return api.onStream(event => {
+      const current = active.current
+      if (!current || current.request.id !== event.id) return
+      setStatuses(previous => {
+        const existing = previous[current.scopeKey]
+        if (!existing || existing.kind !== 'waiting' || existing.attempt.request.id !== event.id) return previous
+        return {
+          ...previous,
+          [current.scopeKey]: {
+            ...existing,
+            streamPhase: event.phase,
+            streamText: event.previewText !== undefined ? event.previewText : existing.streamText,
+            ...(event.previewText ? { toolStepLabel: undefined } : {}),
+          },
+        }
+      })
+    })
+  }, [api])
 
   const conversation = conversations[scopeKey] ?? empty
   const status = statuses[scopeKey]
-  const hasHistory = Object.values(conversations).some(thread =>
-    thread.turns.length || thread.input || thread.chosen || thread.excerpt || thread.includeExcerpt || thread.followUpRef) ||
-    Object.values(statuses).some(Boolean)
-  const update = (patch: Partial<Conversation>) => setConversations(previous => ({
-    ...previous, [scopeKey]: { ...(previous[scopeKey] ?? empty), ...patch },
-  }))
+  const waitingEntry = Object.values(statuses).find((state): state is Extract<RequestStatus, { kind: 'waiting' }> => state?.kind === 'waiting')
+  const waiting = Boolean(waitingEntry)
+  const waitingElsewhere = waitingEntry && waitingEntry.attempt.scopeKey !== scopeKey
+    ? { scopeKey: waitingEntry.attempt.scopeKey, scopeLabel: waitingEntry.attempt.scopeLabel, scope: waitingEntry.attempt.plan.scope }
+    : null
+
+  const hasCurrentHistory = Boolean(
+    conversation.turns.length || conversation.input || conversation.chosen ||
+    conversation.excerpt || conversation.includeExcerpt || conversation.followUpRef || status,
+  )
+
+  const recentConversations = useMemo<RecentConversationSummary[]>(() => {
+    const list: RecentConversationSummary[] = []
+    for (const [key, thread] of Object.entries(conversations)) {
+      const st = statuses[key]
+      const isWaitingHere = st?.kind === 'waiting'
+      if (!thread.scope || (!thread.turns.length && !isWaitingHere)) continue
+      list.push({
+        scopeKey: key,
+        scopeLabel: thread.scopeLabel || '复盘对话',
+        scope: thread.scope,
+        turnCount: thread.turns.length,
+        updatedAt: thread.updatedAt,
+        unread: unreadScopes.has(key),
+        waiting: isWaitingHere,
+      })
+    }
+    return list.sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(b.unread) - Number(a.unread) || b.updatedAt - a.updatedAt)
+  }, [conversations, statuses, unreadScopes])
+
+  const update = useCallback((patch: Partial<Conversation>, targetKey = scopeKey) => {
+    setConversations(previous => ({
+      ...previous,
+      [targetKey]: {
+        ...(previous[targetKey] ?? empty),
+        ...patch,
+        scope: targetKey === scopeKey ? scope : (previous[targetKey]?.scope ?? patch.scope),
+        scopeLabel: targetKey === scopeKey ? scopeLabel : (previous[targetKey]?.scopeLabel ?? patch.scopeLabel),
+      },
+    }))
+  }, [scopeKey, scope, scopeLabel])
+
   const mark = (key: string, next: RequestStatus | undefined) =>
     setStatuses(previous => ({ ...previous, [key]: next }))
-  const append = (key: string, turn: AssistantTurn) => setConversations(previous => {
-    const current = previous[key] ?? empty
-    return { ...previous, [key]: { ...current, turns: [...current.turns, turn] } }
-  })
+
+  const appendOrReplace = (key: string, turn: AssistantTurn, replaceTurnId?: string, targetScope?: AssistantScope, targetLabel?: string) => {
+    setConversations(previous => {
+      const current = previous[key] ?? empty
+      const turns = replaceTurnId
+        ? current.turns.map(item => item.id === replaceTurnId ? turn : item)
+        : [...current.turns, turn]
+      return {
+        ...previous,
+        [key]: {
+          ...current,
+          turns,
+          scope: targetScope ?? current.scope ?? scope,
+          scopeLabel: targetLabel ?? current.scopeLabel ?? scopeLabel,
+          updatedAt: Date.now(),
+        },
+      }
+    })
+  }
 
   const run = async (attempt: QuestionAttempt) => {
     if (!api || active.current || cancellingForReset.current) return
     active.current = attempt
-    mark(attempt.scopeKey, { kind: 'waiting', attempt })
+    mark(attempt.scopeKey, { kind: 'waiting', attempt, streamPhase: 'connecting', streamText: '' })
     try {
-      const reply = await api.ask(attempt.request)
+      let answer: ReviewAnswer
+      let finalContext = attempt.context
+
+      if (api.agentStep) {
+        try {
+          const result = await runReviewAgentLoop({
+            requestId: attempt.request.id,
+            question: attempt.question,
+            scopeLabel: attempt.scopeLabel,
+            context: attempt.context,
+            history: attempt.request.history,
+            customPrompt: attempt.customPrompt,
+            playbook: attempt.playbook,
+            visionImages: attempt.visionImages,
+            thinkingMode: attempt.thinkingMode ?? thinkingMode,
+            executionMode: attempt.executionMode ?? executionMode,
+            env: agentEnvRef.current,
+            isAborted: () => active.current !== attempt,
+            onProgress: label => {
+              if (active.current !== attempt) return
+              setStatuses(previous => {
+                const existing = previous[attempt.scopeKey]
+                if (!existing || existing.kind !== 'waiting') return previous
+                return { ...previous, [attempt.scopeKey]: { ...existing, toolStepLabel: label } }
+              })
+            },
+            callStep: async step => {
+              const reply = await api.agentStep!(step)
+              if (!reply.ok) throw new Error(reply.error)
+              return reply.value
+            },
+          })
+          answer = result.answer
+          finalContext = result.mergedContext
+          if (result.answer.rich?.executionReceipt?.autoExecuted &&
+            result.answer.rich.actionPlan?.items.some(i => i.payload.kind === 'update_playbook')) {
+            onPlaybookUpdatedRef.current?.()
+          }
+        } catch (agentError) {
+          // 如果目标端点不支持 tool-calling（例如特定兼容代理报 400）且未附带图片，优雅降级到传统 ask
+          const msg = agentError instanceof Error ? agentError.message : ''
+          if (!attempt.visionImages?.length && /拒绝了请求|模型名称/.test(msg) && active.current === attempt) {
+            const fallback = await api.ask(attempt.request)
+            if (!fallback.ok) throw new Error(fallback.error)
+            answer = fallback.value
+          } else {
+            throw agentError
+          }
+        }
+      } else {
+        const reply = await api.ask(attempt.request)
+        if (!reply.ok) throw new Error(reply.error)
+        answer = reply.value
+      }
+
       if (active.current !== attempt) return
-      if (!reply.ok) throw new Error(reply.error)
-      append(attempt.scopeKey, { id: attempt.request.id, question: attempt.question, answer: reply.value,
-        context: attempt.context, source: 'deepseek', plan: attempt.plan, scopeHint: attempt.scopeHint,
-        readinessFilter: attempt.readinessFilter })
+      appendOrReplace(attempt.scopeKey, {
+        id: attempt.request.id,
+        question: attempt.question,
+        answer,
+        context: finalContext,
+        source: 'deepseek',
+        plan: attempt.plan,
+        scopeHint: attempt.scopeHint,
+        readinessFilter: attempt.readinessFilter,
+      }, attempt.replaceTurnId, attempt.plan.scope, attempt.scopeLabel)
       mark(attempt.scopeKey, undefined)
+      if (activeScopeKeyRef.current !== attempt.scopeKey) {
+        setUnreadScopes(previous => new Set(previous).add(attempt.scopeKey))
+      }
     } catch (error) {
       if (active.current !== attempt) return
       mark(attempt.scopeKey, { kind: 'error', attempt, message: userFacingErrorMessage(error, '本次提问失败，请重试。') })
@@ -116,44 +366,192 @@ export function useAssistantConversation(scopeKey: string) {
     }
   }
 
-  const submit = (plan: AssistantQuestionPlan, context: AssistantContext, response: ReviewAnswer | undefined, options: {
-    scopeHint?: string; readinessFilter?: ReadinessFilter; autofill?: AutofillReceipt
-  }) => {
-    const question = conversation.input.trim()
+  const submit = (
+    plan: AssistantQuestionPlan,
+    context: AssistantContext,
+    response: ReviewAnswer | undefined,
+    submitOptions: {
+      questionText?: string
+      scopeHint?: string
+      readinessFilter?: ReadinessFilter
+      autofill?: AutofillReceipt
+      pendingAutofill?: RecordRepairPreview[]
+      visionImages?: string[]
+      customPrompt?: string
+      playbook?: string
+      thinkingMode?: AgentThinkingMode
+      executionMode?: AgentExecutionMode
+    },
+  ) => {
+    const question = (submitOptions.questionText ?? conversation.input).trim()
     if (!question || active.current || cancellingForReset.current) return
     const prompt = plan.scope.kind === 'week' ? plan.scope.mode : context.summary.type
     const request: ReviewQuestion = {
-      id: crypto.randomUUID(), prompt, question: plan.question, summary: context.summary, records: context.records,
+      id: crypto.randomUUID(),
+      prompt,
+      question: plan.question,
+      summary: context.summary,
+      records: context.records,
       followUpRef: plan.followUpRef,
       history: conversation.turns.slice(-REVIEW_HISTORY_LIMIT)
         .map(turn => ({ question: turn.question, answer: joinAnswer(turn.answer) })),
     }
-    update({ input: '', followUpRef: plan.followUpRef })
+    update({ input: '', followUpRef: plan.followUpRef, scope, scopeLabel, updatedAt: Date.now() })
     if (response) {
-      append(scopeKey, { id: request.id, question, answer: response, context, source: 'atlas', plan,
-        scopeHint: options.scopeHint, readinessFilter: options.readinessFilter, autofill: options.autofill })
+      appendOrReplace(scopeKey, {
+        id: request.id,
+        question,
+        answer: response,
+        context,
+        source: 'atlas',
+        plan,
+        scopeHint: submitOptions.scopeHint,
+        readinessFilter: submitOptions.readinessFilter,
+        autofill: submitOptions.autofill,
+        pendingAutofill: submitOptions.pendingAutofill,
+      }, undefined, scope, scopeLabel)
       mark(scopeKey, undefined)
     } else {
-      void run({ scopeKey, context, request, plan, question, scopeHint: options.scopeHint, readinessFilter: options.readinessFilter })
+      void run({
+        scopeKey,
+        scopeLabel,
+        context,
+        request,
+        plan,
+        question,
+        scopeHint: submitOptions.scopeHint,
+        readinessFilter: submitOptions.readinessFilter,
+        visionImages: submitOptions.visionImages,
+        customPrompt: submitOptions.customPrompt,
+        playbook: submitOptions.playbook,
+        thinkingMode: submitOptions.thinkingMode ?? thinkingMode,
+        executionMode: submitOptions.executionMode ?? executionMode,
+      })
     }
   }
-  const cancel = () => {
+
+  const resolvePendingAutofill = (
+    turnId: string,
+    receipt: AutofillReceipt | undefined,
+    refreshedContext: AssistantContext,
+    refreshedAnswer?: ReviewAnswer,
+  ) => {
+    setConversations(previous => {
+      const current = previous[scopeKey]
+      if (!current) return previous
+      return {
+        ...previous,
+        [scopeKey]: {
+          ...current,
+          updatedAt: Date.now(),
+          turns: current.turns.map(turn => turn.id === turnId ? {
+            ...turn,
+            context: refreshedContext,
+            answer: refreshedAnswer ?? turn.answer,
+            autofill: receipt,
+            pendingAutofill: undefined,
+          } : turn),
+        },
+      }
+    })
+  }
+
+  const updateTurnExecutionReceipt = useCallback((turnId: string, receipt: AgentExecutionReceipt) => {
+    setConversations(previous => {
+      const current = previous[scopeKey]
+      if (!current) return previous
+      return {
+        ...previous,
+        [scopeKey]: {
+          ...current,
+          updatedAt: Date.now(),
+          turns: current.turns.map(turn => {
+            if (turn.id !== turnId) return turn
+            const richAnswer = turn.answer as RichReviewAnswer
+            return {
+              ...turn,
+              answer: {
+                ...richAnswer,
+                rich: {
+                  ...richAnswer.rich,
+                  executionReceipt: receipt,
+                },
+              } as ReviewAnswer,
+            }
+          }),
+        },
+      }
+    })
+  }, [scopeKey])
+
+  const regenerate = (turnId: string, latestContext: AssistantContext, extra?: {
+    customPrompt?: string
+    playbook?: string
+    visionImages?: string[]
+    thinkingMode?: AgentThinkingMode
+    executionMode?: AgentExecutionMode
+  }) => {
+    if (active.current || cancellingForReset.current) return
+    const index = conversation.turns.findIndex(turn => turn.id === turnId)
+    if (index < 0) return
+    const turn = conversation.turns[index]
+    const prompt = turn.plan.scope.kind === 'week' ? turn.plan.scope.mode : latestContext.summary.type
+    const request: ReviewQuestion = {
+      id: crypto.randomUUID(),
+      prompt,
+      question: turn.plan.question,
+      summary: latestContext.summary,
+      records: latestContext.records,
+      followUpRef: turn.plan.followUpRef,
+      history: conversation.turns.slice(Math.max(0, index - REVIEW_HISTORY_LIMIT), index)
+        .map(item => ({ question: item.question, answer: joinAnswer(item.answer) })),
+    }
+    void run({
+      scopeKey,
+      scopeLabel,
+      context: latestContext,
+      request,
+      plan: turn.plan,
+      question: turn.question,
+      scopeHint: turn.scopeHint,
+      readinessFilter: turn.readinessFilter,
+      replaceTurnId: turnId,
+      customPrompt: extra?.customPrompt,
+      playbook: extra?.playbook,
+      visionImages: extra?.visionImages,
+      thinkingMode: extra?.thinkingMode ?? thinkingMode,
+      executionMode: extra?.executionMode ?? executionMode,
+    })
+  }
+
+  const cancel = (targetKey = scopeKey) => {
     const request = active.current
-    if (!request || request.scopeKey !== scopeKey) return
+    if (!request || request.scopeKey !== targetKey) return
     active.current = null
-    mark(scopeKey, { kind: 'cancelled', attempt: request })
+    mark(request.scopeKey, { kind: 'cancelled', attempt: request })
     void api?.cancel(request.request.id).catch(() => {})
   }
+
   const retry = () => {
     if (!status || status.kind === 'waiting' || status.attempt.scopeKey !== scopeKey) return
     void run({ ...status.attempt, request: { ...status.attempt.request, id: crypto.randomUUID() } })
   }
-  const reset = () => {
+
+  const resetCurrent = () => {
     const request = active.current
-    active.current = null
-    setConversations({})
-    setStatuses({})
-    if (request && api) {
+    const cancellingHere = request && request.scopeKey === scopeKey
+    if (cancellingHere) active.current = null
+    setConversations(previous => {
+      const next = { ...previous }
+      delete next[scopeKey]
+      return next
+    })
+    setStatuses(previous => {
+      const next = { ...previous }
+      delete next[scopeKey]
+      return next
+    })
+    if (cancellingHere && api) {
       cancellingForReset.current = true
       setResetting(true)
       void api.cancel(request.request.id).catch(() => {}).finally(() => {
@@ -162,8 +560,22 @@ export function useAssistantConversation(scopeKey: string) {
       })
     }
   }
+
   return {
-    conversation, status, waiting: Object.values(statuses).some(state => state?.kind === 'waiting'),
-    hasHistory, resetting, update, submit, cancel, retry, reset,
+    conversation,
+    status,
+    waiting,
+    waitingElsewhere,
+    hasCurrentHistory,
+    recentConversations,
+    resetting,
+    update,
+    submit,
+    regenerate,
+    resolvePendingAutofill,
+    updateTurnExecutionReceipt,
+    cancel,
+    retry,
+    resetCurrent,
   }
 }

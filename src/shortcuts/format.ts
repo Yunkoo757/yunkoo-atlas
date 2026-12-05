@@ -1,5 +1,5 @@
 import type { KeyChord, ShortcutBinding } from '@/shortcuts/types'
-import { chordKey, isSequence } from '@/shortcuts/chords'
+import { isSequence } from '@/shortcuts/chords'
 
 const KEY_LABELS: Record<string, string> = {
   escape: 'Esc',
@@ -9,6 +9,7 @@ const KEY_LABELS: Record<string, string> = {
   arrowup: '↑',
   arrowdown: '↓',
   space: 'Space',
+  '`': '` / ~',
 }
 
 const IS_MAC =
@@ -21,9 +22,10 @@ function formatChord(c: KeyChord): string {
   if (c.alt) parts.push(IS_MAC ? '⌥' : 'Alt')
   if (c.shift) parts.push(IS_MAC ? '⇧' : 'Shift')
   const key =
-    c.key.length === 1 || /^f\d{1,2}$/i.test(c.key)
+    KEY_LABELS[c.key] ??
+    (c.key.length === 1 || /^f\d{1,2}$/i.test(c.key)
       ? c.key.toUpperCase()
-      : (KEY_LABELS[c.key] ?? c.key)
+      : c.key)
   parts.push(key)
   return parts.join(IS_MAC ? '' : '+')
 }

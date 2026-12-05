@@ -99,7 +99,7 @@ export function planAssistantQuestion(input: {
   const mentioned = questionSymbols(parsed.remaining, [...new Set([...near, ...input.symbolCatalog])], near)
   const allSymbols = /(?:全部|所有|各个)品种|全品种|不限品种/.test(scopeQuestion)
   const remaining = parsed.remaining.replace(/\b\d{4}-\d{2}-\d{2}\b|上上周|上上星期|上上礼拜|上周|上星期|上礼拜|上一周|本周|这周|本星期|这星期|这(?:个)?礼拜|这一周|当周|全周|整周|(?:全部|所有|各个)品种|全品种|不限品种/g, '')
-    .replace(/[A-Za-z0-9][A-Za-z0-9./_:-]*|比特币|以太坊|黄金|欧元兑美元|英镑兑美元/g, '').replace(/[\s？?！!，,。]/g, '')
+    .replace(/[A-Za-z0-9][A-Za-z0-9./_:-]*|比特币|以太坊|黄金|白银|原油|纳指|标普|道指|欧元兑美元|欧美|英镑兑美元|镑美|美元兑日元|美日|英镑兑日元|镑日|澳元兑美元|澳美|美元兑加元|美加|美元兑瑞郎|美瑞|纽元兑美元|纽美/g, '').replace(/[\s？?！!，,。]/g, '')
   const namedFacets = Boolean(parsed.strategyIds.length || parsed.sessions.length || parsed.allStrategies || parsed.allSessions)
   const previousGroup = previousWeek || previousList
   const sameTopic = Boolean(previousGroup && (date || mentioned.length || allSymbols || namedFacets) && switchOnly.test(remaining))

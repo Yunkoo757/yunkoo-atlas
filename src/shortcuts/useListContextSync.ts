@@ -77,7 +77,7 @@ function isResolvedMemory(
 }
 
 export function useListContextSync(filter: ListFilter, orderedItems: readonly Trade[], visible: readonly Trade[],
-  collapsedGroups?: ReadonlySet<string>) {
+  collapsedGroups?: ReadonlySet<string>, selectedIds?: ReadonlySet<string>) {
   useWorkspaceMemorySync()
   const filterKey = JSON.stringify(filter)
   const { pathname, search } = useLocation()
@@ -92,7 +92,8 @@ export function useListContextSync(filter: ListFilter, orderedItems: readonly Tr
       listSearch: search,
       orderedIds,
       visibleIds: visible === orderedItems ? orderedIds : visible.map((trade) => trade.id),
+      selectedIds: selectedIds?.size ? [...selectedIds] : undefined,
       collapsedGroups,
     })
-  }, [pathname, search, filterKey, orderedItems, visible, collapsedGroups])
+  }, [pathname, search, filterKey, orderedItems, visible, collapsedGroups, selectedIds])
 }

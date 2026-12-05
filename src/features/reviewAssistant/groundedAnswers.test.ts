@@ -96,3 +96,44 @@ export function testStopRegistrationSeparatesMissingEntriesFromBrokerFillsAndKee
     [['初始止损价', '未登记'], ['券商止损成交价', '1.08603']])
   assert.equal(answerGroundedQuestion(full, '为什么没登记止损？'), undefined)
 }
+
+export function testAnalyticalQuestionsOverMetricsDelegateToModelWhenAvailable() {
+  const withAvg: AssistantContext = {
+    ...context,
+    weeklyAverage: {
+      metric: 'stop',
+      groups: [{ label: 'EURUSD', unit: 'pips', total: 1, samples: [{ ref: 'TRD-368', value: 3.5 }] }],
+    },
+  }
+  const currentWeek = { weekStart: '2026-11-30', stageId: 'stage', librarySession: 1 }
+  const plan = planAssistantQuestion({
+    question: '分析一下本周 EURUSD 的平均止损为什么偏小，有什么建议？',
+    currentWeek,
+    scope: { kind: 'week', mode: 'weekly-trades', target: currentWeek, symbol: '' },
+    symbolCatalog: ['EURUSD'],
+    symbolsFor: () => ['EURUSD'],
+    findRecord: () => undefined,
+  })
+  assert.equal(answerAssistantQuestion(withAvg, plan, true), undefined)
+  assert.notEqual(answerAssistantQuestion(withAvg, plan, false), undefined)
+}
+
+export function testActionCorrectionAndOpinionPhrasesNeverHijackedByLocalFieldRegexes() {
+  const withTags: AssistantContext = {
+    ...context,
+    records: [{
+      ...context.records[0],
+      journal: { tags: '系统内正常亏损、no idm B', psychology: '冷静', timeframe: '4H' },
+    }],
+  }
+  const phrases = [
+    '能不能把系统内正常亏损的标签去掉，感觉没有意义',
+    '我是让你去掉标签',
+    '把这几笔的心理状态改一下，我觉得最近太急躁了',
+    '这个周期是不是太小了，要不要换大一点',
+    '帮我清理掉没意义的标签',
+  ]
+  for (const phrase of phrases) {
+    assert.equal(answerGroundedQuestion(withTags, phrase), undefined, `should not hijack: ${phrase}`)
+  }
+}

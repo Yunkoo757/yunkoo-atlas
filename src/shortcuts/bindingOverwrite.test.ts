@@ -1,6 +1,9 @@
 import { bindingsForPersist, buildBindingOverwritePatch, findBindingConflicts, resolveBinding } from '@/shortcuts/bindingRules'
 import { SHORTCUT_ACTIONS } from '@/shortcuts/actions'
 import { migrateShortcutBindings } from '@/shortcuts/migrate'
+import { chordFromEvent, eventMatchesChord } from '@/shortcuts/chords'
+import { handleShortcutKeydown, registerShortcutHandlers } from '@/shortcuts/engine'
+import { formatBinding } from '@/shortcuts/format'
 
 function assert(condition: unknown, message: string): void {
   if (!condition) throw new Error(message)
@@ -97,4 +100,51 @@ export function testPageBindingsConflictWithGlobalButNotOtherPages(): void {
   assert(conflicts.some((item) => item.id === 'global.newTrade'), '详情与全局同时生效，应提示冲突')
   assert(conflicts.some((item) => item.id === 'nav.list'), '详情与全局导航同时生效，应提示冲突')
   assert(!conflicts.some((item) => item.id === 'list.focusNext' || item.id === 'reviewSession.skip'), '互斥页面的绑定不得相互覆盖')
+}
+
+export function testBackquoteShortcutWorksAcrossEnglishAndChineseIme(): void {
+  const defaultBinding = resolveBinding('global.toggleReviewAssistant', {})
+  assert(defaultBinding && !Array.isArray(defaultBinding) && defaultBinding.key === '`', '复盘助手默认快捷键应为反引号 `')
+  assert(formatBinding(defaultBinding) === '` / ~', '反引号快捷键应清晰展示为 ` / ~')
+
+  const makeKeyEvent = (props: Partial<KeyboardEvent> & { target?: unknown }) => ({
+    key: '`',
+    code: 'Backquote',
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    keyCode: 192,
+    repeat: false,
+    defaultPrevented: false,
+    target: { tagName: 'DIV' },
+    preventDefault() {},
+    ...props,
+  }) as unknown as KeyboardEvent
+
+  const variants = [
+    makeKeyEvent({ key: '`', code: 'Backquote' }),
+    makeKeyEvent({ key: '~', code: 'Backquote', shiftKey: true }),
+    makeKeyEvent({ key: '·', code: 'Backquote' }),
+    makeKeyEvent({ key: '～', code: 'Backquote', shiftKey: true }),
+    makeKeyEvent({ key: 'Process', code: 'Backquote', keyCode: 229 }),
+  ]
+  for (const ev of variants) {
+    assert(chordFromEvent(ev).key === '`', `Backquote 事件应归一为反引号: ${ev.key}`)
+    assert(eventMatchesChord(ev, defaultBinding as { key: string }), `应匹配默认反引号快捷键: ${ev.key}`)
+  }
+
+  let triggered = 0
+  const unregister = registerShortcutHandlers({
+    'global.toggleReviewAssistant': () => { triggered++ },
+  })
+  try {
+    assert(handleShortcutKeydown(makeKeyEvent({ key: 'Process', code: 'Backquote', keyCode: 229 }), '/list'), '中文输入法非输入态应触发')
+    assert(triggered === 1, '应触发 1 次复盘助手切换')
+    assert(!handleShortcutKeydown(makeKeyEvent({ key: '·', code: 'Backquote', target: { tagName: 'TEXTAREA' } as unknown as EventTarget }), '/list'), '输入文字时不得抢占反引号')
+    assert(triggered === 1, '输入文字时触发次数不应增加')
+  } finally {
+    unregister()
+  }
 }

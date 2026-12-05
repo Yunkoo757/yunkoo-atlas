@@ -1,11 +1,20 @@
 import { readFileSync } from 'node:fs'
 import { DEFAULT_DEEPSEEK_MODEL, type ReviewAssistantSettings, type ReviewAssistantSettingsUpdate } from '../../src/features/reviewAssistant/contracts'
+import { DEFAULT_AI_BASE_URL, normalizeAiBaseUrl, PLAYBOOK_LIMIT } from '../../src/features/reviewAssistant/agentContracts'
 import { DEFAULT_DIAGNOSIS_PROMPTS, DIAGNOSIS_PROMPT_IDS, DIAGNOSIS_PROMPT_LIMIT, type ReviewAssistantPrompts } from '../../src/features/reviewAssistant/diagnosisPrompts'
 import { writeFileAtomicallySync } from '../library/atomicFile'
 import { createCredentialSession } from './credentialSession'
 
-interface StoredConfig { model: string; localKey?: string; encryptedKey?: string; prompts?: Partial<ReviewAssistantPrompts> }
-const validModel = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
+interface StoredConfig {
+  model: string
+  localKey?: string
+  encryptedKey?: string
+  prompts?: Partial<ReviewAssistantPrompts>
+  baseUrl?: string
+  visionEnabled?: boolean
+  playbook?: string
+}
+const validModel = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/\-]{0,119}$/.test(value)
 const validKey = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{8,256}$/.test(value)
 
 function readConfig(file: string): StoredConfig {
@@ -15,9 +24,19 @@ function readConfig(file: string): StoredConfig {
       (raw.encryptedKey !== undefined && (typeof raw.encryptedKey !== 'string' || raw.encryptedKey.length > 2048))) {
       throw new Error()
     }
-    return { model: raw.model, ...(raw.localKey ? { localKey: raw.localKey } : {}),
+    const baseUrl = normalizeAiBaseUrl(raw.baseUrl)
+    const visionEnabled = typeof raw.visionEnabled === 'boolean' ? raw.visionEnabled : undefined
+    const playbook = typeof raw.playbook === 'string' && raw.playbook.trim()
+      ? raw.playbook.trim().slice(0, PLAYBOOK_LIMIT) : undefined
+    return {
+      model: raw.model,
+      ...(raw.localKey ? { localKey: raw.localKey } : {}),
       ...(raw.encryptedKey ? { encryptedKey: raw.encryptedKey } : {}),
-      ...(raw.prompts ? { prompts: readPrompts(raw.prompts, false) } : {}) }
+      ...(raw.prompts ? { prompts: readPrompts(raw.prompts, false) } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(visionEnabled !== undefined ? { visionEnabled } : {}),
+      ...(playbook ? { playbook } : {}),
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { model: DEFAULT_DEEPSEEK_MODEL }
     throw new Error('无法读取复盘助手设置。')
@@ -25,9 +44,15 @@ function readConfig(file: string): StoredConfig {
 }
 
 function publicSettings(config: StoredConfig): ReviewAssistantSettings {
-  return { model: config.model, configured: Boolean(config.localKey || config.encryptedKey),
+  return {
+    model: config.model,
+    configured: Boolean(config.localKey || config.encryptedKey),
     needsMigration: !config.localKey && Boolean(config.encryptedKey),
-    prompts: { ...DEFAULT_DIAGNOSIS_PROMPTS, ...config.prompts } }
+    prompts: { ...DEFAULT_DIAGNOSIS_PROMPTS, ...config.prompts },
+    ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+    ...(config.visionEnabled !== undefined ? { visionEnabled: config.visionEnabled } : {}),
+    ...(config.playbook ? { playbook: config.playbook } : {}),
+  }
 }
 
 function readPrompts(input: unknown, requireAll: boolean): Partial<ReviewAssistantPrompts> {
@@ -47,12 +72,26 @@ function readPrompts(input: unknown, requireAll: boolean): Partial<ReviewAssista
 
 function readUpdate(input: unknown): ReviewAssistantSettingsUpdate {
   const raw = input as Partial<ReviewAssistantSettingsUpdate> | null
-  if (!raw || !validModel(raw.model)) throw new Error('请输入有效的 DeepSeek 模型名称。')
+  if (!raw || !validModel(raw.model)) throw new Error('请输入有效的模型名称。')
+  const baseUrl = normalizeAiBaseUrl(raw.baseUrl)
+  const visionEnabled = typeof raw.visionEnabled === 'boolean' ? raw.visionEnabled : undefined
   const kind = raw.credential?.kind
-  if (kind === 'remove' || kind === 'keep') return { model: raw.model, credential: { kind } }
+  if (kind === 'remove' || kind === 'keep') {
+    return {
+      model: raw.model,
+      credential: { kind },
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(visionEnabled !== undefined ? { visionEnabled } : {}),
+    }
+  }
   const key = raw.credential?.kind === 'replace' ? raw.credential.apiKey : null
   if (!validKey(key)) throw new Error('请输入有效的 API 密钥。')
-  return { model: raw.model, credential: { kind: 'replace', apiKey: key } }
+  return {
+    model: raw.model,
+    credential: { kind: 'replace', apiKey: key },
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    ...(visionEnabled !== undefined ? { visionEnabled } : {}),
+  }
 }
 
 export function createAssistantSettingsStore(file: string, readLegacyKey: (ciphertext: string) => Promise<string>) {
@@ -66,19 +105,57 @@ export function createAssistantSettingsStore(file: string, readLegacyKey: (ciphe
   }
 
   const configure = (input: unknown) => {
-    const { model, credential } = readUpdate(input)
+    const raw = input as Partial<ReviewAssistantSettingsUpdate> | null
+    const { model, credential, baseUrl, visionEnabled } = readUpdate(input)
     const current = read()
-    if (credential.kind === 'keep') return save({ ...current, model })
-    return save({ model, prompts: current.prompts,
-      ...(credential.kind === 'replace' ? { localKey: credential.apiKey } : {}) })
+    const hasBaseUrlField = Boolean(raw && Object.prototype.hasOwnProperty.call(raw, 'baseUrl'))
+    const hasVisionField = Boolean(raw && Object.prototype.hasOwnProperty.call(raw, 'visionEnabled'))
+    const resolvedBaseUrl = hasBaseUrlField ? baseUrl : current.baseUrl
+    const resolvedVision = hasVisionField ? visionEnabled : current.visionEnabled
+    const common: StoredConfig = {
+      model,
+      ...(current.prompts ? { prompts: current.prompts } : {}),
+      ...(resolvedBaseUrl ? { baseUrl: resolvedBaseUrl } : {}),
+      ...(resolvedVision !== undefined ? { visionEnabled: resolvedVision } : {}),
+      ...(current.playbook ? { playbook: current.playbook } : {}),
+    }
+    if (credential.kind === 'keep') {
+      return save({
+        ...common,
+        ...(current.localKey ? { localKey: current.localKey } : {}),
+        ...(current.encryptedKey ? { encryptedKey: current.encryptedKey } : {}),
+      })
+    }
+    return save({
+      ...common,
+      ...(credential.kind === 'replace' ? { localKey: credential.apiKey } : {}),
+    })
+  }
+
+  const savePlaybook = (input: unknown) => {
+    if (typeof input !== 'string' || input.length > PLAYBOOK_LIMIT) {
+      throw new Error(`交易系统手册最多 ${PLAYBOOK_LIMIT} 字。`)
+    }
+    const current = read()
+    const trimmed = input.trim()
+    const next: StoredConfig = { ...current }
+    if (trimmed) next.playbook = trimmed
+    else delete next.playbook
+    return save(next)
   }
 
   const resolveCredential = async (signal?: AbortSignal) => {
     if (signal?.aborted) throw new Error('已取消本次提问。')
     const config = read()
     legacy.retain(config.localKey ? undefined : config.encryptedKey)
-    if (config.localKey) return { model: config.model, prompts: config.prompts, key: config.localKey }
-    if (!config.encryptedKey) throw new Error('请先在复盘助手设置中保存 DeepSeek 密钥。')
+    const resolvedBaseUrl = config.baseUrl ?? DEFAULT_AI_BASE_URL
+    if (config.localKey) {
+      return {
+        model: config.model, baseUrl: resolvedBaseUrl, visionEnabled: config.visionEnabled,
+        prompts: config.prompts, playbook: config.playbook, key: config.localKey,
+      }
+    }
+    if (!config.encryptedKey) throw new Error('请先在复盘助手设置中保存 API 密钥。')
 
     const key = await legacy.read(config.encryptedKey)
     if (signal?.aborted) throw new Error('已取消本次提问。')
@@ -89,13 +166,17 @@ export function createAssistantSettingsStore(file: string, readLegacyKey: (ciphe
     }
     // 旧版的密文可用于回退。此后优先读取本机密钥，手动替换或移除时一并清理。
     if (!latest.localKey) save({ ...latest, localKey: key })
-    return { model: latest.model, prompts: latest.prompts, key }
+    return {
+      model: latest.model, baseUrl: latest.baseUrl ?? DEFAULT_AI_BASE_URL, visionEnabled: latest.visionEnabled,
+      prompts: latest.prompts, playbook: latest.playbook, key,
+    }
   }
 
   return {
     settings: () => publicSettings(read()),
     configure,
     savePrompts: (input: unknown) => save({ ...read(), prompts: readPrompts(input, true) }),
+    savePlaybook,
     resolveCredential,
   }
 }

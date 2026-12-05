@@ -271,6 +271,11 @@ function CommandPaletteDialog({
         else if (document.fullscreenElement) void document.exitFullscreen()
         else if (document.fullscreenEnabled) void document.documentElement.requestFullscreen()
       } },
+      ...(window.journalBridge ? [{
+        id: 'a-ai', group: '操作', icon: <SETTINGS_SECTIONS.reviewAssistant.icon size={ICON_MD} />,
+        label: '复盘助手', shortcut: shortcutHint('global.toggleReviewAssistant'),
+        run: () => { requestClose(); dispatchEvent(new Event('atlas:ai-open')) },
+      }] : []),
     ]
 
     const contextActions: Cmd[] = []

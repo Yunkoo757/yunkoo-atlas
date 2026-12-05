@@ -13,6 +13,8 @@ import { journalFieldsAnswer } from './journalFacts'
 import { RECORD_REPAIR_LABELS } from './recordRepairIntent'
 
 const interpretive = /为什么|为何|原因|解释|建议|评价|合理|应该|怎么办|怎么做|如何|诊断|怎么看|复盘|下周|改进|行动|验收|值得|策略|信号|判断|概率|预期|长期|下次/
+const analyticalOverMetric = /为什么|为何|原因|解释|建议|评价|合理|应该|怎么办|怎么做|如何|诊断|怎么看|下周|改进|行动|验收|分析一下|帮我分析|点评/
+const actionOrCorrection = /去掉|去除|删掉|删除|移除|清除|清空|改为|改成|改一下|修改|替换|合并|加上|添加|补上|换大|换小|标星|加星|记一笔|随记|没意义|没有意义|有没有必要|能不能|可以吗|要不要|是不是|我觉得|感觉|帮我|我是让你|不是让你|重命名|整理|提炼|生成/
 const stop = /止损.{0,8}(多少|几点|点数|价差|距离|价格|成交价)|(?:多少|几(?:个)?).{0,5}(?:止损|PIPS?)/i
 const financial = /净亏|净盈亏|净盈利|净赚|亏了多少|赚了多少|盈利多少|手续费|佣金|结果是|R\s*(?:值|倍|多少)|(?:计划|开仓).{0,4}风险.{0,5}(?:多少|金额)/i
 const clock = /几点(?:开仓|平仓)|(?:开仓|平仓)(?:的)?(?:时间|几点|时刻)/
@@ -140,6 +142,9 @@ function stopRegistrationAnswer(context: AssistantContext, field: StopRegistrati
 
 export function answerAssistantQuestion(context: AssistantContext, plan: AssistantQuestionPlan, canThink: boolean): ReviewAnswer | undefined {
   const { topic, refs } = plan
+  if (canThink && actionOrCorrection.test(plan.question) && !answerStopLineReview(context, plan.question)) {
+    return undefined
+  }
   const evidence = refs.flatMap(ref => context.records.filter(row => row.displayRef.toUpperCase() === ref))
   if (refs.length > evidence.length) return one('当前范围查不到指定记录',
     '可以调整当前筛选，或直接打开该记录详情提问。')
@@ -155,10 +160,15 @@ export function answerAssistantQuestion(context: AssistantContext, plan: Assista
     context.summary.type === 'workbench' && context.summary.kind === 'cases') {
     return one('当前范围是案例库', '案例可逐笔查看原交易证据。要统计成交表现，可以切到交易日志或周复盘。')
   }
-  if (topic.kind === 'average') return weeklyAverageAnswer(context)
-  if (topic.kind === 'performance' && context.performance) return performanceAnswer(context)
-  if (topic.kind === 'fields') return journalFieldsAnswer(evidence.length ? evidence : context.records, topic.fields,
-    evidence.length ? evidence.length : context.eligibleCount)
+  if (topic.kind === 'average') return canThink && analyticalOverMetric.test(plan.question) ? undefined : weeklyAverageAnswer(context)
+  if (topic.kind === 'performance' && context.performance) {
+    return canThink && analyticalOverMetric.test(plan.question) ? undefined : performanceAnswer(context)
+  }
+  if (topic.kind === 'fields') {
+    return canThink && analyticalOverMetric.test(plan.question) ? undefined
+      : journalFieldsAnswer(evidence.length ? evidence : context.records, topic.fields,
+        evidence.length ? evidence.length : context.eligibleCount)
+  }
   if (topic.kind === 'position') {
     if (!evidence.length) return one('选择要核对的交易', '可在提问里带上交易编号。')
     return { blocks: evidence.map(row => {

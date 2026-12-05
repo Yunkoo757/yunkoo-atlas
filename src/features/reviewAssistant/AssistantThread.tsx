@@ -1,64 +1,233 @@
-import { useLayoutEffect, useRef } from 'react'
-import { ArrowUpRight, FileText, PencilLine } from 'lucide-react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, Check, Copy, Database, FileText, Image as ImageIcon, PencilLine, RotateCw, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
+import { IconButton } from '@/components/ui/IconButton'
+import { InlineStatus } from '@/components/ui/InlineStatus'
+import { Tooltip } from '@/components/ui/Tooltip'
 import type { Trade } from '@/data/trades'
 import { ICON_SM } from '@/icons/iconSize'
-import type { AssistantTurn, ChosenAction } from './useAssistantConversation'
+import { formatTradeCashPnl } from '@/lib/cashCurrency'
+import { fmtR } from '@/lib/format'
+import type {
+  AssistantNoteDraftProposal, AssistantWorkbenchProposal, RichReviewAnswer,
+} from './agentContracts'
+import type { AssistantTurn, ChosenAction, RequestStatus } from './useAssistantConversation'
 import { AssistantRecordList } from './AssistantRecordList'
 import { AssistantReadinessPanel } from './AssistantReadinessPanel'
 import { repairRows, type RecordRepairRequest } from './recordRepair'
 import { automaticRepairRows } from './automaticRepair'
 import { AssistantAutofillReceipt } from './AssistantAutofillReceipt'
+import {
+  AssistantActionPlanCard, AssistantMetricChartCard, AssistantNoteDraftCard, AssistantWorkbenchCard,
+} from './AssistantRichCards'
+import type { AgentExecutionReceipt } from './agentActionPlan'
+import { extractTradeAssetIds } from './tradeImageEvidence'
 
-function inlineEmphasis(text: string) {
-  return text.split(/(\*\*[^*\n]+\*\*)/g).filter(Boolean).map((part, index) =>
-    part.startsWith('**') && part.endsWith('**') ? <strong key={index}>{part.slice(2, -2)}</strong> : part)
+const INLINE_TOKEN_RE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\b(?:TRD|CAS|BT|BKT)-\d+\b)/gi
+
+function TradeRefPill({ token, trade, masked, strategyName, onOpen }: {
+  token: string
+  trade: Trade
+  masked: boolean
+  strategyName?: string
+  onOpen(trade: Trade): void
+}) {
+  const imageCount = extractTradeAssetIds(trade.note).length
+  const summaryParts = [
+    trade.symbol,
+    trade.tradeKind === 'case' ? '案例' : trade.side === 'short' ? '做空' : '做多',
+    ...(trade.tradeKind !== 'case' && (trade.status === 'win' || trade.status === 'loss' || trade.status === 'breakeven')
+      ? [formatTradeCashPnl(trade, null, masked), fmtR(trade.rMultiple)]
+      : []),
+    ...(strategyName ? [strategyName] : []),
+    ...(imageCount > 0 ? [`${imageCount} 张图`] : []),
+  ].filter(Boolean)
+
+  const tooltipText = `${summaryParts.join(' · ')}（点击查看证据）`
+
+  return (
+    <Tooltip label={tooltipText} content={tooltipText}>
+      <button type="button" className="assistant-ref-pill" onClick={() => onOpen(trade)}>
+        {token}
+      </button>
+    </Tooltip>
+  )
 }
 
-function readingParagraphs(text: string): string[] {
-  return text.split(/\n\s*\n/).flatMap(part => {
-    if (part.length < 145 || part.includes('\n')) return [part]
-    const sentences = part.split(/(?<=[。！？])\s*(?=\S)/)
-    const paragraphs: string[] = []
+function inlineRichText(
+  text: string,
+  tradeByRef: ReadonlyMap<string, Trade>,
+  strategyNames: ReadonlyMap<string, string>,
+  masked: boolean,
+  onEvidence: (trade: Trade) => void,
+) {
+  return text.split(INLINE_TOKEN_RE).filter(Boolean).map((part, index) => {
+    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>
+    if (part.startsWith('`') && part.endsWith('`')) return <code className="assistant-inline-code" key={index}>{part.slice(1, -1)}</code>
+    if (/^(?:TRD|CAS|BT|BKT)-\d+$/i.test(part)) {
+      const matched = tradeByRef.get(part.toUpperCase())
+      if (matched) {
+        return (
+          <TradeRefPill
+            key={index}
+            token={part.toUpperCase()}
+            trade={matched}
+            masked={masked}
+            strategyName={strategyNames.get(matched.strategyId)}
+            onOpen={onEvidence}
+          />
+        )
+      }
+    }
+    return part
+  })
+}
+
+type RenderedBlock =
+  | { kind: 'p'; text: string }
+  | { kind: 'ul'; items: string[] }
+  | { kind: 'ol'; items: string[] }
+
+function parseReadingBlocks(text: string): RenderedBlock[] {
+  const chunks = text.split(/\n\s*\n/).filter(Boolean)
+  const result: RenderedBlock[] = []
+  for (const chunk of chunks) {
+    const lines = chunk.split('\n').map(line => line.trim()).filter(Boolean)
+    if (lines.length > 1 && lines.every(line => /^[-*•]\s+/.test(line))) {
+      result.push({ kind: 'ul', items: lines.map(line => line.replace(/^[-*•]\s+/, '')) })
+      continue
+    }
+    if (lines.length > 1 && lines.every(line => /^\d+[.、)]\s*/.test(line))) {
+      result.push({ kind: 'ol', items: lines.map(line => line.replace(/^\d+[.、)]\s*/, '')) })
+      continue
+    }
+    if (lines.length > 1 && lines.some(line => /^[-*•]\s+/.test(line) || /^\d+[.、)]\s+/.test(line))) {
+      let currentList: { kind: 'ul' | 'ol'; items: string[] } | null = null
+      const flushList = () => {
+        if (currentList) {
+          result.push(currentList)
+          currentList = null
+        }
+      }
+      for (const line of lines) {
+        if (/^[-*•]\s+/.test(line)) {
+          if (currentList?.kind !== 'ul') { flushList(); currentList = { kind: 'ul', items: [] } }
+          currentList.items.push(line.replace(/^[-*•]\s+/, ''))
+        } else if (/^\d+[.、)]\s+/.test(line)) {
+          if (currentList?.kind !== 'ol') { flushList(); currentList = { kind: 'ol', items: [] } }
+          currentList.items.push(line.replace(/^\d+[.、)]\s+/, ''))
+        } else {
+          flushList()
+          result.push({ kind: 'p', text: line })
+        }
+      }
+      flushList()
+      continue
+    }
+    if (chunk.length < 145 || chunk.includes('\n')) {
+      result.push({ kind: 'p', text: chunk })
+      continue
+    }
+    const sentences = chunk.split(/(?<=[。！？])\s*(?=\S)/)
     let current = ''
     for (const sentence of sentences) {
       current += sentence
-      if (current.length >= 95) { paragraphs.push(current); current = '' }
+      if (current.length >= 95) {
+        result.push({ kind: 'p', text: current })
+        current = ''
+      }
     }
-    if (current) paragraphs.push(current)
-    return paragraphs
-  }).filter(Boolean)
+    if (current) result.push({ kind: 'p', text: current })
+  }
+  return result
+}
+
+function formatTurnCopyText(turn: AssistantTurn, masked: boolean): string {
+  const sections = turn.answer.blocks.map(block => {
+    const lines: string[] = []
+    if (block.title) lines.push(block.title)
+    if (block.text) lines.push(block.text)
+    if (block.facts?.length) {
+      lines.push(block.facts.map(fact => `${fact.label}：${fact.private && masked ? '••••' : fact.value}`).join(' | '))
+    }
+    return lines.join('\n')
+  })
+  return sections.filter(Boolean).join('\n\n')
 }
 
 export function AssistantThread({
-  turns, chosen, pendingQuestion, masked, expandedEvidence, onToggleEvidence, onEvidence, onReviewTrade, onDraft, onQuestion, onRepair,
+  turns, chosen, waitingStatus, masked, applying, canAskAi, allTrades, strategyNames, expandedEvidence,
+  onToggleEvidence, onEvidence, onReviewTrade, onDraft, onSendFollowUp, onRepair, onConfirmAutofill,
+  onRegenerate, onPromoteToAi, onCancel, onApplyWorkbench, onOpenNoteDraft,
+  onExecuteActionPlan, onUndoActionPlan, onNavigateTradeId, onNavigateQuickNotes,
 }: {
   turns: AssistantTurn[]
   chosen: ChosenAction | null
-  pendingQuestion?: string
+  waitingStatus?: Extract<RequestStatus, { kind: 'waiting' }>
   masked: boolean
+  applying: boolean
+  canAskAi: boolean
+  allTrades: readonly Trade[]
+  strategyNames: ReadonlyMap<string, string>
   expandedEvidence: ReadonlySet<string>
   onToggleEvidence(id: string, open: boolean): void
   onEvidence(trade: Trade, stopLineAt?: string | null): void
   onReviewTrade(trade: Trade): void
   onDraft(turn: AssistantTurn): void
-  onQuestion(question: string): void
+  onSendFollowUp(question: string): void
   onRepair(request: RecordRepairRequest, trigger: HTMLElement): void
+  onConfirmAutofill(turn: AssistantTurn): void
+  onRegenerate(turn: AssistantTurn): void
+  onPromoteToAi(turn: AssistantTurn): void
+  onCancel(): void
+  onApplyWorkbench(proposal: AssistantWorkbenchProposal): void
+  onOpenNoteDraft(draft: AssistantNoteDraftProposal): void
+  onExecuteActionPlan(turn: AssistantTurn, selectedIds: string[]): Promise<void>
+  onUndoActionPlan(turn: AssistantTurn, receipt: AgentExecutionReceipt): Promise<void>
+  onNavigateTradeId(tradeId: string): void
+  onNavigateQuickNotes(): void
 }) {
   const latest = useRef<HTMLLIElement>(null)
   const end = useRef<HTMLLIElement>(null)
   const known = useRef(turns.length)
-  const pending = useRef(pendingQuestion)
+  const pendingKey = waitingStatus?.attempt.request.id
+  const prevPendingKey = useRef(pendingKey)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const copyTimer = useRef<number>()
+
+  const globalTradeByRef = useMemo(() => {
+    const map = new Map<string, Trade>()
+    for (const t of allTrades) {
+      if (!t.deletedAt) map.set(t.ref.toUpperCase(), t)
+    }
+    return map
+  }, [allTrades])
+
   useLayoutEffect(() => {
     if (turns.length > known.current) latest.current?.scrollIntoView({ block: 'start', inline: 'nearest' })
-    else if (pendingQuestion && pendingQuestion !== pending.current) end.current?.scrollIntoView({ block: 'end', inline: 'nearest' })
+    else if (pendingKey && pendingKey !== prevPendingKey.current) end.current?.scrollIntoView({ block: 'end', inline: 'nearest' })
     known.current = turns.length
-    pending.current = pendingQuestion
-  }, [turns.length, pendingQuestion])
+    prevPendingKey.current = pendingKey
+  }, [turns.length, pendingKey])
+
+  const copyTurn = (turn: AssistantTurn) => {
+    const text = formatTurnCopyText(turn, masked)
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedId(turn.id)
+      window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopiedId(current => current === turn.id ? null : current), 1600)
+    }).catch(() => {})
+  }
+
+  const isReplacing = Boolean(waitingStatus?.attempt.replaceTurnId)
+
   return <ol className="assistant-thread" aria-label="问答记录">
     {turns.map((turn, turnIndex) => {
       const isLast = turnIndex === turns.length - 1
+      const isRegeneratingThis = waitingStatus?.attempt.replaceTurnId === turn.id
+      const richAnswer = turn.answer as RichReviewAnswer
+      const rich = richAnswer.rich
       const refs = [...new Set(turn.answer.blocks.flatMap(block => block.evidence))]
       const { topic, scope, refs: requested } = turn.plan
       const actions = scope.kind === 'workbench' ? [] : turn.answer.actions
@@ -74,79 +243,220 @@ export function AssistantThread({
         : turn.readinessFilter || topic.kind === 'repair' || stopRepair
           ? repairRows(turn.context, stopRepair && !requested.length ? missingStopRefs : requested,
             topic.kind === 'repair', turn.readinessFilter) : []
-      const repair = rows.length && !(topic.kind === 'repair' && turn.autofill) ? { rows, librarySession: scope.kind === 'week' ? scope.target.librarySession : scope.librarySession,
+      const repair = rows.length && !(topic.kind === 'repair' && turn.autofill) && !turn.pendingAutofill?.length ? {
+        rows,
+        librarySession: scope.kind === 'week' ? scope.target.librarySession : scope.librarySession,
         intent: topic.kind === 'repair' ? topic.intent
           : stopRepair ? { field: topic.kind === 'stop-registration' && topic.field === 'pips' ? 'stopPips' as const : 'initialStop' as const,
               targetText: turn.question }
           : turn.readinessFilter === 'session' ? { field: 'session' as const, targetText: turn.question }
           : turn.readinessFilter === 'note' || turn.readinessFilter === 'screenshots' ? { field: 'note' as const, targetText: turn.question }
-          : undefined } : null
-      const showFollowUps = isLast && !pendingQuestion && followUps.length > 0
+          : undefined,
+      } : null
+      const showFollowUps = isLast && !waitingStatus && followUps.length > 0
       const draftLabel = chosen?.turnId === turn.id ? '继续编辑草稿'
         : turn.answer.actions.length > 1 ? `查看 ${turn.answer.actions.length} 份行动草稿` : '查看行动草稿'
+      const openTradeEvidence = (trade: Trade) => {
+        const stopLineAt = turn.context.records.find(row => row.displayRef === trade.ref)?.stopLineAt
+        onEvidence(trade, stopLineAt)
+      }
       return <li className="assistant-turn" key={turn.id} ref={isLast ? latest : undefined}>
         <p className="assistant-user-message">{turn.question}</p>
-        {turn.autofill && <AssistantAutofillReceipt receipt={turn.autofill} />}
-        <section className="assistant-answer"
-          aria-label={turn.source === 'atlas' ? 'Atlas 核算' : 'DeepSeek 回答'}>
-          <div className="assistant-answer-reading">
-            <header className="assistant-answer-header">
-              <h3>{turn.source === 'atlas' ? '核对结果' : '诊断结论'}</h3>
-              <p className="assistant-answer-source">
-                <span>{turn.source === 'atlas' ? 'Atlas 核算'
-                  : turn.answer.blocks.some(block => block.verified) ? 'Atlas 证据 · DeepSeek' : 'DeepSeek'}</span>
-                {turn.scopeHint && <span>{turn.scopeHint}</span>}
-              </p>
-            </header>
-            <div className="assistant-answer-content">
-              {turn.answer.blocks.map((block, index) => <div className="assistant-answer-block" key={index} data-text-selectable="true">
-                {block.title && <h4 className="assistant-answer-title">{block.title}</h4>}
-                {readingParagraphs(block.text).map((paragraph, index) => <p key={index}>{inlineEmphasis(paragraph)}</p>)}
-                {block.facts?.length ? <dl className="assistant-facts">
-                  {block.facts.map((fact, index) => <div key={index}>
-                    <dt>{fact.label}</dt><dd>{fact.private && masked ? '••••' : fact.value}</dd>
-                  </div>)}
-                </dl> : null}
-              </div>)}
+        {isRegeneratingThis && waitingStatus ? (
+          <StreamingBubble status={waitingStatus} onCancel={onCancel} />
+        ) : <>
+          {turn.autofill && <AssistantAutofillReceipt receipt={turn.autofill} />}
+          <section className="assistant-answer"
+            aria-label={turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答'}>
+            <div className="assistant-answer-reading">
+              <header className="assistant-answer-header">
+                <h3>{turn.source === 'atlas' ? '核对结果' : '诊断结论'}</h3>
+                <div className="assistant-answer-meta-bar">
+                  <p className="assistant-answer-source">
+                    <span>{turn.source === 'atlas' ? 'Atlas 核算'
+                      : rich?.actionPlan || rich?.toolSteps?.length ? 'Atlas Agent'
+                        : turn.answer.blocks.some(block => block.verified) ? 'Atlas 证据 · AI' : 'AI 诊断'}</span>
+                    {rich?.attachedImageCount ? (
+                      <span className="assistant-vision-tag"><ImageIcon size={ICON_SM} aria-hidden />已看图 {rich.attachedImageCount} 张</span>
+                    ) : null}
+                    {turn.scopeHint && <span>{turn.scopeHint}</span>}
+                  </p>
+                  <div className="assistant-answer-tools">
+                    {turn.source === 'atlas' && canAskAi && !waitingStatus && (
+                      <IconButton size="sm" label="改用 AI Agent 处理此问题" tooltip="改用 AI 处理"
+                        onClick={() => onPromoteToAi(turn)}>
+                        <Sparkles size={ICON_SM} aria-hidden />
+                      </IconButton>
+                    )}
+                    <IconButton size="sm" label={copiedId === turn.id ? '已复制结论' : '复制结论'}
+                      tooltip={copiedId === turn.id ? '已复制' : '复制'}
+                      onClick={() => copyTurn(turn)}>
+                      {copiedId === turn.id ? <Check size={ICON_SM} aria-hidden /> : <Copy size={ICON_SM} aria-hidden />}
+                    </IconButton>
+                    {isLast && turn.source === 'deepseek' && !waitingStatus && (
+                      <IconButton size="sm" label="重新生成回答" tooltip="重新生成"
+                        onClick={() => onRegenerate(turn)}>
+                        <RotateCw size={ICON_SM} aria-hidden />
+                      </IconButton>
+                    )}
+                  </div>
+                </div>
+              </header>
+              {rich?.toolSteps && rich.toolSteps.length > 0 && (
+                <p className="assistant-tool-trace">
+                  <Database size={ICON_SM} aria-hidden />
+                  <span>已调用 Atlas 工具：{rich.toolSteps.join(' · ')}</span>
+                </p>
+              )}
+              <div className="assistant-answer-content">
+                {turn.answer.blocks.map((block, index) => <div className="assistant-answer-block" key={index} data-text-selectable="true">
+                  {block.title && <h4 className="assistant-answer-title">{block.title}</h4>}
+                  {parseReadingBlocks(block.text).map((item, idx) => {
+                    if (item.kind === 'ul') {
+                      return <ul className="assistant-answer-list" key={idx}>
+                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, globalTradeByRef, strategyNames, masked, openTradeEvidence)}</li>)}
+                      </ul>
+                    }
+                    if (item.kind === 'ol') {
+                      return <ol className="assistant-answer-list" key={idx}>
+                        {item.items.map((entry, i) => <li key={i}>{inlineRichText(entry, globalTradeByRef, strategyNames, masked, openTradeEvidence)}</li>)}
+                      </ol>
+                    }
+                    return <p key={idx}>{inlineRichText(item.text, globalTradeByRef, strategyNames, masked, openTradeEvidence)}</p>
+                  })}
+                  {block.facts?.length ? <dl className="assistant-facts">
+                    {block.facts.map((fact, index) => <div key={index}>
+                      <dt>{fact.label}</dt><dd>{fact.private && masked ? '••••' : fact.value}</dd>
+                    </div>)}
+                  </dl> : null}
+                </div>)}
+              </div>
             </div>
-          </div>
-          {turn.readinessFilter && <AssistantReadinessPanel context={turn.context} filter={turn.readinessFilter}
-            open={expandedEvidence.has(`readiness:${turn.id}`)}
-            onToggle={open => onToggleEvidence(`readiness:${turn.id}`, open)} onTrade={onReviewTrade} />}
-          <References refs={evidence} records={turn.context.tradesByAlias}
-            open={expandedEvidence.has(turn.id)} onToggle={open => onToggleEvidence(turn.id, open)}
-            onEvidence={trade => onEvidence(trade, turn.context.records.find(row => row.displayRef === trade.ref)?.stopLineAt)} />
-          {(repair || hasActions || showFollowUps) && <footer className="assistant-answer-footer">
-            {repair && <div className="assistant-draft-entry">
-              <h4><PencilLine size={ICON_SM} aria-hidden />{repair.rows.length} 条可核对</h4>
-              <Button size="sm" variant="bordered" onClick={event => onRepair(repair, event.currentTarget)}>
-                {repair.intent?.value ? '查看已带入的值' : '自动补录'}
-              </Button>
-            </div>}
-            {hasActions && <div className="assistant-draft-entry">
-              <h4><FileText size={ICON_SM} aria-hidden />{turn.answer.actions[0].rule === 'stop-line' ? '停做线行动' : '行动草稿'}</h4>
-              <Button size="sm" variant="bordered" aria-label={draftLabel} onClick={() => onDraft(turn)}>
-                {chosen?.turnId === turn.id ? '继续编辑' : '查看草稿'}
-              </Button>
-            </div>}
-            {showFollowUps && <details className="assistant-follow-ups" onToggle={event => {
-              if (event.currentTarget.open) event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-            }}>
-              <DisclosureSummary>建议追问</DisclosureSummary>
-              <ul>
-                {followUps.slice(0, 2).map(prompt => <li key={prompt}>
-                  <Button size="sm" aria-label={`填入提问：${prompt}`} onClick={() => onQuestion(prompt)}>
-                    <span>{prompt}</span><ArrowUpRight size={ICON_SM} aria-hidden />
-                  </Button>
-                </li>)}
-              </ul>
-            </details>}
-          </footer>}
-        </section>
+            {rich?.charts?.map((chart, idx) => (
+              <AssistantMetricChartCard key={`${chart.dimension}-${idx}`} chart={chart} masked={masked} />
+            ))}
+            {rich?.actionPlan && (
+              <AssistantActionPlanCard
+                key={rich.actionPlan.id}
+                plan={rich.actionPlan}
+                receipt={rich.executionReceipt}
+                busy={applying}
+                onExecute={selectedIds => onExecuteActionPlan(turn, selectedIds)}
+                onUndo={receipt => onUndoActionPlan(turn, receipt)}
+                onNavigateTrade={onNavigateTradeId}
+                onNavigateQuickNotes={onNavigateQuickNotes}
+              />
+            )}
+            {turn.pendingAutofill && turn.pendingAutofill.length > 0 && (
+              <div className="assistant-pending-autofill">
+                <InlineStatus compact tone="neutral"
+                  title={`可从已核对开仓订单补录 ${turn.pendingAutofill.length} 笔止损点数`}
+                  detail={turn.pendingAutofill.slice(0, 3).map(item => `${item.before.ref} → ${item.changes[0]?.after ?? ''}`).join('、')
+                    + (turn.pendingAutofill.length > 3 ? ' 等' : '')}
+                  action={<div className="assistant-pending-autofill-actions">
+                    <Button size="sm" variant="bordered" disabled={applying}
+                      onClick={event => onRepair({
+                        librarySession: scope.kind === 'week' ? scope.target.librarySession : scope.librarySession,
+                        rows: turn.pendingAutofill!.map(item => ({ id: item.before.id, gaps: [] })),
+                        intent: { field: 'stopPips', targetText: turn.question },
+                      }, event.currentTarget)}>
+                      预览明细
+                    </Button>
+                    <Button size="sm" variant="primary" disabled={applying}
+                      onClick={() => onConfirmAutofill(turn)}>
+                      {applying ? '补录中…' : `确认补录 ${turn.pendingAutofill.length} 笔`}
+                    </Button>
+                  </div>} />
+              </div>
+            )}
+            {turn.readinessFilter && <AssistantReadinessPanel context={turn.context} filter={turn.readinessFilter}
+              open={expandedEvidence.has(`readiness:${turn.id}`)}
+              onToggle={open => onToggleEvidence(`readiness:${turn.id}`, open)} onTrade={onReviewTrade} />}
+            <References refs={evidence} records={turn.context.tradesByAlias}
+              open={expandedEvidence.has(turn.id)} onToggle={open => onToggleEvidence(turn.id, open)}
+              onEvidence={openTradeEvidence} />
+            {(rich?.noteDraft || rich?.workbenchProposal || repair || hasActions || showFollowUps) && <footer className="assistant-answer-footer">
+              {rich?.noteDraft && <AssistantNoteDraftCard draft={rich.noteDraft} onOpen={onOpenNoteDraft} />}
+              {rich?.workbenchProposal && <AssistantWorkbenchCard proposal={rich.workbenchProposal} onApply={onApplyWorkbench} />}
+              {repair && <div className="assistant-draft-entry">
+                <h4><PencilLine size={ICON_SM} aria-hidden />{repair.rows.length} 条可核对</h4>
+                <Button size="sm" variant="bordered" onClick={event => onRepair(repair, event.currentTarget)}>
+                  {repair.intent?.value ? '查看已带入的值' : '自动补录'}
+                </Button>
+              </div>}
+              {hasActions && <div className="assistant-draft-entry">
+                <h4><FileText size={ICON_SM} aria-hidden />{turn.answer.actions[0].rule === 'stop-line' ? '停做线行动' : '行动草稿'}</h4>
+                <Button size="sm" variant="bordered" aria-label={draftLabel} onClick={() => onDraft(turn)}>
+                  {chosen?.turnId === turn.id ? '继续编辑' : '查看草稿'}
+                </Button>
+              </div>}
+              {showFollowUps && <div className="assistant-follow-ups" aria-label="建议追问">
+                <p className="assistant-follow-ups-label"><Sparkles size={ICON_SM} aria-hidden />继续追问</p>
+                <ul>
+                  {followUps.slice(0, 2).map(prompt => <li key={prompt}>
+                    <Button size="sm" variant="ghost" aria-label={`直接追问：${prompt}`} onClick={() => onSendFollowUp(prompt)}>
+                      <span>{prompt}</span><ArrowUpRight size={ICON_SM} aria-hidden />
+                    </Button>
+                  </li>)}
+                </ul>
+              </div>}
+            </footer>}
+          </section>
+        </>}
       </li>
     })}
-    {pendingQuestion && <li ref={end} className="assistant-turn"><p className="assistant-user-message">{pendingQuestion}</p></li>}
+    {waitingStatus && !isReplacing && (
+      <li ref={end} className="assistant-turn">
+        <p className="assistant-user-message">{waitingStatus.attempt.question}</p>
+        <StreamingBubble status={waitingStatus} onCancel={onCancel} />
+      </li>
+    )}
   </ol>
+}
+
+function StreamingBubble({ status, onCancel }: {
+  status: Extract<RequestStatus, { kind: 'waiting' }>
+  onCancel(): void
+}) {
+  const heading = status.toolStepLabel
+    ? status.toolStepLabel
+    : status.streamPhase === 'streaming' && status.streamText
+      ? '正在整理诊断…'
+      : 'AI 正在思考与核对数据…'
+
+  return <section className="assistant-answer assistant-answer-streaming" aria-live="polite" aria-label="AI 正在回答">
+    <div className="assistant-answer-reading">
+      <header className="assistant-answer-header">
+        <h3 className="assistant-streaming-title">
+          <span className="assistant-streaming-dot" aria-hidden />
+          {heading}
+        </h3>
+        <Button size="sm" variant="bordered" onClick={onCancel}>取消</Button>
+      </header>
+      {status.streamText ? (
+        <div className="assistant-answer-content assistant-streaming-preview">
+          {parseReadingBlocks(status.streamText).map((item, idx) => {
+            if (item.kind === 'ul') {
+              return <ul className="assistant-answer-list" key={idx}>
+                {item.items.map((entry, i) => <li key={i}>{entry}</li>)}
+              </ul>
+            }
+            if (item.kind === 'ol') {
+              return <ol className="assistant-answer-list" key={idx}>
+                {item.items.map((entry, i) => <li key={i}>{entry}</li>)}
+              </ol>
+            }
+            return <p key={idx}>{item.text}</p>
+          })}
+        </div>
+      ) : (
+        <div className="assistant-streaming-skeleton" aria-hidden>
+          <span />
+          <span />
+        </div>
+      )}
+    </div>
+  </section>
 }
 
 function References({ refs, records, open, onToggle, onEvidence }: {

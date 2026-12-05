@@ -18,7 +18,7 @@ export function migrateShortcutBindings(
   delete next['nav.board']
   delete next['view.table']
   // 老资料库可能已把新增动作的出厂按键分给别的动作，优先沿用用户的绑定。
-  for (const id of ['global.toggleSidebar', 'global.commandPalette', 'nav.weeklyReview']) {
+  for (const id of ['global.toggleSidebar', 'global.toggleReviewAssistant', 'global.commandPalette', 'nav.weeklyReview']) {
     if (id in next) continue
     const defaultKey = getActionMeta(id)?.defaultBinding
     if (defaultKey && findBindingConflicts(id, defaultKey, next).some(conflict => conflict.id in next)) {

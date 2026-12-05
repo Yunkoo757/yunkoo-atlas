@@ -86,3 +86,32 @@ export async function testLegacyMigrationCannotOverwriteCredentialChangedWhileWa
     assert.equal(store.settings().configured, false)
   })
 }
+
+export async function testCustomBaseUrlVisionAndPlaybookPersistSafely() {
+  await withSettings(async file => {
+    const store = createAssistantSettingsStore(file, noKeychain)
+    assert.throws(() => store.configure({
+      model: 'gpt-4o',
+      baseUrl: 'http://evil.example.com/v1',
+      credential: { kind: 'replace', apiKey: 'sk-test-123456' },
+    }), /仅支持 https/)
+
+    const saved = store.configure({
+      model: 'google/gemini-2.5-flash',
+      baseUrl: 'https://openrouter.ai/api/v1/',
+      visionEnabled: true,
+      credential: { kind: 'replace', apiKey: 'sk-or-test-123456' },
+    })
+    assert.equal(saved.baseUrl, 'https://openrouter.ai/api/v1')
+    assert.equal(saved.visionEnabled, true)
+
+    const withPlaybook = store.savePlaybook('只做结构确认后的顺势单，连亏 2 笔停做。')
+    assert.equal(withPlaybook.playbook, '只做结构确认后的顺势单，连亏 2 笔停做。')
+
+    const reopened = createAssistantSettingsStore(file, noKeychain)
+    const resolved = await reopened.resolveCredential()
+    assert.equal(resolved.baseUrl, 'https://openrouter.ai/api/v1')
+    assert.equal(resolved.visionEnabled, true)
+    assert.equal(resolved.playbook, '只做结构确认后的顺势单，连亏 2 笔停做。')
+  })
+}

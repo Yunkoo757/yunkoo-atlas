@@ -128,3 +128,8 @@ export async function testSavingRepairRejectsStaleRecordAndAddsUndoOnlyAfterPers
     useStore.setState(saved,true)
   }
 }
+
+export function testAnalyticalSentenceWithColonDoesNotTriggerRepairIntent() {
+  assert.equal(parseRecordRepair('分析一下为什么这笔止损需要修改：当时看到假突破'), undefined)
+  assert.equal(parseRecordRepair('诊断一下为什么这单仓位要调整：情绪偏急'), undefined)
+}

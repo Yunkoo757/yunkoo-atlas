@@ -12,7 +12,12 @@ import { formatPositionQuantity, positionMetric, tradePositionEvidence, type Pos
 const quotePattern = /(USDT|USDC|USD|JPY|EUR|GBP|CAD|AUD|NZD|CHF)$/
 const currencies = /^(USD|EUR|GBP|JPY|AUD|CAD|CHF|NZD|USDT|USDC)$/
 const namedSymbols: Record<string, string> = {
-  比特币: 'BTC', 以太坊: 'ETH', 黄金: 'XAU', 欧元兑美元: 'EURUSD', 英镑兑美元: 'GBPUSD',
+  比特币: 'BTC', 以太坊: 'ETH', 黄金: 'XAU', 白银: 'XAG', 原油: 'USOIL',
+  纳指: 'NAS100', 标普: 'SPX500', 道指: 'US30',
+  欧元兑美元: 'EURUSD', 欧美: 'EURUSD', 英镑兑美元: 'GBPUSD', 镑美: 'GBPUSD',
+  美元兑日元: 'USDJPY', 美日: 'USDJPY', 英镑兑日元: 'GBPJPY', 镑日: 'GBPJPY',
+  澳元兑美元: 'AUDUSD', 澳美: 'AUDUSD', 美元兑加元: 'USDCAD', 美加: 'USDCAD',
+  美元兑瑞郎: 'USDCHF', 美瑞: 'USDCHF', 纽元兑美元: 'NZDUSD', 纽美: 'NZDUSD',
 }
 
 export function questionSymbols(question: string, symbols: readonly string[], preferred: readonly string[] = []): string[] {

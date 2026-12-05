@@ -21,6 +21,7 @@ export function testWeekAndTickerShorthandResolveSeparatelyFromTheAverageMetric(
   assert.deepEqual(questionSymbols('看 BTC/USDT 的平均佣金', ['BTCUSD', 'BTCUSDT']), ['BTCUSDT'])
   assert.equal(weeklyAverageMetric('本周净盈亏和平均 R 是多少？'), undefined)
   assert.equal(weeklyAverageMetric('平均止损点数多少合适？'), undefined)
+  assert.deepEqual(questionSymbols('本周纳指和美日的平均佣金', ['NAS100', 'USDJPY', 'EURUSD']), ['NAS100', 'USDJPY'])
 }
 
 export function testAverageUsesEqualWeightOfOnlyVerifiedStopFillsAndShowsCoverage() {

@@ -1,7 +1,9 @@
 import type { AppUpdateState } from '@/lib/appUpdate'
 import type {
-  ModelReviewActionDraft, ReviewDiagnosisEvidence, ReviewAnswer, ReviewQuestion, ReviewAssistantResponse, ReviewAssistantSettings, ReviewAssistantSettingsUpdate,
+  ModelReviewActionDraft, ReviewDiagnosisEvidence, ReviewAnswer, ReviewQuestion, ReviewAssistantResponse,
+  ReviewAssistantSettings, ReviewAssistantSettingsUpdate, ReviewAssistantStreamEvent, ReviewAssistantTestInput,
 } from '@/features/reviewAssistant/contracts'
+import type { AgentStepRequest, AgentStepResponse } from '@/features/reviewAssistant/agentContracts'
 import type { ReviewAssistantPrompts } from '@/features/reviewAssistant/diagnosisPrompts'
 import type { WindowHotkeyState, WindowHotkeyUpdateResult } from '@/lib/windowHotkeyBinding'
 import type { KeyChord } from '@/shortcuts/types'
@@ -144,10 +146,13 @@ export interface JournalBridge {
     getSettings(): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     configure(update: ReviewAssistantSettingsUpdate): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     savePrompts(prompts: ReviewAssistantPrompts): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
-    test(): Promise<ReviewAssistantResponse<{ model: string }>>
+    savePlaybook?(playbook: string): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
+    test(draft?: ReviewAssistantTestInput): Promise<ReviewAssistantResponse<{ model: string }>>
     generate(evidence: ReviewDiagnosisEvidence): Promise<ReviewAssistantResponse<ModelReviewActionDraft>>
     ask(question: ReviewQuestion): Promise<ReviewAssistantResponse<ReviewAnswer>>
+    agentStep?(step: AgentStepRequest): Promise<ReviewAssistantResponse<AgentStepResponse>>
     cancel(id: string): Promise<ReviewAssistantResponse<boolean>>
+    onStream?(callback: (event: ReviewAssistantStreamEvent) => void): () => void
   }
   copyCaseContent?: (content: CaseClipboardContent) => Promise<CaseClipboardResult>
   outputImage?: (action: 'copy' | 'save', bytes: Uint8Array) => Promise<boolean>

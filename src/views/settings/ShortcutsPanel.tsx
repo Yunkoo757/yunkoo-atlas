@@ -82,8 +82,11 @@ export function ShortcutsPanel() {
 
       if (e.repeat) return
 
-      const chord = chordFromEvent(e)
-      if (!chord.key) return
+      const rawChord = chordFromEvent(e)
+      if (!rawChord.key) return
+      const chord: KeyChord = rawChord.key === '`' && !rawChord.mod && !rawChord.alt
+        ? { key: '`' }
+        : rawChord
 
       if (windowHotkeyState?.registered && chordsEqual(chord, windowHotkeyState.binding)) {
         toast('该按键已用于显示/隐藏 Trader Atlas，请先修改系统快捷键', { tone: 'warning' })

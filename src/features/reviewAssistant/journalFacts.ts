@@ -35,8 +35,10 @@ export function journalFacts(trade: Trade, execution?: Trade): Partial<Record<Re
     value?.trim() ? [[field, value.trim().slice(0, 360)]] : []))
 }
 
+const NON_LOOKUP_INTENT = /为什么|为何|分析|诊断|建议|应该|如何改|怎么改|胜率|平均|分别统计|去掉|去除|删掉|删除|移除|清除|清空|改为|改成|改一下|修改|替换|合并|加上|添加|补上|换大|换小|不要|别用|没意义|没有意义|有没有必要|能不能|可以吗|要不要|是不是|我觉得|感觉|帮我|我是让你|不是让你|不对|重命名|整理/
+
 export function requestedJournalFields(question: string): ReviewJournalField[] {
-  if (/为什么|为何|分析|诊断|建议|应该|如何改|怎么改|胜率|平均|分别统计/.test(question)) return []
+  if (NON_LOOKUP_INTENT.test(question)) return []
   const specs: [ReviewJournalField, RegExp][] = [
     ['timeframe', /周期|级别|时间框架/], ['narrative', /叙事/], ['psychology', /心理|情绪状态/],
     ['conviction', /信心|确信度/], ['violations', /错误\s*[/／]?\s*违规|错误标签|违规|错因/],

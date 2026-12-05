@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { REVIEW_ASSISTANT_CHANNELS as assistantChannel } from '../src/features/reviewAssistant/contracts'
+import { AGENT_CHANNELS as agentChannel } from '../src/features/reviewAssistant/agentContracts'
 import type { AppUpdateState } from '../src/lib/appUpdate'
 import type { JournalBridge, QuitIntent, StorageRecoveryRequiredState, TrayDestination, WindowsClosePreference } from '../src/types/journalBridge'
 import { AsyncGeneration } from '../src/lib/asyncGeneration'
@@ -29,10 +30,20 @@ const bridge: NonNullable<Window['journalBridge']> = {
     getSettings: () => ipcRenderer.invoke(assistantChannel.settings),
     configure: update => ipcRenderer.invoke(assistantChannel.configure, update),
     savePrompts: prompts => ipcRenderer.invoke(assistantChannel.prompts, prompts),
-    test: () => ipcRenderer.invoke(assistantChannel.test),
+    savePlaybook: playbook => ipcRenderer.invoke(agentChannel.playbook, playbook),
+    test: draft => ipcRenderer.invoke(assistantChannel.test, draft),
     generate: evidence => ipcRenderer.invoke(assistantChannel.draft, evidence),
     ask: question => ipcRenderer.invoke(assistantChannel.ask, question),
+    agentStep: step => ipcRenderer.invoke(agentChannel.agentStep, step),
     cancel: id => ipcRenderer.invoke(assistantChannel.cancel, id),
+    onStream: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (!payload || typeof payload !== 'object') return
+        callback(payload as Parameters<typeof callback>[0])
+      }
+      ipcRenderer.on(assistantChannel.stream, listener)
+      return () => ipcRenderer.removeListener(assistantChannel.stream, listener)
+    },
   },
   copyCaseContent: (content) => ipcRenderer.invoke('case:copy-content', content),
   outputImage: (action, bytes) => ipcRenderer.invoke('image:output', action, bytes),

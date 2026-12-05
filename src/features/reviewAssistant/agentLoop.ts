@@ -1,0 +1,305 @@
+import type { ReviewAnswer, ReviewAnswerBlock, ReviewProposedAction } from './contracts'
+import type {
+  AgentContentPart, AgentExecutionMode, AgentMessage, AgentStepRequest, AgentStepResponse, AgentThinkingMode, RichReviewAnswer,
+} from './agentContracts'
+import type { AssistantContext } from './conversationEvidence'
+import {
+  ASSISTANT_AGENT_TOOLS, executeAssistantTool, TOOL_STEP_LABELS,
+  type ToolExecutionEnv, type ToolExecutionSideEffects,
+} from './assistantTools'
+import { executeAgentActionPlan, type AgentActionPlan, type AgentExecutionReceipt } from './agentActionPlan'
+import { buildTraderMemorySummary } from './traderMemory'
+import { hasStopLineEvidence, stopLineDraft } from './stopLinePolicy'
+
+const MAX_TOOL_ROUNDS = 10
+
+export interface AgentLoopParams {
+  requestId: string
+  question: string
+  scopeLabel: string
+  context: AssistantContext
+  history: { question: string; answer: string }[]
+  customPrompt?: string
+  playbook?: string
+  visionImages?: string[]
+  thinkingMode?: AgentThinkingMode
+  executionMode?: AgentExecutionMode
+  env: ToolExecutionEnv
+  callStep: (step: AgentStepRequest) => Promise<AgentStepResponse>
+  onProgress: (label: string) => void
+  isAborted: () => boolean
+}
+
+function tryParseStructuredReply(raw: string): {
+  blocks?: { title?: string; text: string; evidence?: string[] }[]
+  actions?: { action: string; criteria: string; evidence?: string[] }[]
+  followUps?: string[]
+} | null {
+  const trimmed = raw.trim()
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim()
+  const candidate = fenced ?? trimmed
+  if (!candidate.startsWith('{')) return null
+  try {
+    const parsed = JSON.parse(candidate) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.blocks)) return null
+    const blocks = parsed.blocks.flatMap(item => {
+      if (!item || typeof item !== 'object') return []
+      const obj = item as Record<string, unknown>
+      if (typeof obj.text !== 'string' || !obj.text.trim()) return []
+      return [{
+        ...(typeof obj.title === 'string' && obj.title.trim() ? { title: obj.title.trim().slice(0, 70) } : {}),
+        text: obj.text.trim().slice(0, 2600),
+        evidence: Array.isArray(obj.evidence) ? obj.evidence.filter((x): x is string => typeof x === 'string') : [],
+      }]
+    })
+    if (!blocks.length) return null
+    const actions = Array.isArray(parsed.actions) ? parsed.actions.flatMap(item => {
+      if (!item || typeof item !== 'object') return []
+      const obj = item as Record<string, unknown>
+      if (typeof obj.action !== 'string' || !obj.action.trim() || typeof obj.criteria !== 'string' || !obj.criteria.trim()) return []
+      return [{
+        action: obj.action.trim().slice(0, 500),
+        criteria: obj.criteria.trim().slice(0, 500),
+        evidence: Array.isArray(obj.evidence) ? obj.evidence.filter((x): x is string => typeof x === 'string') : [],
+      }]
+    }).slice(0, 3) : []
+    const followUps = Array.isArray(parsed.followUps)
+      ? parsed.followUps.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()) && x.trim().length <= 100).map(x => x.trim()).slice(0, 2)
+      : undefined
+    return { blocks, actions, followUps }
+  } catch {
+    return null
+  }
+}
+
+function parsePlainMarkdownToBlocks(raw: string): ReviewAnswerBlock[] {
+  const cleaned = raw.trim()
+  if (!cleaned) return [{ text: '已完成操作规划，请在下方执行计划卡核对并确认。', evidence: [] }]
+  const sections = cleaned.split(/\n(?=###?\s+)/).filter(Boolean)
+  if (sections.length > 1) {
+    return sections.slice(0, 8).map(sec => {
+      const lines = sec.split('\n')
+      const heading = lines[0].replace(/^###?\s+/, '').replace(/\*\*/g, '').trim().slice(0, 70)
+      const body = lines.slice(1).join('\n').trim()
+      return body ? { title: heading, text: body.slice(0, 2600), evidence: [] } : { text: heading, evidence: [] }
+    })
+  }
+  return [{ text: cleaned.slice(0, 3200), evidence: [] }]
+}
+
+/** 运行多步自主规划 + 17 项全应用工具 + 执行计划聚合 Agent 循环 */
+export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
+  answer: RichReviewAnswer
+  mergedContext: AssistantContext
+}> {
+  const {
+    requestId, question, scopeLabel, context, history, customPrompt, playbook, visionImages,
+    thinkingMode = 'fast', executionMode = 'confirm', env, callStep, onProgress, isAborted,
+  } = params
+
+  const memorySummary = buildTraderMemorySummary({
+    trades: env.trades,
+    strategies: env.strategies,
+    weeklyReviews: env.weeklyReviews,
+    stageId: env.stageId,
+    currentTradingDayKey: env.currentTradingDayKey,
+    startHour: env.startHour,
+    playbook,
+  })
+
+  const selectedRefs = env.selectedIds?.length
+    ? env.trades.filter(t => !t.deletedAt && env.selectedIds!.includes(t.id)).map(t => t.ref)
+    : []
+
+  const systemParts = [
+    '你是 Trader Atlas 桌面交易日志的自主 AI Agent（交易副驾）。你不仅能查全库数据和深度复盘，还能通过调用 `plan_*` 实操工具真正替用户完成跨模块操作。',
+    'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、起草复盘、填周复盘草稿、记随记、去掉无意义标签、记住规则”），先用只读工具调查核实准确数据与编号，再按需连续调用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 严守安全红线：不给实时买卖点建议，不绕过开仓风控门禁创建持仓单，不永久删除回收站，不编造新的风控等待分钟数。\n5. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；起草周复盘调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
+    visionImages?.length
+      ? `本次用户附带了 ${visionImages.length} 张真实盘面截图，请结合图表结构、流动性与成交执行做有图有据的复盘。`
+      : '本次未附带盘面截图，不要宣称已经看图。',
+    memorySummary ? `交易员长期档案：\n${memorySummary}` : '',
+    [
+      `当前页面提问范围：${scopeLabel}（当前交易日：${env.currentTradingDayKey}）`,
+      selectedRefs.length ? `用户在列表页当前勾选中的记录（共 ${selectedRefs.length} 条）：${selectedRefs.join('、')}` : '',
+      `当前权限模式：${executionMode === 'auto-light' ? '高效模式（L1 轻量可逆操作自动执行并附带撤销回执；L2 操作需确认）' : '确认模式（所有写操作均汇总至执行计划卡待确认）'}`,
+      `默认上下文摘要：${JSON.stringify(context.summary)}`,
+      `范围内代表性样本（共 ${context.eligibleCount} 条，当前列出 ${context.records.length} 条）：${JSON.stringify(context.records.slice(0, 14))}`,
+    ].filter(Boolean).join('\n'),
+    customPrompt ? `用户自定义诊断偏好：\n${customPrompt}` : '',
+    '完成所有必要的查库和 `plan_*` 规划后，用清晰简洁的中文总结你的发现与已规划好的操作。如需给出单条周复盘行动草稿或追问建议，可返回 JSON：{"blocks":[{"title":"结论","text":"正文","evidence":["TRD-368"]}],"actions":[{"action":"行动","criteria":"验收标准","evidence":["TRD-368"]}],"followUps":["直接可发送的追问"]}。若已通过 `plan_*` 工具生成执行计划，actions 保持空数组避免重复。',
+  ].filter(Boolean)
+
+  const userContent: string | AgentContentPart[] = visionImages?.length
+    ? [
+        { type: 'text', text: question },
+        ...visionImages.map(url => ({ type: 'image_url' as const, image_url: { url, detail: 'auto' as const } })),
+      ]
+    : question
+
+  const messages: AgentMessage[] = [
+    { role: 'system', content: systemParts.join('\n\n') },
+    ...history.flatMap(turn => [
+      { role: 'user' as const, content: turn.question },
+      { role: 'assistant' as const, content: turn.answer },
+    ]),
+    { role: 'user', content: userContent },
+  ]
+
+  const sideEffects: ToolExecutionSideEffects = { charts: [], actionItems: [], referencedTrades: [] }
+  const toolSteps: string[] = []
+  const seenSignatures = new Set<string>()
+  let finalText = ''
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    if (isAborted()) throw new Error('已取消本次提问。')
+    const step = await callStep({
+      id: requestId,
+      messages,
+      tools: round < MAX_TOOL_ROUNDS - 1 ? ASSISTANT_AGENT_TOOLS : undefined,
+      maxTokens: thinkingMode === 'deep' ? 3600 : 2800,
+      thinkingMode,
+    })
+    if (isAborted()) throw new Error('已取消本次提问。')
+
+    if (!step.toolCalls.length) {
+      finalText = step.content
+      break
+    }
+
+    messages.push({
+      role: 'assistant',
+      content: step.content || null,
+      tool_calls: step.toolCalls,
+    })
+
+    for (const call of step.toolCalls) {
+      const signature = `${call.function.name}:${call.function.arguments}`
+      const label = TOOL_STEP_LABELS[call.function.name] ?? call.function.name
+      toolSteps.push(label)
+      onProgress(`第 ${round + 1} 步 · 正在${label}…`)
+      let output: string
+      if (seenSignatures.has(signature)) {
+        output = JSON.stringify({ error: '重复调用了相同参数的工具，请基于已有结果继续下一步或直接总结回复。' })
+      } else {
+        seenSignatures.add(signature)
+        output = executeAssistantTool(call.function.name, call.function.arguments, env, sideEffects)
+      }
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        name: call.function.name,
+        content: output,
+      })
+    }
+  }
+
+  // 合并工具查到的交易到别名表
+  const mergedTradesByAlias: Record<string, typeof context.tradesByAlias[string]> = { ...context.tradesByAlias }
+  const aliasByDisplayRef = new Map<string, string>()
+  for (const [alias, trade] of Object.entries(mergedTradesByAlias)) {
+    aliasByDisplayRef.set(trade.ref.toUpperCase(), alias)
+  }
+  let nextIdx = Object.keys(mergedTradesByAlias).length + 1
+  const registerTrade = (trade: typeof context.tradesByAlias[string]) => {
+    const key = trade.ref.toUpperCase()
+    if (aliasByDisplayRef.has(key)) return aliasByDisplayRef.get(key)!
+    const alias = `T${nextIdx++}`
+    mergedTradesByAlias[alias] = trade
+    aliasByDisplayRef.set(key, alias)
+    return alias
+  }
+  for (const trade of sideEffects.referencedTrades) registerTrade(trade)
+
+  const mentionedTokens = [...new Set((finalText.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []).map(s => s.toUpperCase()))]
+  for (const token of mentionedTokens) {
+    if (!aliasByDisplayRef.has(token)) {
+      const found = env.trades.find(t => !t.deletedAt && t.ref.toUpperCase() === token)
+      if (found) registerTrade(found)
+    }
+  }
+
+  const resolveRefs = (rawRefs: string[] | undefined, text: string): string[] => {
+    const out: string[] = []
+    const add = (token: string) => {
+      const upper = token.toUpperCase()
+      const alias = mergedTradesByAlias[token] ? token : aliasByDisplayRef.get(upper)
+      if (alias && !out.includes(alias) && out.length < 12) out.push(alias)
+    }
+    for (const r of rawRefs ?? []) add(r)
+    for (const m of text.match(/\b(?:TRD|CAS|BT|BKT)-\d+\b/gi) ?? []) add(m)
+    return out
+  }
+
+  const parsed = tryParseStructuredReply(finalText)
+  let blocks: ReviewAnswerBlock[]
+  let actions: ReviewProposedAction[] = []
+  let followUps: string[] | undefined
+
+  if (parsed?.blocks?.length) {
+    blocks = parsed.blocks.map(b => ({
+      ...(b.title ? { title: b.title } : {}),
+      text: b.text,
+      evidence: resolveRefs(b.evidence, `${b.title ?? ''} ${b.text}`),
+    }))
+    actions = (parsed.actions ?? []).map(a => ({
+      action: a.action,
+      criteria: a.criteria,
+      evidence: resolveRefs(a.evidence, `${a.action} ${a.criteria}`),
+    }))
+    followUps = parsed.followUps
+  } else {
+    blocks = parsePlainMarkdownToBlocks(finalText).map(b => ({
+      ...b,
+      evidence: resolveRefs([], `${b.title ?? ''} ${b.text}`),
+    }))
+  }
+
+  if (hasStopLineEvidence(context.summary) && /停做线|连亏|重进/.test(question) && actions.length) {
+    const stopRefs = context.records.filter(r => r.afterStop).map(r => r.ref).slice(0, 8)
+    actions = [stopLineDraft(stopRefs)]
+  }
+
+  // 组装统一执行计划卡；若用户选择「高效模式」且本次计划全部为 L1 轻量可逆项，则自动执行并附带一键撤销回执
+  let actionPlan: AgentActionPlan | undefined
+  let executionReceipt: AgentExecutionReceipt | undefined
+  if (sideEffects.actionItems.length > 0) {
+    actionPlan = {
+      id: `plan-${requestId}`,
+      librarySession: env.librarySession,
+      items: sideEffects.actionItems,
+    }
+    const allLight = actionPlan.items.every(item => item.risk === 'L1')
+    if (executionMode === 'auto-light' && allLight) {
+      try {
+        onProgress(`正在自动执行 ${actionPlan.items.length} 项轻量操作…`)
+        executionReceipt = await executeAgentActionPlan(
+          actionPlan,
+          actionPlan.items.map(i => i.id),
+          { autoExecuted: true, currentPlaybook: playbook },
+        )
+      } catch {
+        // 自动执行失败时退回手动确认卡，保证稳健
+      }
+    }
+  }
+
+  const answer: RichReviewAnswer = {
+    blocks,
+    actions: actionPlan ? [] : actions,
+    ...(followUps?.length ? { followUps } : {}),
+    rich: {
+      ...(toolSteps.length ? { toolSteps: [...new Set(toolSteps)] } : {}),
+      ...(sideEffects.charts.length ? { charts: sideEffects.charts } : {}),
+      ...(sideEffects.workbenchProposal ? { workbenchProposal: sideEffects.workbenchProposal } : {}),
+      ...(sideEffects.noteDraft && !actionPlan ? { noteDraft: sideEffects.noteDraft } : {}),
+      ...(visionImages?.length ? { attachedImageCount: visionImages.length } : {}),
+      ...(actionPlan ? { actionPlan } : {}),
+      ...(executionReceipt ? { executionReceipt } : {}),
+    },
+  }
+
+  return {
+    answer: answer as ReviewAnswer,
+    mergedContext: { ...context, tradesByAlias: mergedTradesByAlias },
+  }
+}

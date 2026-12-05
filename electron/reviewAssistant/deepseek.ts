@@ -6,11 +6,14 @@ import {
 } from '../../src/features/reviewAssistant/contracts'
 
 import { DEFAULT_DIAGNOSIS_PROMPTS } from '../../src/features/reviewAssistant/diagnosisPrompts'
+import {
+  DEFAULT_AI_BASE_URL, type AgentMessage, type AgentStepRequest, type AgentStepResponse, type AgentToolCall, type AgentToolDef,
+} from '../../src/features/reviewAssistant/agentContracts'
 import { readReviewAnswer } from './questionWire'
 import { containsRiskLimit, groundModelAnswer } from './answerEvidence'
 import { hasStopLineEvidence, STOP_LINE_DRAFT } from '../../src/features/reviewAssistant/stopLinePolicy'
 
-const origin = 'https://api.deepseek.com'
+const origin = DEFAULT_AI_BASE_URL
 const responseLimit = 128 * 1024
 
 function record(value: unknown): Record<string, unknown> {
@@ -144,21 +147,329 @@ function readDraft(content: unknown): ModelReviewActionDraft {
   }
 }
 
+export interface ReviewDraftStreamEvent {
+  phase: 'connecting' | 'streaming'
+  previewText?: string
+}
+
 export interface ReviewDraftProvider {
-  test(model: string, apiKey: string): Promise<void>
-  generate(model: string, apiKey: string, evidence: ReviewDiagnosisEvidence, prompt?: string): Promise<ModelReviewActionDraft>
-  ask(model: string, apiKey: string, question: ReviewQuestion, signal: AbortSignal, prompt?: string): Promise<ReviewAnswer>
+  test(model: string, apiKey: string, baseUrl?: string): Promise<void>
+  generate(model: string, apiKey: string, evidence: ReviewDiagnosisEvidence, prompt?: string, baseUrl?: string): Promise<ModelReviewActionDraft>
+  ask(
+    model: string,
+    apiKey: string,
+    question: ReviewQuestion,
+    signal: AbortSignal,
+    prompt?: string,
+    onStream?: (event: ReviewDraftStreamEvent) => void,
+    baseUrl?: string,
+  ): Promise<ReviewAnswer>
+  agentStep(
+    model: string,
+    apiKey: string,
+    step: AgentStepRequest,
+    signal: AbortSignal,
+    onStream?: (event: ReviewDraftStreamEvent) => void,
+    baseUrl?: string,
+  ): Promise<AgentStepResponse>
+}
+
+/** 从正在流式生成的 JSON 字符串中提取可读的 title / text 片段，供界面实时预览。 */
+export function extractStreamingPreview(partialJson: string): string {
+  const parts: string[] = []
+  const keyPattern = /"(?:title|text)"\s*:\s*"/g
+  let match: RegExpExecArray | null
+  while ((match = keyPattern.exec(partialJson)) !== null) {
+    let i = match.index + match[0].length
+    let value = ''
+    while (i < partialJson.length) {
+      const ch = partialJson[i]
+      if (ch === '\\') {
+        const next = partialJson[i + 1]
+        if (next === undefined) break
+        if (next === 'n') value += '\n'
+        else if (next === 't') value += '\t'
+        else if (next === 'r') value += ''
+        else if (next === 'u') {
+          const hex = partialJson.slice(i + 2, i + 6)
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            value += String.fromCharCode(parseInt(hex, 16))
+            i += 6
+            continue
+          }
+          break
+        } else {
+          value += next
+        }
+        i += 2
+        continue
+      }
+      if (ch === '"') break
+      value += ch
+      i++
+    }
+    const trimmed = value.trim()
+    if (trimmed) parts.push(trimmed)
+    keyPattern.lastIndex = Math.max(keyPattern.lastIndex, i + 1)
+  }
+  return parts.join('\n\n').slice(0, 1800)
+}
+
+async function readStreamCompletion(
+  response: Response,
+  onPreview?: (previewText: string) => void,
+): Promise<{ content: string; finishReason: unknown }> {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('DeepSeek 返回了空响应。')
+  const decoder = new TextDecoder()
+  let totalBytes = 0
+  let buffer = ''
+  let content = ''
+  let finishReason: unknown = null
+  let lastPreviewAt = 0
+  let lastPreview = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      totalBytes += value.byteLength
+      if (totalBytes > responseLimit * 4) throw new Error('DeepSeek 返回内容过长。')
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line.startsWith('data:')) continue
+        const payload = line.slice(5).trim()
+        if (!payload || payload === '[DONE]') continue
+        try {
+          const parsed = record(JSON.parse(payload))
+          const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
+          if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+            finishReason = choice.finish_reason
+          }
+          const delta = record(choice.delta)
+          if (typeof delta.content === 'string' && delta.content) {
+            content += delta.content
+            const now = Date.now()
+            if (onPreview && now - lastPreviewAt >= 80) {
+              const preview = extractStreamingPreview(content)
+              if (preview && preview !== lastPreview) {
+                lastPreview = preview
+                lastPreviewAt = now
+                onPreview(preview)
+              }
+            }
+          }
+        } catch {
+          // 忽略非 JSON 心跳行
+        }
+      }
+    }
+    const trailing = decoder.decode()
+    if (trailing) buffer += trailing
+    if (buffer.trim().startsWith('data:')) {
+      const payload = buffer.trim().slice(5).trim()
+      if (payload && payload !== '[DONE]') {
+        try {
+          const parsed = record(JSON.parse(payload))
+          const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
+          if (choice.finish_reason !== undefined && choice.finish_reason !== null) finishReason = choice.finish_reason
+          const delta = record(choice.delta)
+          if (typeof delta.content === 'string') content += delta.content
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return { content, finishReason }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+async function readAgentStream(
+  response: Response,
+  onPreview?: (previewText: string) => void,
+): Promise<AgentStepResponse> {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('模型返回了空响应。')
+  const decoder = new TextDecoder()
+  let totalBytes = 0
+  let buffer = ''
+  let content = ''
+  let finishReason: string | null = null
+  const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>()
+  let lastPreviewAt = 0
+
+  const consumePayload = (payload: string) => {
+    if (!payload || payload === '[DONE]') return
+    try {
+      const parsed = record(JSON.parse(payload))
+      const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
+      if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason
+      const delta = record(choice.delta)
+      if (typeof delta.content === 'string' && delta.content) {
+        content += delta.content
+        const now = Date.now()
+        if (onPreview && now - lastPreviewAt >= 70) {
+          lastPreviewAt = now
+          onPreview(content.slice(0, 2400))
+        }
+      }
+      if (Array.isArray(delta.tool_calls)) {
+        for (const rawCall of delta.tool_calls) {
+          const item = record(rawCall)
+          const index = typeof item.index === 'number' && Number.isInteger(item.index) ? item.index : toolCallsByIndex.size
+          const existing = toolCallsByIndex.get(index) ?? { id: '', name: '', arguments: '' }
+          if (typeof item.id === 'string' && item.id) existing.id = item.id
+          const fn = record(item.function)
+          if (typeof fn.name === 'string' && fn.name) existing.name += fn.name
+          if (typeof fn.arguments === 'string' && fn.arguments) existing.arguments += fn.arguments
+          toolCallsByIndex.set(index, existing)
+        }
+      }
+    } catch {
+      // 忽略心跳行
+    }
+  }
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      totalBytes += value.byteLength
+      if (totalBytes > responseLimit * 6) throw new Error('模型返回内容过长。')
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line.startsWith('data:')) continue
+        consumePayload(line.slice(5).trim())
+      }
+    }
+    const trailing = decoder.decode()
+    if (trailing) buffer += trailing
+    if (buffer.trim().startsWith('data:')) consumePayload(buffer.trim().slice(5).trim())
+    const toolCalls: AgentToolCall[] = [...toolCallsByIndex.entries()]
+      .sort(([a], [b]) => a - b)
+      .filter(([, item]) => Boolean(item.name))
+      .map(([idx, item]) => ({
+        id: item.id || `call_${idx + 1}`,
+        type: 'function',
+        function: { name: item.name, arguments: item.arguments || '{}' },
+      }))
+    return { content, toolCalls, finishReason }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+export function sanitizeAgentMessages(input: unknown): AgentMessage[] {
+  if (!Array.isArray(input) || !input.length || input.length > 64) throw new Error('对话上下文格式无效。')
+  let imageCount = 0
+  return input.map(raw => {
+    const msg = record(raw)
+    const role = msg.role
+    if (role === 'system') {
+      if (typeof msg.content !== 'string' || msg.content.length > 24_000) throw new Error('系统提示词超出长度限制。')
+      return { role: 'system', content: msg.content }
+    }
+    if (role === 'user') {
+      if (typeof msg.content === 'string') {
+        if (msg.content.length > 16_000) throw new Error('提问内容过长。')
+        return { role: 'user', content: msg.content }
+      }
+      if (Array.isArray(msg.content) && msg.content.length <= 8) {
+        const parts = msg.content.map(rawPart => {
+          const part = record(rawPart)
+          if (part.type === 'text' && typeof part.text === 'string' && part.text.length <= 16_000) {
+            return { type: 'text' as const, text: part.text }
+          }
+          if (part.type === 'image_url') {
+            const img = record(part.image_url)
+            const url = img.url
+            if (typeof url !== 'string' || !/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url) || url.length > 2_200_000) {
+              throw new Error('附带的图片格式不受支持或体积过大。')
+            }
+            imageCount++
+            if (imageCount > 4) throw new Error('单次最多附带 4 张盘面截图。')
+            const detail: 'low' | 'high' | 'auto' = img.detail === 'low' || img.detail === 'high' || img.detail === 'auto' ? img.detail : 'auto'
+            return { type: 'image_url' as const, image_url: { url, detail } }
+          }
+          throw new Error('消息片段格式无效。')
+        })
+        return { role: 'user', content: parts }
+      }
+      throw new Error('用户消息格式无效。')
+    }
+    if (role === 'assistant') {
+      const content = typeof msg.content === 'string' ? msg.content.slice(0, 16_000) : null
+      const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls.slice(0, 8).map(rawCall => {
+        const c = record(rawCall)
+        const fn = record(c.function)
+        if (typeof c.id !== 'string' || typeof fn.name !== 'string' || typeof fn.arguments !== 'string') {
+          throw new Error('工具调用格式无效。')
+        }
+        return { id: c.id.slice(0, 80), type: 'function' as const, function: { name: fn.name.slice(0, 64), arguments: fn.arguments.slice(0, 4000) } }
+      }) : undefined
+      return { role: 'assistant', content, ...(calls?.length ? { tool_calls: calls } : {}) }
+    }
+    if (role === 'tool') {
+      if (typeof msg.tool_call_id !== 'string' || typeof msg.name !== 'string' || typeof msg.content !== 'string') {
+        throw new Error('工具结果格式无效。')
+      }
+      return {
+        role: 'tool',
+        tool_call_id: msg.tool_call_id.slice(0, 80),
+        name: msg.name.slice(0, 64),
+        content: msg.content.slice(0, 24_000),
+      }
+    }
+    throw new Error('不支持的消息角色。')
+  })
+}
+
+export function sanitizeAgentTools(input: unknown): AgentToolDef[] | undefined {
+  if (input === undefined) return undefined
+  if (!Array.isArray(input) || input.length > 24) throw new Error('工具定义数量无效。')
+  return input.map(raw => {
+    const item = record(raw)
+    const fn = record(item.function)
+    if (item.type !== 'function' || typeof fn.name !== 'string' || typeof fn.description !== 'string') {
+      throw new Error('工具定义格式无效。')
+    }
+    return {
+      type: 'function',
+      function: {
+        name: fn.name.slice(0, 64),
+        description: fn.description.slice(0, 600),
+        parameters: record(fn.parameters),
+      },
+    }
+  })
 }
 
 export function createDeepSeekProvider(fetchRequest: typeof fetch = fetch): ReviewDraftProvider {
-  const request = async (endpoint: '/models' | '/chat/completions', apiKey: string, body?: object, cancel?: AbortSignal) => {
-    const timeout = AbortSignal.timeout(25_000)
+  const sendFetch = async (
+    endpoint: '/models' | '/chat/completions',
+    apiKey: string,
+    body?: object,
+    cancel?: AbortSignal,
+    timeoutMs = 60_000,
+    baseUrl = origin,
+  ) => {
+    const targetOrigin = (baseUrl || origin).replace(/\/+$/, '')
+    const timeout = AbortSignal.timeout(timeoutMs)
     const signal = cancel ? AbortSignal.any([timeout, cancel]) : timeout
     const requestError = (fallback: string) => new Error(cancel?.aborted ? '已取消本次提问。' :
-      timeout.aborted ? 'DeepSeek 请求超时，请重试。' : fallback)
+      timeout.aborted ? '模型请求超时，请重试。' : fallback)
     let response: Response
     try {
-      response = await fetchRequest(origin + endpoint, {
+      response = await fetchRequest(targetOrigin + endpoint, {
         method: body ? 'POST' : 'GET',
         redirect: 'error',
         signal,
@@ -166,27 +477,81 @@ export function createDeepSeekProvider(fetchRequest: typeof fetch = fetch): Revi
         ...(body ? { body: JSON.stringify(body) } : {}),
       })
     } catch {
-      throw requestError('连接 DeepSeek 失败，请检查网络后重试。')
+      throw requestError('连接模型服务失败，请检查网络和 API 地址后重试。')
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
       throw responseError(response.status)
     }
+    return { response, requestError }
+  }
+
+  const request = async (endpoint: '/models' | '/chat/completions', apiKey: string, body?: object, cancel?: AbortSignal, baseUrl = origin) => {
+    const { response, requestError } = await sendFetch(endpoint, apiKey, body, cancel, 60_000, baseUrl)
     try { return await readJson(response) }
-    catch { throw requestError('DeepSeek 返回了无法读取的响应。') }
+    catch { throw requestError('模型返回了无法读取的响应。') }
   }
 
   return {
-    async test(model, apiKey) {
-      const { data } = record(await request('/models', apiKey))
-      if (!Array.isArray(data) || !data.some(item => record(item).id === model)) {
+    async test(model, apiKey, baseUrl = origin) {
+      const { data } = record(await request('/models', apiKey, undefined, undefined, baseUrl))
+      const matched = Array.isArray(data) && data.some(item => {
+        const id = record(item).id
+        return id === model || id === `models/${model}`
+      })
+      if (!matched) {
         throw new Error('连接成功，但该模型不在此密钥可用的模型列表中。')
       }
     },
-    async ask(model, apiKey, question, signal, prompt = DEFAULT_DIAGNOSIS_PROMPTS[question.prompt]) {
+    async agentStep(model, apiKey, step, signal, onStream, baseUrl = origin) {
+      const useStream = Boolean(onStream)
+      const isDeepSeekOrigin = !baseUrl || baseUrl.includes('deepseek.com')
+      const isReasoner = /reasoner|o1|o3|o4/i.test(model)
+      const wantsDeep = step.thinkingMode === 'deep'
+      onStream?.({ phase: 'connecting' })
+      const payloadBody: Record<string, unknown> = {
+        model,
+        messages: step.messages,
+        stream: useStream,
+        max_tokens: Math.min(4096, Math.max(400, step.maxTokens ?? (wantsDeep ? 3600 : 2600))),
+        ...(step.tools?.length ? { tools: step.tools, tool_choice: 'auto' } : {}),
+        ...(isDeepSeekOrigin && !isReasoner && !wantsDeep ? { thinking: { type: 'disabled' } } : {}),
+      }
+      const { response, requestError } = await sendFetch('/chat/completions', apiKey, payloadBody, signal, useStream ? 90_000 : 60_000, baseUrl)
+      if (signal.aborted) throw new Error('已取消本次提问。')
+      const contentType = response.headers.get('content-type') ?? ''
+      if (useStream && contentType.includes('text/event-stream')) {
+        onStream?.({ phase: 'streaming' })
+        try {
+          return await readAgentStream(response, previewText => onStream?.({ phase: 'streaming', previewText }))
+        } catch (err) {
+          if (err instanceof Error && /过长/.test(err.message)) throw err
+          throw requestError('模型返回了无法读取的流式响应。')
+        }
+      }
+      let parsed: Record<string, unknown>
+      try { parsed = record(await readJson(response)) }
+      catch { throw requestError('模型返回了无法读取的响应。') }
+      const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
+      const message = record(choice.message)
+      const content = typeof message.content === 'string' ? message.content : ''
+      const toolCalls: AgentToolCall[] = Array.isArray(message.tool_calls) ? message.tool_calls.flatMap((rawCall, idx) => {
+        const item = record(rawCall)
+        const fn = record(item.function)
+        if (typeof fn.name !== 'string' || !fn.name) return []
+        return [{
+          id: typeof item.id === 'string' && item.id ? item.id : `call_${idx + 1}`,
+          type: 'function' as const,
+          function: { name: fn.name, arguments: typeof fn.arguments === 'string' ? fn.arguments : '{}' },
+        }]
+      }) : []
+      return { content, toolCalls, finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null }
+    },
+    async ask(model, apiKey, question, signal, prompt = DEFAULT_DIAGNOSIS_PROMPTS[question.prompt], onStream, baseUrl = origin) {
       const { summary, records, history } = question
       const requested = new Set(questionRecordRefs(question))
       const targets = records.filter(item => requested.has(item.displayRef.toUpperCase()))
+      const refByDisplayRef = new Map(records.map(row => [row.displayRef.toUpperCase(), row.ref]))
       const messages = [{
         role: 'system',
         content: [
@@ -210,18 +575,48 @@ export function createDeepSeekProvider(fetchRequest: typeof fetch = fetch): Revi
         { role: 'user', content: turn.question },
         { role: 'assistant', content: turn.answer },
       ]), { role: 'user', content: JSON.stringify({ question: question.question, summary, records }) }]
-      const response = record(await request('/chat/completions', apiKey, {
-        model, messages, stream: false, max_tokens: 1500, thinking: { type: 'disabled' },
+      const useStream = Boolean(onStream)
+      const isDeepSeekOrigin = !baseUrl || baseUrl.includes('deepseek.com')
+      const isReasoner = /reasoner|o1|o3|o4/i.test(model)
+      onStream?.({ phase: 'connecting' })
+      const payloadBody = {
+        model,
+        messages,
+        stream: useStream,
+        max_tokens: 2400,
+        ...(isDeepSeekOrigin && !isReasoner ? { thinking: { type: 'disabled' } } : {}),
         response_format: { type: 'json_object' },
-      }, signal))
+      }
+      const { response, requestError } = await sendFetch('/chat/completions', apiKey, payloadBody, signal, useStream ? 90_000 : 60_000, baseUrl)
       if (signal.aborted) throw new Error('已取消本次提问。')
-      const choice = Array.isArray(response.choices) ? record(response.choices[0]) : {}
-      if (choice.finish_reason === 'length') throw new Error('解读未返回完整，可重试或缩小提问范围。')
+      const contentType = response.headers.get('content-type') ?? ''
+      let content: unknown
+      let finishReason: unknown
+      if (useStream && contentType.includes('text/event-stream')) {
+        onStream?.({ phase: 'streaming' })
+        try {
+          const streamed = await readStreamCompletion(response, previewText => onStream?.({ phase: 'streaming', previewText }))
+          content = streamed.content
+          finishReason = streamed.finishReason
+        } catch (err) {
+          if (err instanceof Error && /过长/.test(err.message)) throw err
+          throw requestError('DeepSeek 返回了无法读取的流式响应。')
+        }
+      } else {
+        let parsed: Record<string, unknown>
+        try { parsed = record(await readJson(response)) }
+        catch { throw requestError('DeepSeek 返回了无法读取的响应。') }
+        const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
+        content = record(choice.message).content
+        finishReason = choice.finish_reason
+      }
+      if (signal.aborted) throw new Error('已取消本次提问。')
+      if (finishReason === 'length') throw new Error('解读未返回完整，可重试或缩小提问范围。')
       const expected = targets.map(row => row.ref)
-      const answer = readReviewAnswer(record(choice.message).content, new Set(records.map(item => item.ref)), expected)
+      const answer = readReviewAnswer(content, new Set(records.map(item => item.ref)), expected, refByDisplayRef)
       return groundModelAnswer(question, answer, expected)
     },
-    async generate(model, apiKey, evidence, prompt = DEFAULT_DIAGNOSIS_PROMPTS[evidence.type]) {
+    async generate(model, apiKey, evidence, prompt = DEFAULT_DIAGNOSIS_PROMPTS[evidence.type], baseUrl = origin) {
       const messages = [
         {
           role: 'system',
@@ -237,10 +632,13 @@ export function createDeepSeekProvider(fetchRequest: typeof fetch = fetch): Revi
         },
         { role: 'user', content: JSON.stringify(evidence) },
       ]
+      const isDeepSeekOrigin = !baseUrl || baseUrl.includes('deepseek.com')
+      const isReasoner = /reasoner|o1|o3|o4/i.test(model)
       const answer = record(await request('/chat/completions', apiKey, {
-        model, messages, stream: false, max_tokens: 1200, thinking: { type: 'disabled' },
+        model, messages, stream: false, max_tokens: 1800,
+        ...(isDeepSeekOrigin && !isReasoner ? { thinking: { type: 'disabled' } } : {}),
         response_format: { type: 'json_object' },
-      }))
+      }, undefined, baseUrl))
       const choice = Array.isArray(answer.choices) ? record(answer.choices[0]) : {}
       if (choice.finish_reason === 'length') throw new Error('DeepSeek 草稿未生成完整，请重试。')
       const draft = readDraft(record(choice.message).content)

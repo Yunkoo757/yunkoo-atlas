@@ -2,26 +2,23 @@ import type { KeyChord, ShortcutBinding } from '@/shortcuts/types'
 
 const MOD_KEYS = new Set(['control', 'meta', 'os', 'shift', 'alt', 'altgraph'])
 
+const KEY_ALIAS: Record<string, string> = {
+  ' ': 'space', esc: 'escape', left: 'arrowleft', right: 'arrowright', up: 'arrowup', down: 'arrowdown', '~': '`', '～': '`', '·': '`',
+}
+
 export function normalizeKey(key: string): string {
   const k = key.toLowerCase()
-  if (k === ' ') return 'space'
-  if (k === 'esc') return 'escape'
-  if (k === 'arrowleft' || k === 'left') return 'arrowleft'
-  if (k === 'arrowright' || k === 'right') return 'arrowright'
-  if (k === 'arrowup' || k === 'up') return 'arrowup'
-  if (k === 'arrowdown' || k === 'down') return 'arrowdown'
-  return k.length === 1 ? k : k
+  return KEY_ALIAS[k] ?? k
 }
 
 export function chordFromEvent(e: KeyboardEvent): KeyChord {
-  const mod = e.metaKey || e.ctrlKey
-  const shift = e.shiftKey
-  const alt = e.altKey
-  let key = normalizeKey(e.key)
-  if (MOD_KEYS.has(key)) {
-    key = ''
+  const key = e.code === 'Backquote' ? '`' : normalizeKey(e.key)
+  return {
+    mod: (e.metaKey || e.ctrlKey) || undefined,
+    shift: e.shiftKey || undefined,
+    alt: e.altKey || undefined,
+    key: MOD_KEYS.has(key) ? '' : key,
   }
-  return { mod: mod || undefined, shift: shift || undefined, alt: alt || undefined, key }
 }
 
 export function chordsEqual(a: KeyChord, b: KeyChord): boolean {
@@ -120,5 +117,6 @@ export function shouldYieldEnterToControl(target: EventTarget | null): boolean {
 export function eventMatchesChord(e: KeyboardEvent, chord: KeyChord): boolean {
   const c = chordFromEvent(e)
   if (!c.key) return false
+  if (chord.key === '`' && !chord.mod && !chord.alt && !chord.shift) c.shift = undefined
   return chordsEqual(c, chord)
 }

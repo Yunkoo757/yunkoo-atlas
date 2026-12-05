@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createDeepSeekProvider, readDiagnosisEvidence, readReentryEvidence } from './deepseek'
+import { createDeepSeekProvider, extractStreamingPreview, readDiagnosisEvidence, readReentryEvidence } from './deepseek'
 import { readReviewQuestion } from './questionWire'
 import { STOP_LINE_DRAFT } from '../../src/features/reviewAssistant/stopLinePolicy'
 import { REVIEW_GAP_KEYS } from '../../src/features/reviewAssistant/contracts'
@@ -160,4 +160,93 @@ export async function testQuestionPreservesFollowUpContextAndChecksEvidenceRefer
   const pending = createDeepSeekProvider(transport).ask('deepseek-flash', 'fake-key', question, controller.signal)
   controller.abort()
   await assert.rejects(pending, /已取消本次提问/)
+}
+
+export async function testStreamingAskExtractsPreviewAutoCitesMentionedRefsAndSkipsThinkingForReasoner() {
+  const input = {
+    id: 'question-stream-01', prompt: 'loss-reentry',
+    question: '结合 TRD-368 诊断一下执行情况', history: [],
+    summary: evidence,
+    records: [{
+      ref: 'E1', displayRef: 'TRD-368', symbol: 'EURUSD', side: 'short', status: 'loss',
+      opened: '2026-12-02 23:01:57', closed: '2026-12-02 23:07:45',
+      netUsd: -83.2, r: -1.66, feeUsd: 10.4, plannedRiskUsd: null,
+      afterStop: true, gapSeconds: 98, prices: null,
+    }],
+  }
+  const question = readReviewQuestion(input, readDiagnosisEvidence)
+  const payloadJson = JSON.stringify({
+    blocks: [
+      { title: '结论摘要', text: 'TRD-368 在连亏后开仓，样本仅一周需继续观察。', evidence: [] },
+      { title: '第二段', text: '记录已核对。', evidence: [] },
+      { title: '第三段', text: '交易时段待核对。', evidence: [] },
+      { title: '第四段', text: '仓位口径一致。', evidence: [] },
+      { title: '第五段', text: '无额外费用异常。', evidence: [] },
+      { title: '第六段', text: '用户自定义六段格式也能完整保留。', evidence: [] },
+    ],
+    actions: [],
+  })
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const mid = Math.floor(payloadJson.length / 2)
+      const chunk1 = `data: ${JSON.stringify({ choices: [{ delta: { content: payloadJson.slice(0, mid) } }] })}\n\n`
+      const chunk2 = `data: ${JSON.stringify({ choices: [{ delta: { content: payloadJson.slice(mid) }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
+      controller.enqueue(encoder.encode(chunk1))
+      controller.enqueue(encoder.encode(chunk2))
+      controller.close()
+    },
+  })
+  const events: string[] = []
+  const provider = createDeepSeekProvider(async (_url, options) => {
+    const body = JSON.parse(String(options?.body))
+    assert.equal(body.stream, true)
+    assert.equal('thinking' in body, false)
+    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+  })
+  const answer = await provider.ask('deepseek-reasoner', 'fake-key', question, new AbortController().signal, undefined, event => {
+    events.push(`${event.phase}:${event.previewText ?? ''}`)
+  })
+  assert(events.some(item => item.startsWith('connecting:')))
+  assert(events.some(item => item.startsWith('streaming:')))
+  // 正文提及 TRD-368 自动补齐 E1，且 6 段完整保留不崩溃
+  assert(answer.blocks.some(block => block.evidence.includes('E1')))
+  assert(answer.blocks.some(block => block.text.includes('用户自定义六段格式')))
+  assert.match(extractStreamingPreview('{"blocks":[{"title":"先看结论","text":"第一段内容'), /先看结论\n\n第一段内容/)
+}
+
+export async function testAgentStepStreamsToolCallsAndRespectsCustomBaseUrl() {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const lines = [
+        `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'compute_metrics', arguments: '{"group' } }] } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'By":"strategy"}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`,
+        'data: [DONE]\n\n',
+      ]
+      for (const line of lines) controller.enqueue(encoder.encode(line))
+      controller.close()
+    },
+  })
+  const provider = createDeepSeekProvider(async (url, options) => {
+    assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions')
+    const body = JSON.parse(String(options?.body))
+    assert.equal(body.stream, true)
+    assert.equal('thinking' in body, false)
+    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+  })
+  const result = await provider.agentStep(
+    'google/gemini-2.5-flash',
+    'fake-key',
+    { id: 'agent-step-01', messages: [{ role: 'user', content: '对比策略' }] },
+    new AbortController().signal,
+    () => {},
+    'https://openrouter.ai/api/v1',
+  )
+  assert.equal(result.finishReason, 'tool_calls')
+  assert.deepEqual(result.toolCalls, [{
+    id: 'call_1',
+    type: 'function',
+    function: { name: 'compute_metrics', arguments: '{"groupBy":"strategy"}' },
+  }])
 }

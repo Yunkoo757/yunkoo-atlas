@@ -1,11 +1,15 @@
 import { app, ipcMain, safeStorage, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import path from 'node:path'
 import {
-  REVIEW_ASSISTANT_CHANNELS as channel, type ReviewAssistantResponse,
+  REVIEW_ASSISTANT_CHANNELS as channel, type ReviewAssistantResponse, type ReviewAssistantStreamEvent,
 } from '../../src/features/reviewAssistant/contracts'
-import { createDeepSeekProvider, readDiagnosisEvidence } from './deepseek'
+import { AGENT_CHANNELS, DEFAULT_AI_BASE_URL, normalizeAiBaseUrl } from '../../src/features/reviewAssistant/agentContracts'
+import { createDeepSeekProvider, readDiagnosisEvidence, sanitizeAgentMessages, sanitizeAgentTools } from './deepseek'
 import { createAssistantSettingsStore } from './settingsStore'
-import { readReviewQuestion, reviewRequestId } from './questionWire'
+import { readReviewQuestion, record, reviewRequestId } from './questionWire'
+
+const validModel = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/\-]{0,119}$/.test(value)
+const validKey = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{8,256}$/.test(value)
 
 export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | null): void {
   const file = path.join(app.getPath('userData'), 'review-assistant.json')
@@ -53,22 +57,81 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
   handle(channel.settings, store.settings)
   handle(channel.configure, store.configure)
   handle(channel.prompts, store.savePrompts)
-  handle(channel.test, () => useCredential(async ({ model, key }) => {
-    await provider.test(model, key)
-    return { model }
-  }))
+  handle(AGENT_CHANNELS.playbook, store.savePlaybook)
+  handle(channel.test, input => {
+    const draft = record(input)
+    const draftModel = typeof draft.model === 'string' && draft.model.trim() ? draft.model.trim() : undefined
+    const draftKey = typeof draft.apiKey === 'string' && draft.apiKey.trim() ? draft.apiKey.trim() : undefined
+    const draftBaseUrl = draft.baseUrl !== undefined ? normalizeAiBaseUrl(draft.baseUrl) : undefined
+    if (draftModel !== undefined && !validModel(draftModel)) throw new Error('请输入有效的模型名称。')
+    if (draftKey !== undefined && !validKey(draftKey)) throw new Error('请输入有效的 API 密钥。')
+    if (draftKey !== undefined) {
+      const current = store.settings()
+      const model = draftModel ?? current.model
+      const targetBaseUrl = draft.baseUrl !== undefined ? (draftBaseUrl ?? DEFAULT_AI_BASE_URL) : (current.baseUrl ?? DEFAULT_AI_BASE_URL)
+      return (async () => {
+        if (inFlight) throw new Error('模型正在处理上一条请求。')
+        const owner = {}
+        inFlight = owner
+        try {
+          await provider.test(model, draftKey, targetBaseUrl)
+          return { model }
+        } finally {
+          if (inFlight === owner) inFlight = null
+        }
+      })()
+    }
+    return useCredential(async ({ model, key, baseUrl }) => {
+      const targetModel = draftModel ?? model
+      const targetBaseUrl = draft.baseUrl !== undefined ? (draftBaseUrl ?? DEFAULT_AI_BASE_URL) : baseUrl
+      await provider.test(targetModel, key, targetBaseUrl)
+      return { model: targetModel }
+    })
+  })
   handle(channel.draft, input => {
     const evidence = readDiagnosisEvidence(input)
-    return useCredential(({ model, prompts, key }) => provider.generate(model, key, evidence, prompts?.[evidence.type]))
+    return useCredential(({ model, prompts, key, baseUrl }) => provider.generate(model, key, evidence, prompts?.[evidence.type], baseUrl))
   })
   handle(channel.ask, async input => {
     const question = readReviewQuestion(input, readDiagnosisEvidence)
-    if (inFlight) throw new Error('DeepSeek 正在处理上一条请求。')
+    if (inFlight) throw new Error('模型正在处理上一条请求。')
     const operation = { id: question.id, controller: new AbortController() }
     activeQuestion = operation
+    const emit = (event: Omit<ReviewAssistantStreamEvent, 'id'>) => {
+      if (operation.controller.signal.aborted) return
+      const window = getMainWindow()
+      if (window && !window.isDestroyed()) {
+        window.webContents.send(channel.stream, { id: question.id, ...event } satisfies ReviewAssistantStreamEvent)
+      }
+    }
     try {
-      return await useCredential(({ model, prompts, key }) => provider.ask(
-        model, key, question, operation.controller.signal, prompts?.[question.prompt],
+      return await useCredential(({ model, prompts, key, baseUrl }) => provider.ask(
+        model, key, question, operation.controller.signal, prompts?.[question.prompt], emit, baseUrl,
+      ), operation, operation.controller.signal)
+    } finally {
+      if (activeQuestion === operation) activeQuestion = null
+    }
+  })
+  handle(AGENT_CHANNELS.agentStep, async input => {
+    const raw = record(input)
+    if (!reviewRequestId(raw.id)) throw new Error('请求编号无效。')
+    const messages = sanitizeAgentMessages(raw.messages)
+    const tools = sanitizeAgentTools(raw.tools)
+    const maxTokens = typeof raw.maxTokens === 'number' && Number.isFinite(raw.maxTokens) ? raw.maxTokens : undefined
+    const thinkingMode = raw.thinkingMode === 'deep' ? 'deep' as const : raw.thinkingMode === 'fast' ? 'fast' as const : undefined
+    if (inFlight) throw new Error('模型正在处理上一条请求。')
+    const operation = { id: raw.id, controller: new AbortController() }
+    activeQuestion = operation
+    const emit = (event: Omit<ReviewAssistantStreamEvent, 'id'>) => {
+      if (operation.controller.signal.aborted) return
+      const window = getMainWindow()
+      if (window && !window.isDestroyed()) {
+        window.webContents.send(channel.stream, { id: raw.id as string, ...event } satisfies ReviewAssistantStreamEvent)
+      }
+    }
+    try {
+      return await useCredential(({ model, key, baseUrl }) => provider.agentStep(
+        model, key, { id: raw.id as string, messages, tools, maxTokens, thinkingMode }, operation.controller.signal, emit, baseUrl,
       ), operation, operation.controller.signal)
     } finally {
       if (activeQuestion === operation) activeQuestion = null

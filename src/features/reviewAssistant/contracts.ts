@@ -16,18 +16,36 @@ export const REVIEW_ASSISTANT_CHANNELS = {
   draft: 'review-assistant:draft',
   ask: 'review-assistant:ask',
   cancel: 'review-assistant:cancel',
+  stream: 'review-assistant:stream',
 } as const
+
+export interface ReviewAssistantStreamEvent {
+  id: string
+  phase: 'connecting' | 'streaming'
+  previewText?: string
+}
 
 export interface ReviewAssistantSettings {
   model: string
   configured: boolean
   needsMigration: boolean
   prompts: ReviewAssistantPrompts
+  baseUrl?: string
+  visionEnabled?: boolean
+  playbook?: string
 }
 
 export interface ReviewAssistantSettingsUpdate {
   model: string
   credential: { kind: 'keep' } | { kind: 'replace'; apiKey: string } | { kind: 'remove' }
+  baseUrl?: string
+  visionEnabled?: boolean
+}
+
+export interface ReviewAssistantTestInput {
+  model?: string
+  apiKey?: string
+  baseUrl?: string
 }
 
 export interface ReviewActionDraft {

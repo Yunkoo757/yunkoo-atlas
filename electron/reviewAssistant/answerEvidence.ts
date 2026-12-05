@@ -79,12 +79,17 @@ export function groundModelAnswer(question: ReviewQuestion, answer: ReviewAnswer
   })
   const grounded = signals.map(row => timeline(row, [row.ref]))
   const blocks = [...grounded, ...body]
-  if (!blocks.length) blocks.push({ text: '本次未得到可核对的诊断结论。', evidence: cited })
-  const retained = new Set(blocks.flatMap(block => block.evidence))
-  const relatedEvidence = cited.filter(ref => !retained.has(ref))
   const actions = registrationQuestion ? [] : asksAboutStopLine && (DRAFT_REQUEST.test(question.question) || answer.actions.length)
     ? [stopLineDraft(question.records.filter(row => row.afterStop && focal.includes(row.ref)).map(row => row.ref).slice(0, 8))]
     : answer.actions.filter(item => !containsRiskLimit(`${item.action}\n${item.criteria}`))
+  if (!blocks.length) {
+    blocks.push({
+      text: actions.length ? '已整理出可执行的复盘行动草稿，可点击下方查看并编辑。' : '本次未得到可核对的诊断结论，可换一种问法或缩小范围重试。',
+      evidence: cited,
+    })
+  }
+  const retained = new Set(blocks.flatMap(block => block.evidence))
+  const relatedEvidence = cited.filter(ref => !retained.has(ref))
   const followUps = answer.followUps?.filter(prompt => (!registrationQuestion || !reentryQuestion.test(prompt)) &&
     (!containsRiskLimit(prompt) || !prescription.test(prompt))).map(translateFields)
   return { blocks, actions, followUps, ...(relatedEvidence.length ? { relatedEvidence } : {}) }
