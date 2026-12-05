@@ -1,9 +1,49 @@
 import { fmtMoney, fmtR } from '@/lib/format'
 import type { AssistantContext } from './conversationEvidence'
 import type { ReviewAnswerBlock, ReviewAnswerFact, ReviewEvidenceItem } from './contracts'
+import { normalizeAssistantMarkdown, parseAssistantMarkdown } from './assistantMarkdown'
 
 const directMetric = /^(?:请(?:问|查一下)?\s*)?(?:(本周|这周|当前范围|这笔|这单|(?:TRD|CAS|BT|BKT)-\d+)\s*的?\s*)?(净盈亏|净盈利|盈亏|佣金|手续费|平均\s*R|(?:实际\s*)?R\s*倍数|平仓笔数|胜率)\s*(?:是)?(?:多少|几笔)?[？?。]?$/i
 const financialNumber = /(?:[$€£¥￥]\s*[+−-]?\d|\b(?:USD|USDT|EUR|CNY)\s*[+−-]?\d|\d\s*(?:美元|美金|欧元|元|USDT\b|USD\b|R\b|%|％)|(?:净盈亏|盈利|亏损|手续费|佣金|胜率|平仓|止损价|成交价)\s*(?:为|是|共|：|:)?\s*[+−-]?\d)/iu
+const financialColumn = /盈亏|利润|毛利|净利|盈利|亏损|佣金|手续费|费用|胜率|回撤|余额|滑点|(?:入场|出场|止损|成交|开仓|平仓)价|(?:平均|实际|净)\s*R\b|\bR\b/i
+const numericCell = /^\s*[*_`]*[+−-]?\d[\d.,\s]*[*_`]*\s*$/
+
+function tableCells(line: string) {
+  const prefix = /^(?:[ \t]*>[ \t]?)*[ \t]*/.exec(line)![0]
+  const cells = line.slice(prefix.length).split(/(?<!\\)\|/)
+  const first = cells[0].trim() ? 0 : 1
+  return { prefix, cells, first }
+}
+
+export function filterFinancialText(text: string): { text: string; removed: boolean } {
+  const normalized = normalizeAssistantMarkdown(text)
+  const lines = normalized.split('\n')
+  const tables = new Set<number>()
+  let removed = false
+  for (const token of parseAssistantMarkdown(normalized)) {
+    if (token.type !== 'table_open' || !token.map) continue
+    const [start, end] = token.map
+    const header = tableCells(lines[start])
+    const columns = header.cells.slice(header.first).map(cell => financialColumn.test(cell.replace(/[*_`|]/g, '').trim()))
+    for (let index = start; index < end; index++) {
+      tables.add(index)
+      if (index === start + 1) continue
+      const { prefix, cells, first } = tableCells(lines[index])
+      lines[index] = prefix + cells.map((cell, column) => {
+        if (!financialNumber.test(cell) && !(index > start && columns[column - first] && numericCell.test(cell))) return cell
+        removed = true
+        return ' 待核对 '
+      }).join('|')
+    }
+  }
+  const result = lines.map((line, index) => tables.has(index) ? line : (line.match(/[^。！？]+[。！？]?|[。！？]/g) ?? [])
+    .filter(sentence => {
+      if (!financialNumber.test(sentence)) return true
+      removed = true
+      return false
+    }).join('')).join('\n')
+  return { text: removed ? result.trim() : text, removed }
+}
 
 function recordFacts(record: ReviewEvidenceItem): ReviewAnswerFact[] {
   return [
@@ -36,15 +76,14 @@ export function answerDirectAgentMetric(question: string, context: AssistantCont
 }
 
 export function filterModelFinancialClaims(block: ReviewAnswerBlock, records: readonly ReviewEvidenceItem[]): ReviewAnswerBlock {
-  const sentences = block.text.match(/[^。！？\n]+[。！？]?|\n/g) ?? []
   const title = block.title && !financialNumber.test(block.title) ? block.title : undefined
-  const kept = sentences.filter(sentence => !financialNumber.test(sentence))
-  if (title === block.title && kept.length === sentences.length) return block
+  const filtered = filterFinancialText(block.text)
+  if (title === block.title && !filtered.removed) return block
   const facts = records.filter(record => block.evidence.includes(record.ref)).slice(0, 2).flatMap(record =>
     recordFacts(record).filter(fact => fact.value !== '待核对').map(fact => ({ ...fact, label: `${record.displayRef} · ${fact.label}` })),
   )
   return {
-    ...block, title, text: kept.join('').trim() || (facts.length ? '以下数值来自 Atlas 当前记录。' : '现有证据不足以核实这些数值。'),
+    ...block, title, text: filtered.text.trim() || (facts.length ? '以下数值来自 Atlas 当前记录。' : '现有证据不足以核实这些数值。'),
     ...(facts.length ? { facts } : {}),
   }
 }

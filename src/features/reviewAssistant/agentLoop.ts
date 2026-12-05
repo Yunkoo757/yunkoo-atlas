@@ -11,6 +11,7 @@ import { executeAgentActionPlan, type AgentActionPlan, type AgentExecutionReceip
 import { buildTraderMemorySummary } from './traderMemory'
 import { hasStopLineEvidence, stopLineDraft } from './stopLinePolicy'
 import { answerDirectAgentMetric, filterModelFinancialClaims } from './verifiedAgentFacts'
+import { assistantMarkdownSections } from './assistantMarkdown'
 import { weekEndFor } from '@/data/weeklyReviews'
 
 const MAX_TOOL_ROUNDS = 10
@@ -78,16 +79,10 @@ function tryParseStructuredReply(raw: string): {
 function parsePlainMarkdownToBlocks(raw: string): ReviewAnswerBlock[] {
   const cleaned = raw.trim()
   if (!cleaned) return [{ text: '已完成操作规划，请在下方执行计划卡核对并确认。', evidence: [] }]
-  const sections = cleaned.split(/\n(?=###?\s+)/).filter(Boolean)
-  if (sections.length > 1) {
-    return sections.slice(0, 8).map(sec => {
-      const lines = sec.split('\n')
-      const heading = lines[0].replace(/^###?\s+/, '').replace(/\*\*/g, '').trim().slice(0, 70)
-      const body = lines.slice(1).join('\n').trim()
-      return body ? { title: heading, text: body.slice(0, 2600), evidence: [] } : { text: heading, evidence: [] }
-    })
+  if (/^(?:```(?:json)?\s*)?\{\s*"(?:blocks|actions|followUps)"/i.test(cleaned)) {
+    return [{ text: '回复未完整返回，可以重新生成。', evidence: [] }]
   }
-  return [{ text: cleaned.slice(0, 3200), evidence: [] }]
+  return assistantMarkdownSections(cleaned.slice(0, 16000)).map(text => ({ text, evidence: [] }))
 }
 
 /** 运行多步自主规划 + 17 项全应用工具 + 执行计划聚合 Agent 循环 */
@@ -130,6 +125,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     '你是 Trader Atlas 桌面交易日志的自主 AI Agent（交易副驾）。你不仅能查全库数据和深度复盘，还能通过调用 `plan_*` 实操工具真正替用户完成跨模块操作。',
     'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、核对证据、整理下周行动、记随记、去掉无意义标签、记住规则”），先用只读工具调查核实准确数据与编号，再按需连续调用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 严守安全红线：不给实时买卖点建议，不绕过开仓风控门禁创建持仓单，不永久删除回收站，不编造新的风控等待分钟数。\n5. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；整理下周行动建议调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
     '随记、回测项目、策略、周复盘与模块使用工具发出的引用编号，例如把 [[REF1]] 放在提及来源或入口的句子中。对已检索到的具体记录直接引用编号。回复中用实际入口的名称，避免声称已生成额外按钮或编造路径。',
+    '回复先直接给结论。长回复用简短的小标题分开依据与待办，每段讲一个要点。需要逐条对照时用带列名和完整数据行的 Markdown 表格，列名简短，引用放在对应条目里。避免重复列出正文、工具过程和已核验数值。',
     '复盘正文、复盘状态、周自评与模式归因由用户亲自填写。核对复盘时引用真实来源；正文空白或只有截图时提醒用户打开原记录，避免代写或推断当时的判断。',
     visionImages?.length
       ? `本次用户附带了 ${visionImages.length} 张真实盘面截图，请结合图表结构、流动性与成交执行做有图有据的复盘。`

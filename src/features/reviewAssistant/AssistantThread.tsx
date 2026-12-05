@@ -22,6 +22,9 @@ import {
 } from './AssistantRichCards'
 import type { AgentExecutionReceipt } from './agentActionPlan'
 import { assistantLinksForAnswer, legacyAssistantReference, type AssistantNavigationData, type ResolvedAssistantLink } from './assistantNavigation'
+import { AssistantMarkdown, AssistantTable, renderAssistantInline, type AssistantInlineText } from './AssistantMarkdownView'
+import { filterFinancialText } from './verifiedAgentFacts'
+import type { ReviewAnswerBlock } from './contracts'
 
 type ReferenceLink = (target: Trade) => Pick<LinkProps, 'to' | 'state' | 'onClick'>
 type InternalLink = (href: string) => Pick<LinkProps, 'to' | 'onClick'>
@@ -35,7 +38,7 @@ function ReferencePill({ token, label, link, wide = false }: {
   return (
     <Tooltip label={label} content={label} asChild>
       <Link {...link} className={'assistant-ref-pill' + (wide ? ' assistant-ref-pill-title' : '')} aria-label={label}>
-        {wide ? <span>{token}</span> : token}<ArrowUpRight size={ICON_SM} aria-hidden />
+        <span>{token}</span><ArrowUpRight size={ICON_SM} aria-hidden />
       </Link>
     </Tooltip>
   )
@@ -61,81 +64,50 @@ function createInlineReader(
       const pattern = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       return /^[\w-]+$/.test(token) ? `(?<![\\w-])${pattern}(?![\\w-])` : pattern
     })
-  const matcher = new RegExp('(' + ['\\*\\*[^*\\n]+\\*\\*', '`[^`\\n]+`', '\\[\\[REF\\d+\\]\\]', ...escaped].join('|') + ')', 'gi')
-
-  const read = (text: string): React.ReactNode[] => text.split(matcher).filter(Boolean).map((part, index) => {
-    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{read(part.slice(2, -2))}</strong>
-    const code = part.startsWith('`') && part.endsWith('`') ? part.slice(1, -1) : null
-    const token = (code ?? part).toUpperCase()
+  const matcher = new RegExp('(' + ['\\[\\[REF\\d+\\]\\]', ...escaped].join('|') + ')', 'gi')
+  const render = (part: string, index?: number) => {
+    const token = part.toUpperCase()
     const trade = trades.get(token)
-    if (trade) return <TradeRefPill key={index} token={code ?? part} target={trade} referenceLink={referenceLink} />
+    if (trade) return <TradeRefPill key={index} token={part} target={trade} referenceLink={referenceLink} />
     const destination = byToken.get(token)
-    if (destination) return <NavigationRefPill key={index} token={token.startsWith('[[') ? destination.label : code ?? part}
+    if (destination) return <NavigationRefPill key={index} token={token.startsWith('[[') ? destination.label : part}
       target={destination} internalLink={internalLink} />
     if (/^\[\[REF\d+\]\]$/.test(token)) return '引用待核对'
-    if (code !== null) return <code className="assistant-inline-code" key={index}>{code}</code>
-    return part
-  })
+  }
+  const read: AssistantInlineText = (text, code) => code
+    ? render(text) ?? <code className="assistant-inline-code">{text}</code>
+    : text.split(matcher).filter(Boolean).map((part, index) => render(part, index) ?? part)
   return read
 }
 
-type RenderedBlock =
-  | { kind: 'p'; text: string }
-  | { kind: 'ul'; items: string[] }
-  | { kind: 'ol'; items: string[] }
-
-function parseReadingBlocks(text: string): RenderedBlock[] {
-  const chunks = text.split(/\n\s*\n/).filter(Boolean)
-  const result: RenderedBlock[] = []
-  for (const chunk of chunks) {
-    const lines = chunk.split('\n').map(line => line.trim()).filter(Boolean)
-    if (lines.length > 1 && lines.every(line => /^[-*•]\s+/.test(line))) {
-      result.push({ kind: 'ul', items: lines.map(line => line.replace(/^[-*•]\s+/, '')) })
-      continue
+function AnswerFacts({ block, masked, readText }: {
+  block: ReviewAnswerBlock
+  masked: boolean
+  readText: AssistantInlineText
+}) {
+  const facts = block.facts ?? []
+  if (!facts.length) return null
+  const value = (fact: typeof facts[number]) => fact.private && masked ? '••••' : fact.value
+  if (!block.verified && facts.every(fact => /^(?:TRD|CASE|CAS|BT|BKT)-[\w-]+ · /.test(fact.label))) {
+    const records = new Map<string, Map<string, string>>()
+    const fields = new Set<string>()
+    for (const fact of facts) {
+      const [ref, field] = fact.label.split(' · ')
+      const row = records.get(ref) ?? new Map<string, string>()
+      row.set(field, value(fact))
+      fields.add(field)
+      records.set(ref, row)
     }
-    if (lines.length > 1 && lines.every(line => /^\d+[.、)]\s*/.test(line))) {
-      result.push({ kind: 'ol', items: lines.map(line => line.replace(/^\d+[.、)]\s*/, '')) })
-      continue
-    }
-    if (lines.length > 1 && lines.some(line => /^[-*•]\s+/.test(line) || /^\d+[.、)]\s+/.test(line))) {
-      let currentList: { kind: 'ul' | 'ol'; items: string[] } | null = null
-      const flushList = () => {
-        if (currentList) {
-          result.push(currentList)
-          currentList = null
-        }
-      }
-      for (const line of lines) {
-        if (/^[-*•]\s+/.test(line)) {
-          if (currentList?.kind !== 'ul') { flushList(); currentList = { kind: 'ul', items: [] } }
-          currentList.items.push(line.replace(/^[-*•]\s+/, ''))
-        } else if (/^\d+[.、)]\s+/.test(line)) {
-          if (currentList?.kind !== 'ol') { flushList(); currentList = { kind: 'ol', items: [] } }
-          currentList.items.push(line.replace(/^\d+[.、)]\s+/, ''))
-        } else {
-          flushList()
-          result.push({ kind: 'p', text: line })
-        }
-      }
-      flushList()
-      continue
-    }
-    if (chunk.length < 145 || chunk.includes('\n')) {
-      result.push({ kind: 'p', text: chunk })
-      continue
-    }
-    const sentences = chunk.split(/(?<=[。！？])\s*(?=\S)/)
-    let current = ''
-    for (const sentence of sentences) {
-      current += sentence
-      if (current.length >= 95) {
-        result.push({ kind: 'p', text: current })
-        current = ''
-      }
-    }
-    if (current) result.push({ kind: 'p', text: current })
+    return <details className="assistant-verified-facts">
+      <DisclosureSummary>Atlas 核验数值 <span>{records.size} 笔</span></DisclosureSummary>
+      <AssistantTable headers={['记录', ...fields]} alignments={[undefined, ...[...fields].map(() => 'right')]}
+        rows={[...records].map(([ref, row]) => [readText(ref), ...[...fields].map(field => row.get(field) ?? '—')])}
+        label="Atlas 核验数值" />
+    </details>
   }
-  return result
+  return <dl className="assistant-facts">
+    {facts.map((fact, index) => <div key={index}><dt>{readText(fact.label)}</dt><dd>{value(fact)}</dd></div>)}
+  </dl>
 }
 
 function formatTurnCopyText(turn: AssistantTurn, masked: boolean): string {
@@ -146,7 +118,7 @@ function formatTurnCopyText(turn: AssistantTurn, masked: boolean): string {
     if (source) lines.push('来源 · ' + source.ref)
     if (block.text) lines.push(block.text)
     if (block.facts?.length) {
-      lines.push(block.facts.map(fact => `${fact.label}：${fact.private && masked ? '••••' : fact.value}`).join(' | '))
+      lines.push(block.facts.map(fact => `${fact.label}：${fact.private && masked ? '••••' : fact.value}`).join('\n'))
     }
     return lines.join('\n')
   })
@@ -237,6 +209,7 @@ export function AssistantThread({
       const isRegeneratingThis = waitingStatus?.attempt.replaceTurnId === turn.id
       const richAnswer = turn.answer as RichReviewAnswer
       const rich = richAnswer.rich
+      const toolSteps = [...new Set(rich?.toolSteps)]
       const answerText = turn.answer.blocks.map(block => [block.title, block.text, ...(block.facts?.map(fact => fact.label) ?? [])].join(' ')).join('\n')
       const legacy = rich?.workbenchProposal && legacyAssistantReference(rich.workbenchProposal, answerText, navigationData)
       const inlineNavigation = assistantLinksForAnswer([...(rich?.navigation ?? []), ...(legacy ? [legacy] : [])], answerText, navigationData)
@@ -286,7 +259,7 @@ export function AssistantThread({
             aria-label={reviewTitle ?? (turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答')}>
             <div className="assistant-answer-reading">
               <header className="assistant-answer-header">
-                <h3>{reviewTitle ?? (turn.source === 'atlas' ? '核对结果' : '诊断结论')}</h3>
+                <h3>{reviewTitle ?? (turn.source === 'atlas' ? '核对结果' : '回答')}</h3>
                 <div className="assistant-answer-meta-bar">
                   <p className="assistant-answer-source">
                     <span>{turn.source === 'atlas' ? 'Atlas 核算'
@@ -318,12 +291,6 @@ export function AssistantThread({
                   </div>
                 </div>
               </header>
-              {rich?.toolSteps && rich.toolSteps.length > 0 && (
-                <p className="assistant-tool-trace">
-                  <Database size={ICON_SM} aria-hidden />
-                  <span>已调用 Atlas 工具：{rich.toolSteps.join(' · ')}</span>
-                </p>
-              )}
               <div className="assistant-answer-content">
                 {turn.answer.blocks.map((block, index) => {
                   const blockTargets = new Map<string, Trade>()
@@ -336,27 +303,11 @@ export function AssistantThread({
                   const inline = createInlineReader(blockTargets, inlineNavigation.links, referenceLink, internalLink)
                   return <div className="assistant-answer-block" key={index} data-text-selectable="true">
                     {block.title && <h4 className="assistant-answer-title">
-                      {inline(block.title)}
+                      {renderAssistantInline(block.title, inline)}
                       {source && <> <TradeRefPill token={source.ref} target={source} referenceLink={referenceLink} /></>}
                     </h4>}
-                    {parseReadingBlocks(block.text).map((item, idx) => {
-                      if (item.kind === 'ul') {
-                        return <ul className="assistant-answer-list" key={idx}>
-                          {item.items.map((entry, i) => <li key={i}>{inline(entry)}</li>)}
-                        </ul>
-                      }
-                      if (item.kind === 'ol') {
-                        return <ol className="assistant-answer-list" key={idx}>
-                          {item.items.map((entry, i) => <li key={i}>{inline(entry)}</li>)}
-                        </ol>
-                      }
-                      return <p key={idx}>{inline(item.text)}</p>
-                    })}
-                    {block.facts?.length ? <dl className="assistant-facts">
-                      {block.facts.map((fact, index) => <div key={index}>
-                        <dt>{inline(fact.label)}</dt><dd>{fact.private && masked ? '••••' : fact.value}</dd>
-                      </div>)}
-                    </dl> : null}
+                    {block.text && <AssistantMarkdown text={block.text} readText={inline} subsection={Boolean(block.title)} />}
+                    <AnswerFacts block={block} masked={masked} readText={inline} />
                   </div>
                 })}
                 {inlineNavigation.requested.length > 0 && <p className="assistant-inline-destinations">
@@ -370,6 +321,12 @@ export function AssistantThread({
                   </Link></p>
                 )}
               </div>
+              {toolSteps.length > 0 && (
+                <details className="assistant-tool-trace">
+                  <DisclosureSummary><Database size={ICON_SM} aria-hidden />核对过程 <span>{toolSteps.length} 项</span></DisclosureSummary>
+                  <ul>{toolSteps.map(step => <li key={step}>{step}</li>)}</ul>
+                </details>
+              )}
             </div>
             {rich?.charts?.map((chart, idx) => (
               <AssistantMetricChartCard key={`${chart.dimension}-${idx}`} chart={chart} masked={masked} />
@@ -461,6 +418,11 @@ function StreamingBubble({ status, onCancel }: {
       ? '正在整理诊断…'
       : 'AI 正在思考与核对数据…'
 
+  const rawPreview = status.streamText.trimStart()
+  const completePreview = /[。！？]$/.test(rawPreview) ? rawPreview : rawPreview.slice(0, Math.max(0, rawPreview.lastIndexOf('\n')))
+  const preview = /^(?:```(?:json)?\s*)?\{|^```json\b/i.test(rawPreview) ? ''
+    : filterFinancialText(completePreview).text.trim()
+
   return <section className="assistant-answer assistant-answer-streaming" aria-live="polite" aria-label="AI 正在回答">
     <div className="assistant-answer-reading">
       <header className="assistant-answer-header">
@@ -470,22 +432,8 @@ function StreamingBubble({ status, onCancel }: {
         </h3>
         <Button size="sm" variant="bordered" onClick={onCancel}>取消</Button>
       </header>
-      {status.streamText ? (
-        <div className="assistant-answer-content assistant-streaming-preview">
-          {parseReadingBlocks(status.streamText).map((item, idx) => {
-            if (item.kind === 'ul') {
-              return <ul className="assistant-answer-list" key={idx}>
-                {item.items.map((entry, i) => <li key={i}>{entry}</li>)}
-              </ul>
-            }
-            if (item.kind === 'ol') {
-              return <ol className="assistant-answer-list" key={idx}>
-                {item.items.map((entry, i) => <li key={i}>{entry}</li>)}
-              </ol>
-            }
-            return <p key={idx}>{item.text}</p>
-          })}
-        </div>
+      {preview ? (
+        <AssistantMarkdown text={preview} streaming />
       ) : (
         <div className="assistant-streaming-skeleton" aria-hidden>
           <span />
