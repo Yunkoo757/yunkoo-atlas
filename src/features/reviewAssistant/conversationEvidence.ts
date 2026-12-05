@@ -20,7 +20,7 @@ import type { AssistantQuestionFocus } from './assistantQuestion'
 import { buildPerformanceReport, type PerformanceReport } from './tradePerformance'
 import { matchesAssistantFacets } from './assistantFacets'
 import { journalFacts } from './journalFacts'
-import { hasRequestedStop } from './stopRegistration'
+import { hasRequestedStop, type StopRegistrationField } from './stopRegistration'
 
 export type AssistantScope =
   | { kind: 'week'; mode: 'weekly-trades' | 'loss-reentry'; target: ReviewAssistantTarget; symbol: string }
@@ -46,7 +46,23 @@ export interface AssistantContext {
     checked: number
     missed: number
     missing: { displayRef: string; brokerStop: boolean }[]
+    conflicts?: string[]
   }
+}
+
+function auditStopRegistration(rows: readonly Trade[], field: StopRegistrationField, sourceFor: (trade: Trade) => Trade | undefined) {
+  const missing: NonNullable<AssistantContext['stopRegistration']>['missing'] = []
+  const conflicts: string[] = []
+  let checked = 0
+  for (const trade of rows) {
+    const execution = sourceFor(trade)
+    if (!execution || !isExecutedClosed(execution.status)) continue
+    checked++
+    const prices = tradePriceEvidence(execution)
+    if (prices.stopNeedsReview) conflicts.push(trade.ref)
+    else if (!hasRequestedStop(prices, field)) missing.push({ displayRef: trade.ref, brokerStop: prices.brokerStopExit !== null })
+  }
+  return { checked, missing, conflicts }
 }
 
 function localTime(iso: string | null | undefined) {
@@ -149,14 +165,11 @@ function buildWorkbenchContext(
     ? buildPerformanceReport(selection, missed.length, topic.request, facets, requested, strategyNames) : undefined
   const average = journal && topic?.kind === 'average'
     ? summarizeWeeklyAverage(closed, topic.metric, symbols, requested, legacyCurrency) : undefined
-  const missing = topic?.kind === 'stop-registration' ? rows.flatMap(trade => {
-    const execution = trade.tradeKind === 'case' ? sourceFor(trade) : trade
-    if (!execution || !isExecutedClosed(execution.status)) return []
-    const prices = tradePriceEvidence(execution)
-    return hasRequestedStop(prices, topic.field) ? [] : [{ displayRef: trade.ref, brokerStop: prices.brokerStopExit !== null }]
-  }) : undefined
+  const stopAudit = topic?.kind === 'stop-registration'
+    ? auditStopRegistration(rows, topic.field, trade => trade.tradeKind === 'case' ? sourceFor(trade) : trade) : undefined
   const relevant = new Set([
-    ...(missing?.map(row => row.displayRef) ?? []),
+    ...(stopAudit?.missing.map(row => row.displayRef) ?? []),
+    ...(stopAudit?.conflicts ?? []),
     ...(average?.groups.flatMap(group => group.samples.map(sample => sample.ref)) ?? []),
     ...(performance?.groups.flatMap(group => group.refs) ?? []),
   ])
@@ -167,13 +180,7 @@ function buildWorkbenchContext(
   context.weeklyReadiness = { ...readiness, rows: flagged }
   context.performance = performance
   context.weeklyAverage = average
-  if (missing) {
-    const checked = journal ? closed.length : rows.filter(trade => {
-      const source = sourceFor(trade)
-      return source && isExecutedClosed(source.status)
-    }).length
-    context.stopRegistration = { checked, missed: missed.length, missing }
-  }
+  if (stopAudit) context.stopRegistration = { ...stopAudit, missed: missed.length }
   return context
 }
 
@@ -224,18 +231,13 @@ export function buildAssistantContext(
     ? summarizeWeeklyAverage(week.selection.trades, topic.metric, symbols, requested, legacyCurrency) : undefined
   const metricRefs = new Set(weeklyAverage?.groups.flatMap(group => group.samples.map(sample => sample.ref)) ??
     performance?.groups.flatMap(group => group.refs))
-  const auditRows = topic?.kind === 'stop-registration' ? week.selection.trades.filter(trade =>
-    !requested.size || requested.has(trade.ref.toUpperCase())) : undefined
-  const missing = auditRows?.flatMap(trade => {
-    const prices = tradePriceEvidence(trade)
-    const hasStop = topic?.kind === 'stop-registration' && hasRequestedStop(prices, topic.field)
-    return hasStop ? [] : [{ displayRef: trade.ref, brokerStop: prices.brokerStopExit !== null }]
-  })
-  const missingRefs = new Set(missing?.map(row => row.displayRef))
+  const stopAudit = topic?.kind === 'stop-registration' ? auditStopRegistration(week.selection.trades.filter(trade =>
+    !requested.size || requested.has(trade.ref.toUpperCase())), topic.field, trade => trade) : undefined
+  const stopRefs = new Set([...(stopAudit?.missing.map(row => row.displayRef) ?? []), ...(stopAudit?.conflicts ?? [])])
   const ordered = [...rows.values()].sort((a, b) =>
     Number(requested.has(b.ref.toUpperCase())) - Number(requested.has(a.ref.toUpperCase())) ||
     Number(metricRefs.has(b.ref)) - Number(metricRefs.has(a.ref)) ||
-    Number(missingRefs.has(b.ref)) - Number(missingRefs.has(a.ref)) ||
+    Number(stopRefs.has(b.ref)) - Number(stopRefs.has(a.ref)) ||
     Number(flags.has(b.id)) - Number(flags.has(a.id)) ||
     (recordedReentryTimes(a).openedAt).localeCompare(recordedReentryTimes(b).openedAt) || a.id.localeCompare(b.id))
   const weeklyReadiness = auditWeeklyReadiness(scoped, week.selection.trades, week.missed, diagnosisScope, new Set(stopLines.keys()))
@@ -253,6 +255,6 @@ export function buildAssistantContext(
   context.auditedTrades = ordered
   context.weeklyAverage = weeklyAverage
   context.performance = performance
-  if (auditRows && missing) context.stopRegistration = { checked: auditRows.length, missed: requested.size ? 0 : week.missed.length, missing }
+  if (stopAudit) context.stopRegistration = { ...stopAudit, missed: requested.size ? 0 : week.missed.length }
   return context
 }

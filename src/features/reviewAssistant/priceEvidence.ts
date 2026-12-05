@@ -1,6 +1,6 @@
 import type { Trade, TradeExecution } from '@/data/trades'
 import { tradeExecutionLabel } from '@/lib/tradeSettlement'
-import { distanceInPips, plannedPriceDistance, usesBtcQuotePoints } from '@/lib/stopDistance'
+import { distanceInPips, fxPipSize, plannedPriceDistance, stopDistanceValue, usesBtcQuotePoints } from '@/lib/stopDistance'
 import type { ReviewPriceEvidence } from './contracts'
 
 function price(value: number | null | undefined): number | null {
@@ -12,10 +12,21 @@ function averagePrice(fills: TradeExecution[]) {
   return position > 0 ? Number((fills.reduce((n, fill) => n + fill.price * fill.quantity, 0) / position).toFixed(10)) : null
 }
 
+export function stopPriceAtQuoteScale(symbol: string, entry: number, stop: number): boolean {
+  // For ordinary FX pairs a price this far from the entry needs independent verification.
+  return fxPipSize(symbol) === null || (entry > 0 && stop > 0 && Math.abs(stop - entry) < entry)
+}
+
+export function sameStopDistance(registered: number, derived: number): boolean {
+  // The journal can store rounded tenths of a pip or quote point.
+  return registered >= 0 && Math.abs(registered - derived) <= 0.05000001
+}
+
 export function tradePriceEvidence(trade: Trade): ReviewPriceEvidence {
   const fills = trade.settlement?.executions ?? []
+  const opens = fills.filter(fill => fill.kind === 'open')
   const closes = fills.filter(fill => fill.kind === 'close')
-  const brokerEntry = averagePrice(fills.filter(fill => fill.kind === 'open'))
+  const brokerEntry = averagePrice(opens)
   const brokerExit = averagePrice(closes)
   const brokerStopExit = averagePrice(closes.filter(fill => tradeExecutionLabel(fill) === '止损'))
   const actualStopDistance = brokerEntry !== null && brokerStopExit !== null
@@ -25,16 +36,33 @@ export function tradePriceEvidence(trade: Trade): ReviewPriceEvidence {
   const initialStop = price(trade.initialStopLoss)
   const recordedStop = price(trade.stopLoss)
   const registeredStopPips = trade.stopLossPips ?? null
-  const initialDistance = plannedPriceDistance(trade.side, recordedEntry, initialStop)
-  const quoteStopPoints = usesBtcQuotePoints(symbol)
+  const usesQuotePoints = usesBtcQuotePoints(symbol)
+  const registeredDistance = usesQuotePoints ? trade.stopLossPoints ?? null : registeredStopPips
+  const plannedStop = initialStop ?? recordedStop
+  const entry = recordedEntry ?? brokerEntry
+  const openingOrderStop = opens.length === 1 ? price(opens[0].attachedStopPrice) : null
+  const suspectPrices = (entry !== null && plannedStop !== null &&
+    (!stopPriceAtQuoteScale(symbol, entry, plannedStop) ||
+      (recordedStop !== null && !stopPriceAtQuoteScale(symbol, entry, recordedStop)))) ||
+    (initialStop !== null && openingOrderStop !== null && initialStop !== openingOrderStop) ||
+    (initialStop === null && recordedStop !== null && openingOrderStop !== null && recordedStop !== openingOrderStop)
+  const journalDistance = suspectPrices ? null : plannedPriceDistance(trade.side, entry, plannedStop)
+  const derivedDistance = stopDistanceValue(symbol, journalDistance)
+  const stopNeedsReview = suspectPrices || (entry !== null && plannedStop !== null && journalDistance === null) ||
+    (registeredDistance !== null && derivedDistance !== null && !sameStopDistance(registeredDistance, derivedDistance))
+  const initialDistance = stopNeedsReview ? null : plannedPriceDistance(trade.side, recordedEntry, initialStop)
+  const quoteStopPoints = usesQuotePoints
     ? { registered: trade.stopLossPoints ?? null, planned: initialDistance, actual: actualStopDistance } : undefined
   return { brokerEntry, brokerExit, brokerStopExit, actualStopDistance,
     actualStopPips: distanceInPips(symbol, actualStopDistance),
     plannedStopPips: distanceInPips(symbol, initialDistance),
     ...(quoteStopPoints ? { quoteStopPoints } : {}),
-    registeredStopPips, recordedEntry, initialStop, recordedStop }
+    ...(stopNeedsReview ? { stopNeedsReview: true } : {}),
+    registeredStopPips, recordedEntry,
+    initialStop: stopNeedsReview ? null : initialStop,
+    recordedStop: stopNeedsReview ? null : recordedStop }
 }
 
 export function plannedStopDistance(prices: ReviewPriceEvidence, side: Trade['side']): number | null {
-  return plannedPriceDistance(side, prices.recordedEntry, prices.initialStop ?? prices.recordedStop)
+  return prices.stopNeedsReview ? null : plannedPriceDistance(side, prices.recordedEntry, prices.initialStop ?? prices.recordedStop)
 }

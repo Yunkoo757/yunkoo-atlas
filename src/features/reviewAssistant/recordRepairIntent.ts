@@ -35,7 +35,8 @@ export function parseRecordRepair(question: string): RecordRepairIntent | undefi
     : /周期|级别/.test(lead) ? 'timeframe'
     : /仓位|手数/.test(lead) ? 'position'
     : /策略/.test(lead) ? 'strategy' : undefined
-  if (!repairRequest.test(command) && !(field && /(?:补一下|补上|填上)[吧！!。]*$/.test(command))) return undefined
+  const stopPricePreview = field === 'initialStop' && /(?:修正|更正)预览/.test(command)
+  if (!repairRequest.test(command) && !stopPricePreview && !(field && /(?:补一下|补上|填上)[吧！!。]*$/.test(command))) return undefined
   const value = valueMatch?.[2]?.trim()
   return { field, value: value && (field === 'note' ? value : value.replace(/[。！？!?]+$/, '').trim()), targetText: lead }
 }

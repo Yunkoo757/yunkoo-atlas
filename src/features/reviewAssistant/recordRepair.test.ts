@@ -77,7 +77,7 @@ export function testConversationalRepairRequestsOpenTheSelectedRecordPreview() {
 
 export function testRepairPreviewShowsInitialAndMirroredStopAndKeepsBrokerFacts() {
   const preview = planRecordRepair(base, 1, 'initialStop', '61,020.75', fixture.strategies)
-  assert.deepEqual(preview.changes.map(change => change.label), ['初始止损价', '登记止损价'])
+  assert.deepEqual(preview.changes.map(change => change.label), ['初始止损价', '记录止损价'])
   assert.equal(preview.after.stopLoss, 61020.75)
   assert.equal(preview.after.rMultiple, 4.56)
   assert.equal(preview.after.pnl, 227.88)

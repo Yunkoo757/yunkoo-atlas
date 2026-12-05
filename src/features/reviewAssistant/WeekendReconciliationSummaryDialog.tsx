@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react'
+import { Check } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { InlineStatus } from '@/components/ui/InlineStatus'
 import { ModalShell } from '@/components/ui/ModalShell'
 import { formatWeeklyReviewRange } from '@/data/weeklyReviews'
+import { ICON_SM } from '@/icons/iconSize'
 import { saveReconciliationSummary, type ReconciliationSummaryPreview } from './commitReviewAction'
 import { reconciliationCounts } from './weekendReview'
 
@@ -37,21 +39,22 @@ export function WeekendReconciliationSummaryDialog({ preview, opener, onClose, o
       <Button size="lg" variant="primary" onClick={() => void apply()} disabled={busy} busy={busy}>保存对账摘要</Button>
     </>}>
     <div className="wr-weekend-draft-preview">
-      <dl className="wr-reconciliation-counts">
+      <dl className="wr-summary-preview-metrics">
         {reconciliationCounts(preview.summary).map(([label, count]) => (
           <div key={label}><dt>{label}</dt><dd>{count}</dd></div>
         ))}
       </dl>
       {preview.action && <section aria-label="下周行动建议">
-        <h3>下周行动建议</h3>
-        <p>{preview.action.action}</p>
-        <p>{preview.action.criteria}</p>
-        <div>
+        <header><h3>下周行动建议</h3>
           <Button variant="bordered" size="sm" aria-pressed={adoptAction} disabled={busy}
             onClick={() => setAdoptAction(value => !value)}>
+            {adoptAction && <Check size={ICON_SM} aria-hidden />}
             {adoptAction ? '已选择采用下周行动建议' : '同时采用下周行动建议'}
-          </Button>
-        </div>
+          </Button></header>
+        <dl className="wr-summary-preview-action">
+          <div><dt>要做的一件事</dt><dd>{preview.action.action}</dd></div>
+          <div><dt>验收标准</dt><dd>{preview.action.criteria}</dd></div>
+        </dl>
       </section>}
       {issue && <InlineStatus tone="error" title={issue} />}
     </div>

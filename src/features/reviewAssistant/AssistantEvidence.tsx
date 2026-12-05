@@ -24,7 +24,7 @@ export function AssistantEvidence({ trade, masked, scopeDisabled, stopLineAt, st
   onBack(): void
   onOriginal(): void
   onScope(): void
-  onRepair(trigger: HTMLElement): void
+  onRepair(trigger: HTMLElement, correctStop: boolean): void
 }) {
   const [settlementOpen, showSettlement] = useState(false)
   const { openedAt, closedAt } = recordedReentryTimes(trade)
@@ -51,7 +51,7 @@ export function AssistantEvidence({ trade, masked, scopeDisabled, stopLineAt, st
       {position.opened !== null && <div><dt>券商开仓数量</dt><dd>{formatPositionQuantity(position.opened)}</dd></div>}
       {prices.brokerEntry !== null && <div><dt>开仓成交价</dt><dd>{fmtPrice(prices.brokerEntry)}</dd></div>}
       <div><dt>{prices.initialStop === null ? '登记止损价' : '初始止损价'}</dt>
-        <dd>{registeredStop === null ? '未登记' : fmtPrice(registeredStop)}</dd></div>
+        <dd>{prices.stopNeedsReview ? '待核对 · 请对照开仓订单' : registeredStop === null ? '未登记' : fmtPrice(registeredStop)}</dd></div>
       {prices.initialStop !== null && prices.recordedStop !== null && prices.recordedStop !== prices.initialStop &&
         <div><dt>记录止损价</dt><dd>{fmtPrice(prices.recordedStop)}</dd></div>}
       {prices.registeredStopPips != null && <div><dt>登记止损点数</dt><dd>{prices.registeredStopPips} pips</dd></div>}
@@ -68,7 +68,9 @@ export function AssistantEvidence({ trade, masked, scopeDisabled, stopLineAt, st
       </>}
     </dl>}
     <div className="assistant-evidence-actions">
-      <Button variant="bordered" onClick={event => onRepair(event.currentTarget)}>自动补录</Button>
+      <Button variant="bordered" onClick={event => onRepair(event.currentTarget, Boolean(prices.stopNeedsReview))}>
+        {prices.stopNeedsReview ? '核对止损价' : '自动补录'}
+      </Button>
       <Button variant="bordered" onClick={onOriginal}><ExternalLink size={ICON_SM} aria-hidden />在工作台打开</Button>
       {trade.settlement && <Button variant="bordered" onClick={() => showSettlement(true)}>成交明细</Button>}
       <Button variant="ghost" disabled={scopeDisabled} onClick={onScope}>{isCase ? '仅问此案例' : '仅问这笔交易'}</Button>

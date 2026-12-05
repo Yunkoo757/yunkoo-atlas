@@ -31,22 +31,25 @@ export function reviewRequestId(input: unknown): input is string {
 function readPrices(value: unknown): ReviewPriceEvidence | null {
   if (value == null) return null
   const { brokerEntry, brokerExit, brokerStopExit, recordedEntry, initialStop, recordedStop, actualStopDistance, actualStopPips,
-    plannedStopPips, registeredStopPips, quoteStopPoints } = record(value)
+    plannedStopPips, registeredStopPips, quoteStopPoints, stopNeedsReview } = record(value)
   const points = quoteStopPoints === undefined ? undefined : record(quoteStopPoints)
   if (!numberOrNull(brokerEntry) || !numberOrNull(brokerExit) || !numberOrNull(brokerStopExit) ||
     !numberOrNull(recordedEntry) || !numberOrNull(initialStop) || !numberOrNull(recordedStop) ||
     !numberOrNull(actualStopDistance) || !numberOrNull(actualStopPips) ||
     (plannedStopPips !== undefined && !numberOrNull(plannedStopPips)) ||
-    (registeredStopPips !== undefined && !numberOrNull(registeredStopPips))) throw invalid()
+    (registeredStopPips !== undefined && !numberOrNull(registeredStopPips)) ||
+    (stopNeedsReview !== undefined && stopNeedsReview !== true)) throw invalid()
   let quotePoints: ReviewPriceEvidence['quoteStopPoints']
   if (points) {
     const { registered, planned, actual } = points
     if (!numberOrNull(registered) || !numberOrNull(planned) || !numberOrNull(actual)) throw invalid()
-    quotePoints = { registered, planned, actual }
+    quotePoints = { registered, planned: stopNeedsReview ? null : planned, actual }
   }
-  return { brokerEntry, brokerExit, brokerStopExit, recordedEntry, initialStop, recordedStop, actualStopDistance, actualStopPips,
-    ...(plannedStopPips !== undefined ? { plannedStopPips } : {}),
+  return { brokerEntry, brokerExit, brokerStopExit, recordedEntry,
+    initialStop: stopNeedsReview ? null : initialStop, recordedStop: stopNeedsReview ? null : recordedStop, actualStopDistance, actualStopPips,
+    ...(plannedStopPips !== undefined ? { plannedStopPips: stopNeedsReview ? null : plannedStopPips } : {}),
     ...(registeredStopPips !== undefined ? { registeredStopPips } : {}),
+    ...(stopNeedsReview ? { stopNeedsReview } : {}),
     ...(quotePoints ? { quoteStopPoints: quotePoints } : {}) }
 }
 

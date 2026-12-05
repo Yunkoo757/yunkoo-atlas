@@ -187,6 +187,7 @@ export interface ReviewPriceEvidence {
   actualStopPips: number | null
   plannedStopPips?: number | null
   registeredStopPips?: number | null
+  stopNeedsReview?: true
   quoteStopPoints?: { registered: number | null; planned: number | null; actual: number | null }
 }
 

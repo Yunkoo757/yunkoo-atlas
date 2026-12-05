@@ -149,7 +149,7 @@ export function planRecordRepair(trade: Trade, session: number, field: RecordRep
   const beforeValue = fieldValue(trade, field, strategies)
   const afterValue = fieldValue(after, field, strategies)
   if (beforeValue !== afterValue) changes.push({ label: RECORD_REPAIR_LABELS[field], before: beforeValue, after: afterValue })
-  if (trade.stopLoss !== after.stopLoss) changes.push({ label: '登记止损价', before: displayPrice(trade.stopLoss), after: displayPrice(after.stopLoss) })
+  if (trade.stopLoss !== after.stopLoss) changes.push({ label: '记录止损价', before: displayPrice(trade.stopLoss), after: displayPrice(after.stopLoss) })
   if (trade.rMultiple !== after.rMultiple) changes.push({ label: 'R 倍数', before: fmtR(trade.rMultiple), after: fmtR(after.rMultiple) })
   if (trade.status !== after.status) changes.push({ label: '交易结果', before: STATUS_META[trade.status].label, after: STATUS_META[after.status].label })
   if (!changes.length) throw new Error('这个值已经登记。')

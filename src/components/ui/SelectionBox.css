@@ -19,7 +19,7 @@
   opacity: 1;
 }
 
-.selection-box:hover {
+.selection-box:hover:not(:disabled) {
   color: var(--text-secondary);
 }
 
@@ -27,4 +27,10 @@
   color: var(--accent-text);
   background: var(--accent);
   border-color: var(--accent);
+}
+
+.selection-box:disabled {
+  color: var(--text-disabled);
+  background: var(--surface-control);
+  border-color: var(--surface-control-border);
 }

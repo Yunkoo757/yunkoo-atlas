@@ -30,7 +30,9 @@ export function auditRecordReadiness(trade: Trade, execution: Trade | null = tra
   if (!getTradeSessionMeta(trade)) gaps.push('missingSession')
   if (execution && isExecutedClosed(execution.status)) {
     const prices = tradePriceEvidence(execution)
-    if (prices.initialStop === null && prices.recordedStop === null) {
+    if (prices.stopNeedsReview) {
+      gaps.push('invalidPlannedStop')
+    } else if (prices.initialStop === null && prices.recordedStop === null) {
       if (prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null) gaps.push('missingStop')
     } else if (prices.recordedEntry !== null && plannedStopDistance(prices, execution.side) === null) {
       gaps.push('invalidPlannedStop')

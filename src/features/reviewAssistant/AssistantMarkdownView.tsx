@@ -80,9 +80,11 @@ function renderNodes(nodes: MarkdownNode[], readText: AssistantInlineText, strea
         const body = children.find(child => child.token.type === 'tbody_open')?.children ?? []
         const alignments = head.map(cell => cell.token.attrGet('style')?.split(':').at(-1))
         const row = (cells: MarkdownNode[]) => head.map((_, column) => renderNodes(cells[column]?.children ?? [], readText))
+        const compactCells = body.map(entry => head.map((_, column) =>
+          compactTableCell.test(entry.children[column]?.children[0]?.token.content.trim() ?? '')))
         result = body.length
           ? <AssistantTable headers={row(head)} rows={body.map(entry => row(entry.children))} alignments={alignments}
-              label="逐条明细" streaming={streaming} />
+              compactCells={compactCells} label="逐条明细" streaming={streaming} />
           : !streaming && <p className="assistant-table-empty">表格明细未完整返回。</p>
         break
       }
@@ -93,11 +95,13 @@ function renderNodes(nodes: MarkdownNode[], readText: AssistantInlineText, strea
 }
 
 const visibleTableRows = 6
+const compactTableCell = /^(?:[A-Z\d]{2,}(?:[./:_-][A-Z\d]+)*|[+\-−]?[¥$€£]?\d[\d,.]*(?:\s*(?:%|点|pips?|R))?(?:\s*[❌✓⚠️])?)$/
 
-export function AssistantTable({ headers, rows, alignments, label, streaming = false }: {
+export function AssistantTable({ headers, rows, alignments, compactCells, label, streaming = false }: {
   headers: ReactNode[]
   rows: ReactNode[][]
   alignments?: (string | undefined)[]
+  compactCells?: boolean[][]
   label: string
   streaming?: boolean
 }) {
@@ -106,7 +110,6 @@ export function AssistantTable({ headers, rows, alignments, label, streaming = f
   const tableScroll = useRef<HTMLDivElement>(null)
   const [overflow, setOverflow] = useState(false)
   const long = rows.length > visibleTableRows
-  const wide = headers.length > 5
 
   useLayoutEffect(() => {
     const area = tableScroll.current
@@ -120,13 +123,14 @@ export function AssistantTable({ headers, rows, alignments, label, streaming = f
   }, [])
 
   return <div className="assistant-table">
-    <div ref={tableScroll} className="assistant-table-scroll" data-wide={wide || undefined}
+    <div ref={tableScroll} className="assistant-table-scroll"
       role={overflow ? 'region' : undefined} aria-label={overflow ? label : undefined} tabIndex={overflow ? 0 : undefined}>
       <table aria-label={label}>
         <thead><tr>{headers.map((heading, index) => <th key={index} scope="col"
           data-align={alignments?.[index]}>{heading}</th>)}</tr></thead>
         <tbody id={id}>{(expanded || streaming ? rows : rows.slice(0, visibleTableRows)).map((row, index) =>
-          <tr key={index}>{row.map((cell, column) => <td key={column} data-align={alignments?.[column]}>{cell}</td>)}</tr>,
+          <tr key={index}>{row.map((cell, column) => <td key={column} data-align={alignments?.[column]}
+            data-compact={compactCells?.[index]?.[column] || undefined}>{cell}</td>)}</tr>,
         )}</tbody>
       </table>
     </div>

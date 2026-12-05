@@ -11,8 +11,37 @@
 }
 
 .weekly-reconcile .weekly-reconcile-drop-guide {
-  border-style: dashed;
-  border-color: var(--field-border-hover);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-5);
+  border: 1px dashed var(--field-border-hover);
+  border-radius: var(--radius-8);
+  background: var(--surface-inset);
+}
+
+.weekly-reconcile-file-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--control-height-md);
+  block-size: var(--control-height-md);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-8);
+  background: var(--surface-control);
+  color: var(--accent-readable);
+}
+
+.weekly-reconcile-drop-guide .weekly-reconcile-file-icon {
+  inline-size: var(--control-height-lg);
+  block-size: var(--control-height-lg);
+}
+
+.weekly-reconcile-drop-guide h3 {
+  color: var(--text-content-strong);
+  font-size: var(--type-section-title-size);
+  font-weight: var(--type-section-title-weight);
+  line-height: var(--type-section-title-line-height);
 }
 
 .modal-shell[data-file-drag='true'] .weekly-reconcile-drop-guide {
@@ -34,7 +63,7 @@
 }
 
 .weekly-reconcile-report,
-.weekly-reconcile-report > span,
+.weekly-reconcile-file,
 .weekly-reconcile-report-actions {
   display: flex;
   align-items: center;
@@ -46,14 +75,17 @@
   flex-wrap: wrap;
 }
 
-.weekly-reconcile-report > span {
-  min-width: 0;
-  color: var(--text-list-secondary);
+.weekly-reconcile-file {
+  flex: 1 1 auto;
+  min-inline-size: 0;
 }
 
-.weekly-reconcile-report > span svg {
-  flex: none;
-  color: var(--dialog-supporting-ink);
+.weekly-reconcile-file-name {
+  color: var(--text-content-strong);
+  font-size: var(--type-row-size);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--type-row-line-height);
+  overflow-wrap: anywhere;
 }
 
 .weekly-reconcile-summary {
@@ -64,7 +96,7 @@
 
 .weekly-reconcile-totals {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(106px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 106px), 1fr));
   gap: var(--sp-2) 0;
   margin: 0;
   padding: var(--sp-3) 0;
@@ -88,9 +120,9 @@
 .weekly-reconcile-totals dd {
   margin: var(--sp-1) 0 0;
   color: var(--text-primary);
-  font-size: var(--font-size-title3);
+  font-size: var(--type-financial-size);
   font-weight: var(--font-weight-semibold);
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
 }
 
 .weekly-reconcile-totals .is-difference dd,
@@ -107,7 +139,7 @@
 
 .weekly-reconcile-rows {
   display: grid;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   list-style: none;
   padding: 0;
   margin: 0;
@@ -116,7 +148,7 @@
 .weekly-reconcile-row {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-8);
 }
 
@@ -162,11 +194,11 @@
 
 .weekly-reconcile-comparison th,
 .weekly-reconcile-comparison td {
-  padding: var(--sp-1) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border-subtle);
   text-align: start;
   font-weight: var(--font-weight-normal);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .weekly-reconcile-comparison th:first-child { width: 25%; }
@@ -175,8 +207,9 @@
 .weekly-reconcile-comparison td { color: var(--text-list-secondary); }
 
 .weekly-reconcile-execution th[scope='rowgroup'] {
-  color: var(--text-primary);
+  color: var(--text-content-supporting);
   font-weight: var(--font-weight-medium);
+  background: var(--surface-inset);
 }
 
 .weekly-reconcile-execution th > span {
@@ -195,13 +228,10 @@
   background: var(--surface-control);
 }
 
-.weekly-reconcile-comparison td:last-child { position: relative; }
-
-.weekly-reconcile-comparison td:last-child svg {
-  position: absolute;
-  inset-block-start: calc(var(--sp-1) + 3px);
-  inset-inline-start: calc(-1 * var(--space-row-gap));
-  color: var(--dialog-supporting-ink);
+.weekly-reconcile-comparison thead th {
+  padding-block: var(--sp-1);
+  font-size: var(--type-metadata-size);
+  line-height: var(--type-metadata-line-height);
 }
 
 .weekly-reconcile-comparison td strong {

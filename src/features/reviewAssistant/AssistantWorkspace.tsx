@@ -419,8 +419,9 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const canThinkNow = Boolean(api && settings?.configured)
     // 已连接 AI 模型时默认采用「Agent 优先」：自然语言直达具备 18 项本地工具的 Agent，彻底杜绝正则截胡；
     // 仅在未配置模型（离线本地核算）或显式触发本地快查时走本地静态回答。
-    const useLocalEngine = !canThinkNow || Boolean(sendOptions?.forceLocal)
-    const local = useLocalEngine ? answerAssistantQuestion(requestContext, plan, canThinkNow) : undefined
+    const stopPriceRepair = topic.kind === 'repair' && topic.intent.field === 'initialStop'
+    const useLocalEngine = stopPriceRepair || !canThinkNow || Boolean(sendOptions?.forceLocal)
+    const local = useLocalEngine ? answerAssistantQuestion(requestContext, plan, canThinkNow && !stopPriceRepair) : undefined
     if (!local && !canThinkNow) {
       setSendError(settingsError || '连接 AI 模型后可以自由对话、看图或让 Agent 执行批量操作。')
       return
@@ -999,7 +1000,10 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       <AssistantEvidence key={evidence.trade.id} trade={evidence.trade} masked={masked} stopLineAt={evidence.stopLineAt}
         scopeDisabled={isWaitingHere} strategyName={strategyNames.get(evidence.trade.strategyId)}
         onBack={() => setEvidence(null)} onOriginal={() => openOriginal(evidence.trade)}
-        onRepair={trigger => setRepair({ request: { librarySession: sessionId, rows: [{ id: evidence.trade.id, gaps: [] }] }, trigger })}
+        onRepair={(trigger, correctStop) => setRepair({ request: {
+          librarySession: sessionId, rows: [{ id: evidence.trade.id, gaps: [] }],
+          ...(correctStop ? { intent: { field: 'initialStop', targetText: evidence.trade.ref } } : {}),
+        }, trigger })}
         onScope={() => selectScope({ kind: 'record', tradeId: evidence.trade.id, librarySession: sessionId })} />
     </div> : draftTurn && chosen ? <>
       <div className="assistant-workspace-scroll">

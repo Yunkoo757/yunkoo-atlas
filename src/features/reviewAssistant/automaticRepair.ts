@@ -13,7 +13,7 @@ import { getSessionSelectValue, getTradeSessionMeta } from '@/lib/tradeView'
 import { planRecordRepair, type RecordRepairPreview, type RecordRepairRequest, type RepairChange } from './recordRepair'
 import type { AssistantContext } from './conversationEvidence'
 import { auditRecordReadiness } from './weeklyReadiness'
-import { tradePriceEvidence } from './priceEvidence'
+import { sameStopDistance, stopPriceAtQuoteScale, tradePriceEvidence } from './priceEvidence'
 
 interface EvidenceGap {
   field: string
@@ -44,7 +44,9 @@ export function automaticRepairRows(context: AssistantContext, refs: readonly st
 }
 
 function usableStop(value: number | null | undefined, trade: Trade, entry: number): value is number {
-  return value != null && Number.isFinite(value) && value !== 0 && (trade.side === 'short' ? value > entry : value < entry)
+  return value != null && Number.isFinite(value) && value !== 0 &&
+    stopPriceAtQuoteScale(trade.settlement?.symbol ?? trade.symbol, entry, value) &&
+    (trade.side === 'short' ? value > entry : value < entry)
 }
 
 function openingKey(symbol: string, id: string) {
@@ -156,15 +158,17 @@ export function planAutomaticRepair(input: {
       const settlement = isTradeSettlement(before.settlement) ? before.settlement : null
       const prices = tradePriceEvidence(settlement ? before : { ...before, settlement: undefined })
       const entry = prices.brokerEntry ?? prices.recordedEntry
-      const initial = prices.initialStop
+      const initial = before.initialStopLoss || null
       const invalid = initial !== null && entry !== null && !usableStop(initial, before, entry)
+      const stopNeedsReview = prices.stopNeedsReview === true
       const symbol = settlement?.symbol ?? before.symbol
       const unit = stopDistanceUnit(symbol)
       const distanceField = stopDistanceField(symbol)
       const missingDistance = fieldAllowed('stopPips') && before.stopLossPips == null && before.stopLossPoints == null
-      const fillPrice = request.intent?.field === 'initialStop' && (initial === null || invalid)
+      const fillPrice = request.intent?.field === 'initialStop' && (initial === null || stopNeedsReview || invalid)
       const planUsesPrices = !trustedOpeningOnly && resolveTradeResultSource(before) === 'price'
-      let plannedDistance = planUsesPrices ? stopDistanceValue(symbol, plannedPriceDistance(before.side, prices.recordedEntry, initial)) : null
+      let plannedDistance = planUsesPrices && !stopNeedsReview
+        ? stopDistanceValue(symbol, plannedPriceDistance(before.side, prices.recordedEntry, initial)) : null
       let distanceSource = 'Atlas 已登记的入场价与初始止损价'
       let proposed: number | null = null
       const needsProof = fillPrice || (missingDistance && unit !== null && plannedDistance === null)
@@ -174,37 +178,47 @@ export function planAutomaticRepair(input: {
         const key = openingKey(settlement.symbol, open.id)
         const savedPrice = open.attachedStopPrice
         const canLoadHistory = settlement.source === 'oanda'
-        const order = canLoadHistory && savedPrice === undefined ? ordersByKey.get(key) : undefined
+        const order = canLoadHistory && (savedPrice === undefined || stopNeedsReview) ? ordersByKey.get(key) : undefined
         const conflicts = order && (order.at !== open.at || order.price !== open.price || order.quantity !== open.quantity ||
-          order.signedSide !== (before.side === 'long' ? 'buy' : 'sell'))
+          order.signedSide !== (before.side === 'long' ? 'buy' : 'sell') ||
+          (savedPrice !== undefined && savedPrice !== order.attachedStopPrice))
         const price = savedPrice ?? order?.attachedStopPrice
-        const conflictsWithJournal = trustedOpeningOnly &&
-          [initial, prices.recordedStop].some(registered => registered !== null && registered !== price)
+        const checkedDistance = usableStop(price, before, open.price)
+          ? stopDistanceValue(symbol, plannedPriceDistance(before.side, open.price, price)) : null
+        const registeredDistance = prices.quoteStopPoints?.registered ?? prices.registeredStopPips
+        const conflictsWithJournal = trustedOpeningOnly && (stopNeedsReview ||
+          [initial, before.stopLoss].some(registered => registered != null && registered !== 0 && registered !== price))
+        const requiresManualReview = stopNeedsReview && (
+          !fillPrice || (registeredDistance != null && checkedDistance !== null && !sameStopDistance(registeredDistance, checkedDistance)) ||
+          (before.stopLoss != null && before.stopLoss !== 0 && before.stopLoss !== initial &&
+            !stopPriceAtQuoteScale(symbol, open.price, before.stopLoss)))
         if (duplicates.has(settlement.source + ':' + key) || (after.entry !== 0 && after.entry !== open.price)) {
           needsEvidence(missingField, '成交归属待核对。请在原交易核对开仓记录。')
-        } else if (!conflicts && !conflictsWithJournal && usableStop(price, before, open.price)) {
+        } else if (!conflicts && !conflictsWithJournal && !requiresManualReview && usableStop(price, before, open.price)) {
           const broker = canLoadHistory ? 'OANDA' : 'cTrader'
           const source = savedPrice === undefined ? `${broker} 开仓订单 ${open.id}` : `Atlas 已保存的开仓订单 ${open.id}`
           if (fillPrice) {
             try {
               const plan = planRecordRepair(after, request.librarySession, 'initialStop', String(price), strategies)
               changes.push(...plan.changes.map(change => ({ ...change, source })))
-              after = savedPrice !== undefined ? plan.after : { ...plan.after, settlement: { ...settlement,
+              after = savedPrice !== undefined || stopNeedsReview ? plan.after : { ...plan.after, settlement: { ...settlement,
                 executions: settlement.executions.map(fill => fill === open ? { ...fill, attachedStopPrice: price } : fill) } }
               proposed = price
             } catch {
               needsEvidence(missingField, '开仓止损与登记数据待核对。请查看原交易。')
             }
           }
-          plannedDistance = stopDistanceValue(symbol, plannedPriceDistance(before.side, open.price, price))
+          plannedDistance = checkedDistance
           distanceSource = `${source} · 开仓价 ${fmtPrice(open.price)} 与初始止损价 ${fmtPrice(price)} 折算`
         } else {
-          const detail = conflictsWithJournal && price !== undefined ? '开仓止损与已有登记冲突。'
+          const detail = conflictsWithJournal || requiresManualReview ? '止损字段与开仓证据不一致，请在原交易核对。'
             : conflicts ? '补充的订单与已保存的开仓成交不匹配。'
             : canLoadHistory && orders.length > 0 ? '这份订单历史没有找到可核对的开仓止损。'
             : '需要开仓订单里登记的止损价格。'
           needsEvidence(missingField, detail, canLoadHistory)
         }
+      } else if (stopNeedsReview && !needsProof) {
+        needsEvidence('计划止损价', '止损字段待核对，请对照开仓原订单。')
       } else if (needsProof) {
         needsEvidence(missingField, '需要可与此记录核对的开仓价和初始止损价。')
       }
@@ -216,7 +230,8 @@ export function planAutomaticRepair(input: {
       } else if (unit === '点' && request.intent?.field === 'stopPips' && before.stopLossPoints == null && before.stopLossPips != null) {
         needsEvidence('止损点数', '已有一条旧 pips 登记，请核对单位后再填写报价点数。')
       }
-      stops.push({ ref: before.ref, initial, proposed, needsEvidence: proposed === null && (initial === null || invalid),
+      stops.push({ ref: before.ref, initial: stopNeedsReview ? null : initial, proposed,
+        needsEvidence: proposed === null && (initial === null || invalid || stopNeedsReview),
         plannedDistance: plannedDistance ?? prices.quoteStopPoints?.planned ?? prices.plannedStopPips ?? null,
         actual: prices.brokerStopExit, actualDistance: prices.quoteStopPoints?.actual ?? prices.actualStopPips, unit,
         hasClose: settlement?.executions.some(fill => fill.kind === 'close') ?? false })

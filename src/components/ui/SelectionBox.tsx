@@ -8,6 +8,7 @@ type SelectionBoxProps = {
   label: string
   /** 全选条等场景始终可见；列表行默认悬停才显 */
   alwaysVisible?: boolean
+  disabled?: boolean
   className?: string
 }
 
@@ -17,6 +18,7 @@ export function SelectionBox({
   onToggle,
   label,
   alwaysVisible = false,
+  disabled = false,
   className = '',
 }: SelectionBoxProps) {
   return (
@@ -25,6 +27,7 @@ export function SelectionBox({
       role="checkbox"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       className={
         'selection-box' +
         (checked ? ' is-selected' : '') +

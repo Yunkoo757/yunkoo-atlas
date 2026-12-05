@@ -271,7 +271,8 @@ export function AssistantThread({
                     {turn.scopeHint && <span>{turn.scopeHint}</span>}
                   </p>
                   <div className="assistant-answer-tools">
-                    {!reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' && turn.source === 'atlas' && canAskAi && !waitingStatus && (
+                    {!reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' &&
+                      !(topic.kind === 'repair' && topic.intent.field === 'initialStop') && turn.source === 'atlas' && canAskAi && !waitingStatus && (
                       <IconButton size="sm" label="改用 AI Agent 处理此问题" tooltip="改用 AI 处理"
                         onClick={() => onPromoteToAi(turn)}>
                         <Sparkles size={ICON_SM} aria-hidden />
@@ -375,7 +376,7 @@ export function AssistantThread({
               {repair && <div className="assistant-draft-entry">
                 <h4><PencilLine size={ICON_SM} aria-hidden />{repair.rows.length} 条可核对</h4>
                 <Button size="sm" variant="bordered" onClick={event => onRepair(repair, event.currentTarget)}>
-                  {repair.intent?.value ? '查看已带入的值' : '自动补录'}
+                  {repair.intent?.value ? '查看已带入的值' : repair.intent?.field === 'initialStop' ? '查看修正预览' : '自动补录'}
                 </Button>
               </div>}
               {hasActions && <div className="assistant-draft-entry">

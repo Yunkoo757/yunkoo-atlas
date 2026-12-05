@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import type { Trade } from '@/data/trades'
-import { tradePriceEvidence } from './priceEvidence'
+import { plannedStopDistance, tradePriceEvidence } from './priceEvidence'
 
 export function testActualStopUsesBrokerExecutionAndStandardFxPips() {
   const trade = {
@@ -24,4 +24,31 @@ export function testActualStopUsesBrokerExecutionAndStandardFxPips() {
   assert.equal(tradePriceEvidence(cfd).actualStopPips, null)
   const unverified = { ...trade, settlement: undefined }
   assert.equal(tradePriceEvidence(unverified).actualStopDistance, null)
+}
+
+export function testConflictingPricesNeverBecomePlannedPoints() {
+  const journal = { symbol: 'EURUSD', side: 'short', entry: 1.08561,
+    initialStopLoss: 1.08606, stopLoss: 1.08540, stopLossPips: 4.5 } as Trade
+  const settlement = { source: 'oanda', symbol: 'EURUSD', executions: [
+    { kind: 'open', price: 1.08561, quantity: 1, attachedStopPrice: 1.08606 },
+    { kind: 'close', price: 1.08608, quantity: 1, reason: '止损' },
+  ] } as Trade['settlement']
+  const moved = tradePriceEvidence({ ...journal, settlement })
+  assert.equal(moved.stopNeedsReview, undefined)
+  assert.equal(moved.plannedStopPips, 4.5)
+  assert.equal(moved.recordedStop, 1.08540)
+  for (const trade of [
+    { ...journal, initialStopLoss: 44, stopLoss: 44, stopLossPips: null },
+    { ...journal, initialStopLoss: 1.08616, settlement },
+    { ...journal, stopLoss: 17, settlement },
+    { ...journal, stopLossPips: 45 },
+  ]) {
+    const prices = tradePriceEvidence(trade)
+    assert.equal(prices.stopNeedsReview, true)
+    assert.equal(prices.plannedStopPips, null)
+    assert.equal(plannedStopDistance(prices, trade.side), null)
+    assert.equal(prices.initialStop, null)
+    assert.equal(prices.recordedStop, null)
+    if (trade.settlement) assert.equal(prices.actualStopPips, 4.7)
+  }
 }

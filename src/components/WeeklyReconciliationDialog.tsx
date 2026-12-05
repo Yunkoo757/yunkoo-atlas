@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowRight, FileSpreadsheet, FolderOpen } from 'lucide-react'
+import { FileSpreadsheet, FolderOpen } from 'lucide-react'
 import { SymbolIcon } from '@/components/SymbolIcon'
 import { Button } from '@/components/ui/Button'
 import { InlineStatus } from '@/components/ui/InlineStatus'
@@ -101,7 +101,7 @@ function CorrectionPreview({ trade, preview, masked }: {
             <tr key={field}>
               <th scope="row">{fieldLabel[field]}</th>
               <td>{correctionValue(field, trade, masked)}</td>
-              <td><ArrowRight size={ICON_SM} aria-hidden /><strong>{correctionValue(field, after, masked)}</strong></td>
+              <td><strong>{correctionValue(field, after, masked)}</strong></td>
             </tr>
           ))}</tbody>
         )}
@@ -117,7 +117,7 @@ function CorrectionPreview({ trade, preview, masked }: {
               <tr key={field}>
                 <th scope="row">{executionFieldLabel[field]}</th>
                 <td>{executionCorrectionValue(field, before, masked)}</td>
-                <td><ArrowRight size={ICON_SM} aria-hidden /><strong>{executionCorrectionValue(field, after, masked)}</strong></td>
+                <td><strong>{executionCorrectionValue(field, after, masked)}</strong></td>
               </tr>
             ))}
           </tbody>
@@ -170,7 +170,8 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const riskPolicies = useStore(state => state.riskPolicyVersions)
   const masked = useStore(state => state.display.privacyMode)
   const symbolIcons = useStore(state => state.symbolIcons)
-  const [report, setReport] = useState<BrokerReport | null>(null)
+  const [loadedReport, setLoadedReport] = useState<{ content: BrokerReport; fileName: string } | null>(null)
+  const report = loadedReport?.content ?? null
   const [selection, setSelection] = useState<Record<string, string>>({})
   const [newStrategies, setNewStrategies] = useState<Record<string, string>>({})
   const [issue, setIssue] = useState('')
@@ -241,7 +242,8 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
     setActivity('reading')
     setIssue('')
     try {
-      setReport(readBrokerReport(await files[0]!.text()))
+      const [file] = files
+      setLoadedReport({ content: readBrokerReport(await file.text()), fileName: file.name })
       setSelection({})
       setNewStrategies({})
       setReceipt(0)
@@ -252,7 +254,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
 
   const clearReports = () => {
     if (working.current) return
-    setReport(null)
+    setLoadedReport(null)
     setSelection({})
     setNewStrategies({})
     setIssue('')
@@ -317,13 +319,21 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
       <div className="weekly-reconcile">
         {activity === 'reading' && <InlineStatus tone="progress" title="正在读取账单" />}
         {issue && <InlineStatus tone="error" title={issue} />}
-        {!report && !busy && <InlineStatus className="weekly-reconcile-drop-guide"
-          icon={<FileSpreadsheet size={ICON_SM} aria-hidden />} title="将 OANDA 合并 CSV 拖入此窗口"
-          detail="文件包含订单历史和仓位历史。" />}
-        {report && (
+        {!report && !busy && <section className="weekly-reconcile-drop-guide" aria-labelledby="weekly-reconcile-upload-heading">
+          <span className="weekly-reconcile-file-icon"><FileSpreadsheet size={ICON_2XL} aria-hidden /></span>
+          <div>
+            <h3 id="weekly-reconcile-upload-heading">拖入 OANDA 合并 CSV</h3>
+            <p className="weekly-reconcile-meta">请选择同时包含订单历史和仓位历史的报表。</p>
+          </div>
+        </section>}
+        {report && loadedReport && (
           <>
             <div className="weekly-reconcile-report">
-              <span><FileSpreadsheet size={ICON_SM} aria-hidden />OANDA 合并 CSV</span>
+              <div className="weekly-reconcile-file">
+                <span className="weekly-reconcile-file-icon"><FileSpreadsheet size={ICON_SM} aria-hidden /></span>
+                <div><p className="weekly-reconcile-file-name">{loadedReport.fileName}</p>
+                  <p className="weekly-reconcile-meta">OANDA 合并 CSV</p></div>
+              </div>
               <div className="weekly-reconcile-report-actions">
                 <Button size="sm" variant="ghost" disabled={busy} onClick={clearReports}>清空报表</Button>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={chooseFiles}><FolderOpen size={ICON_SM} aria-hidden />更换报表</Button>

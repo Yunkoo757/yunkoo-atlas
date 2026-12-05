@@ -40,6 +40,7 @@ function priceOrUnknown(value: number | null | undefined) {
 function stopAnswer(record: ReviewEvidenceItem, question: string): ReviewAnswer {
   const p = record.prices
   if (/计划|初始|预设/.test(question)) {
+    if (p?.stopNeedsReview) return one('止损字段待核对', `${record.displayRef} 请对照开仓原订单核对止损登记。`, [record.ref])
     const stop = p?.initialStop ?? p?.recordedStop
     const provenance = p?.initialStop != null ? '已保存的初始止损价' : 'Atlas 当前记录的止损价'
     const distance = p ? plannedStopDistance(p, record.side) : null
@@ -93,6 +94,7 @@ function stopRegistrationAnswer(context: AssistantContext, field: StopRegistrati
     const [row] = rows
     const prices = row.prices
     if (!prices) return one('止损登记待核对', '这条记录没有可核对的止损字段。', [row.ref])
+    if (prices.stopNeedsReview) return one('止损字段待核对', `${row.displayRef} 请对照开仓原订单核对止损登记。`, [row.ref])
     const quote = prices.quoteStopPoints
     if (field === 'pips' && quote) return one(`${row.displayRef} 的止损点数登记`, 'BTC 报价每变动 1 为 1 点。', [row.ref], [
       fact('登记止损点数', quote.registered == null ? '未登记' : `${quote.registered} 点`),
@@ -120,7 +122,7 @@ function stopRegistrationAnswer(context: AssistantContext, field: StopRegistrati
   const missed = audit?.missed ?? (context.summary.type === 'weekly-trades' ? context.summary.missed : 0)
   const missing = audit?.missing ?? inspected.flatMap(row => {
     const p = row.prices
-    if (!p || hasRequestedStop(p, field)) return []
+    if (!p || p.stopNeedsReview || hasRequestedStop(p, field)) return []
     return [{ displayRef: row.displayRef, brokerStop: p.brokerStopExit !== null }]
   })
   const label = field === 'pips' ? '止损点数' : field === 'initial' ? '初始止损价' : '止损价'
@@ -128,9 +130,12 @@ function stopRegistrationAnswer(context: AssistantContext, field: StopRegistrati
     : `核对当前范围内 ${checked} 笔已平仓交易${missed ? `，${missed} 笔错过机会未计入` : ''}。`
   const basis = field === 'pips' ? '以日志的止损点数栏为准。'
     : field === 'initial' ? '以初始止损价是否填写为准。' : '初始止损价和记录止损价均为空，计为未登记。'
-  if (!missing.length) return one(checked ? `已核对的记录均有登记${label}` : '当前范围没有已平仓交易', source + basis)
+  const conflicts = audit?.conflicts ?? inspected.filter(row => row.prices?.stopNeedsReview).map(row => row.displayRef)
+  if (!missing.length && !conflicts.length) return one(checked ? `已核对的记录均有登记${label}` : '当前范围没有已平仓交易', source + basis)
   const aliases = new Map(context.records.map(row => [row.displayRef, row.ref]))
-  const blocks = one(`${missing.length} 笔未登记${label}`, source + basis).blocks
+  const blocks = one(missing.length ? `${missing.length} 笔未登记${label}` : '止损字段待核对', source + basis).blocks
+  if (conflicts.length) blocks.push({ title: `${conflicts.length} 笔请对照开仓原订单`, text: conflicts.join('、'),
+    evidence: conflicts.flatMap(ref => aliases.has(ref) ? [aliases.get(ref)!] : []) })
   for (const [brokerStop, title] of [
     [true, '券商账单有止损成交'], [false, '账单未见止损成交'],
   ] as const) {
@@ -152,6 +157,8 @@ export function answerAssistantQuestion(context: AssistantContext, plan: Assista
   if (topic.kind === 'repair') {
     const present = evidence.length || context.eligibleCount || context.weeklyReadiness?.rows.length
     if (!present) return one('当前范围没有可编辑的记录', '可以指定交易编号或从记录详情打开补录。')
+    if (topic.intent.field === 'initialStop' && !topic.intent.value) return one('止损价修正待确认',
+      '对照开仓原订单后，预览会列出变更前后的价格和来源。', evidence.map(row => row.ref))
     if (!topic.intent.value) return one('已准备自动补录', '逐笔核对可用证据，预览里会列出可填写的值和出处。', evidence.map(row => row.ref))
     const field = topic.intent.field ? RECORD_REPAIR_LABELS[topic.intent.field] : '需要更新的字段'
     return one('可以直接补录或修正', `打开补录，核对记录和${field}，再预览并保存。`, evidence.map(row => row.ref))

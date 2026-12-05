@@ -158,7 +158,7 @@ export function weeklyAverageAnswer(context: AssistantContext): ReviewAnswer | u
         return `${value.toLocaleString('en-US', { maximumFractionDigits: /报价(?:价差|点)$/.test(unit) && value >= 1 ? 2 : 8 })} ${unit}`
       }
       const basis = metric === 'stop' ? '按券商标记的止损平仓与开仓成交价之差计算，每笔等权。'
-        : metric === 'plannedStop' ? '按登记的入场价与止损价计算，优先使用初始止损价，方向不符或缺价的记录未计入。'
+        : metric === 'plannedStop' ? '按可核对的登记入场价与止损价计算。缺价或止损字段待核对的记录未计入。'
         : metric === 'recordedSize' ? '取 Atlas 仓位栏的登记数量，每笔等权。'
         : metric === 'openedSize' ? '每笔先合计券商开仓成交数量，再按笔平均。'
         : metric === 'riskUsd' ? '取开仓时已确认的计划风险金额。' : ''

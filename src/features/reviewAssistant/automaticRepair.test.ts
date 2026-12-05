@@ -65,6 +65,35 @@ export function testAmbiguousOrdersOrExistingValidPlansAreNotReplaced() {
   assert.equal(plan([existing]).previews.length, 0)
 }
 
+export function testOandaPreviewRepairsBothMirroredFieldsAndKeepsTheBrokerFill() {
+  const fx: Trade = { ...seeded, ref: 'TRD-TEST-366', symbol: 'EURUSD', entry: 1.08561,
+    initialStopLoss: 44, stopLoss: 44, stopLossPips: 4.5,
+    settlement: { ...seeded.settlement!, symbol: 'EURUSD', executions: [
+      { ...seeded.settlement!.executions[0], price: 1.08561 },
+      { ...seeded.settlement!.executions[1], price: 1.08608 },
+    ] } }
+  const evidence = [{ ...orders[0], symbol: 'EURUSD', price: 1.08561, attachedStopPrice: 1.08606 }]
+  const pending = plan([fx], [fx], [])
+  assert.equal(pending.previews.length, 0)
+  assert.equal(pending.stops[0].plannedDistance, null)
+  assert.equal(pending.stops[0].actualDistance, 4.7)
+  assert.equal(pending.pending[0].acceptsOrderHistory, true)
+  const result = plan([fx], [fx], evidence)
+  const [preview] = result.previews
+  assert.deepEqual(preview.changes, [
+    { label: '初始止损价', before: '44', after: '1.08606', source: 'OANDA 开仓订单 O1' },
+    { label: '记录止损价', before: '44', after: '1.08606', source: 'OANDA 开仓订单 O1' },
+  ])
+  assert.equal(preview.after.settlement, fx.settlement)
+  assert.equal(preview.after.stopLossPips, fx.stopLossPips)
+  assert.equal(preview.after.pnl, fx.pnl)
+  assert.equal(preview.after.rMultiple, fx.rMultiple)
+  assert.equal(fx.initialStopLoss, 44)
+  const wrong = plan([fx], [fx], [{ ...evidence[0], attachedStopPrice: 1.08616 }])
+  assert.equal(wrong.previews.length, 0)
+  assert.match(wrong.pending[0].detail, /核对/)
+}
+
 export function testCompletesLocalFieldsBeforeOfferingSupplementalEvidence() {
   const opening = { ...seeded.settlement!.executions[0], attachedStopPrice: 60300 }
   const incomplete: Trade = { ...seeded, size: 0, openedAt: '2026-12-02', closedAt: null,

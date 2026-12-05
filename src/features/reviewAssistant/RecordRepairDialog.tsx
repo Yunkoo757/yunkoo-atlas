@@ -17,6 +17,7 @@ import {
   type RecordRepairPreview, type RecordRepairRequest,
 } from './recordRepair'
 import { RECORD_REPAIR_LABELS, type RecordRepairField } from './recordRepairIntent'
+import { RepairChangeTable } from './RepairChangeTable'
 
 function allowedFields(trade?: Trade) {
   return (Object.keys(RECORD_REPAIR_LABELS) as RecordRepairField[]).filter(field =>
@@ -125,13 +126,9 @@ export function RecordRepairDialog({ request, returnFocusTo, onClose, onOriginal
     </div>}>
     {saved ? <InlineStatus tone="success" compact title={`${trade?.ref ?? preview?.before.ref} 的${chosenLabel}已保存。`} />
       : preview ? <div className="assistant-preview-body">
-        {preview.changes.map(change => <section className="assistant-preview-field" key={change.label}>
-          <h3>{change.label}</h3>
-          <dl className="assistant-facts">
-            <div><dt>原值</dt><dd>{masked && change.label === '登记仓位' ? '••••' : change.before}</dd></div>
-            <div><dt>保存后</dt><dd>{masked && change.label === '登记仓位' ? '••••' : change.after}</dd></div>
-          </dl>
-        </section>)}
+        <div className="assistant-repair-record">
+          <RepairChangeTable label={preview.before.ref + ' 变更'} changes={preview.changes} masked={masked} />
+        </div>
         {preview.changesReview && <InlineStatus compact title="确认后，这条记录将回到待复盘。" />}
       </div> : unavailable ? <InlineStatus tone="warning" compact title="记录已移动或资料库已切换，请重新打开补录。" />
         : <form id={formId} className="assistant-repair-form" onSubmit={event => { event.preventDefault(); showPreview() }}>

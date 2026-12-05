@@ -94,6 +94,7 @@ try {
   }
   const openTrade = async ref => {
     await page.evaluate(ref => { location.hash = '#/trade/' + ref }, ref)
+    await page.waitForFunction(ref => location.hash === '#/trade/' + ref, ref)
     await page.locator('[aria-label="复盘正文"][contenteditable]').waitFor()
   }
   const readback = () => page.evaluate(() => window.journalBridge.loadSnapshot())
@@ -104,7 +105,7 @@ try {
   await openAssistant()
   const plan = page.getByRole('region', { name: 'Agent 执行计划' })
   await plan.getByText('3 项已拦截', { exact: true }).waitFor()
-  assert.equal(await plan.locator('input:disabled:not(:checked)').count(), 3)
+  assert.equal(await plan.locator('[role="checkbox"][disabled][aria-checked="false"]').count(), 3)
   assert.equal(await plan.getByText(/旧版模型正文，不得保存/).count(), 0)
   await capture('旧对话写入保护')
   await plan.getByRole('button', { name: '执行已选 1 项' }).click()

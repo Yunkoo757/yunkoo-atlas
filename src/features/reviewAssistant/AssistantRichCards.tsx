@@ -3,6 +3,7 @@ import { BarChart3, CheckCircle2, ExternalLink, ListChecks, RotateCcw } from 'lu
 import { Button } from '@/components/ui/Button'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { InlineStatus } from '@/components/ui/InlineStatus'
+import { SelectionBox } from '@/components/ui/SelectionBox'
 import { ICON_SM } from '@/icons/iconSize'
 import { fmtMoney, fmtR } from '@/lib/format'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
@@ -195,18 +196,19 @@ export function AssistantActionPlanCard({
 
           return (
             <li key={item.id} className="assistant-plan-item">
-              <label className="assistant-plan-item-head">
-                <input
-                  type="checkbox"
+              <header className="assistant-plan-item-head">
+                <SelectionBox
                   checked={checked}
                   disabled={disabled || blocked}
-                  onChange={() => toggleItem(item.id)}
+                  label={item.title}
+                  alwaysVisible
+                  onToggle={() => toggleItem(item.id)}
                 />
                 <span className="assistant-plan-item-title">{item.title}</span>
                 <span className="assistant-plan-badge" data-risk={isTrash ? 'trash' : item.risk}>
                   {riskLabel}
                 </span>
-              </label>
+              </header>
               {!blocked && <p className="assistant-plan-item-summary">{item.summary}</p>}
               {!blocked && diffBody && (compactCollapse || item.diffs.length > 2 ? (
                 <details className="assistant-plan-details">

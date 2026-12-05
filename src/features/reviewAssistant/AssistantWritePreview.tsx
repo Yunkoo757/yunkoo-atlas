@@ -38,7 +38,7 @@ export function AssistantWritePreview({ preview, onClose, onFinish, returnFocusT
       setBusy(null)
     }
   }
-  return <ModalShell size="default" title={saved ? '已追加复盘行动' : '预览复盘写入'} description={destination}
+  return <ModalShell size="default" title={saved ? '已追加复盘行动' : '预览下周行动'} description={destination}
     returnFocusTo={returnFocusTo} busy={Boolean(busy)} onClose={saved ? onFinish : onClose}
     footer={<div className="assistant-preview-footer">
       {error && <InlineStatus tone="error" compact title={error} />}
@@ -71,7 +71,11 @@ function FieldChange({ title, before, addition, repeated }: {
 }) {
   return <section className="assistant-preview-field">
     <h3>{title}</h3>
-    {before && <p>{before}</p>}
-    {repeated ? <p>已有这段内容。</p> : <p className="assistant-preview-addition">{addition}</p>}
+    {before && <div className="assistant-preview-text">
+      <span>当前内容</span><p>{before}</p>
+    </div>}
+    {repeated ? <p>已包含这段内容。</p> : <div className="assistant-preview-text assistant-preview-addition">
+      <span>本次追加</span><p>{addition}</p>
+    </div>}
   </section>
 }
