@@ -60,10 +60,12 @@ export function fsyncDirectorySync(directory: string): boolean {
 export function writeFileAtomicallySync(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
-  encoding?: BufferEncoding,
+  encodingOrOptions?: BufferEncoding | { encoding?: BufferEncoding; mode: number },
   beforeReplace?: (temporaryPath: string) => void,
   afterReplace?: (targetPath: string) => void,
 ): boolean {
+  const options = typeof encodingOrOptions === 'string'
+    ? { encoding: encodingOrOptions, mode: undefined } : encodingOrOptions
   const directory = path.dirname(filePath)
   fs.mkdirSync(directory, { recursive: true })
   const temporaryPath = path.join(
@@ -73,9 +75,9 @@ export function writeFileAtomicallySync(
   let descriptor: number | null = null
 
   try {
-    descriptor = fs.openSync(temporaryPath, 'wx')
+    descriptor = fs.openSync(temporaryPath, 'wx', options?.mode)
     if (typeof data === 'string') {
-      fs.writeFileSync(descriptor, data, encoding ?? 'utf8')
+      fs.writeFileSync(descriptor, data, options?.encoding ?? 'utf8')
     } else {
       fs.writeFileSync(descriptor, data)
     }

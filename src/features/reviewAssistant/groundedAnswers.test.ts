@@ -51,6 +51,14 @@ export function testAnswersFactsWithTradeEvidenceAndLeavesInterpretationToModel(
     '计划止损方向待核对')
 }
 
+export function testNavigationQuestionReadsTheRegisteredStrategyLocally() {
+  const recorded = { ...context, records: context.records.map(row => ({ ...row, strategyName: '导航4' })) }
+  const answer = answerGroundedQuestion(recorded, '这单是导航几', 'TRD-368')
+  assert.deepEqual(answer?.blocks[0]?.facts?.map(fact => fact.value), ['导航4'])
+  assert.deepEqual(answer?.blocks[0]?.evidence, ['E1'])
+  assert.equal(answerGroundedQuestion(recorded, '为什么这单是导航4？', 'TRD-368'), undefined)
+}
+
 export function testWeekQuestionsUsePeriodEvenAfterOpeningATrade() {
   const answer = answerGroundedQuestion(context, '本周净盈亏和平均 R 是多少？', 'TRD-368')
   assert.equal(answer?.blocks[0]?.title, '交易结果')

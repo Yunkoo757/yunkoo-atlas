@@ -187,7 +187,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
       ? context ? `当前筛选 · ${context.eligibleCount} ${scope.mode === 'cases' ? '个案例' : '条记录'}` : '正在读取当前筛选'
       : scopeTrade ? `${scopeTrade.ref} · ${scopeTrade.tradeKind === 'case' ? '案例' : '交易'}` : '当前记录已不可用'
   const isWaiting = status?.kind === 'waiting'
-  const canThink = Boolean(api && settings?.configured && settings.encryptionAvailable)
+  const canThink = Boolean(api && settings?.configured)
   const canAsk = Boolean(context)
   const openSettings = () => { onClose(); navigate(REVIEW_ASSISTANT_SETTINGS_PATH) }
   const clearTransient = () => { setEvidence(null); setDraftOpen(false); setRepair(null); setPreviewError(''); setSendError(''); setAutofillError('') }
@@ -234,7 +234,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase }: {
       const readinessFilter = topic.kind === 'diagnosis' ? 'all' : topic.kind === 'readiness' ? topic.filter : undefined
       const local = answerAssistantQuestion(requestContext, plan, canThink)
       if (!local && !canThink) {
-        setSendError(settingsError || (settings?.configured ? '当前系统安全存储暂不可用。' : '连接 DeepSeek 后可以分析这类问题。'))
+        setSendError(settingsError || '连接 DeepSeek 后可以分析这类问题。')
         return
       }
       const subScope = [...plan.facets.strategyIds.map(id => strategyNames.get(id) ?? id), ...plan.facets.sessions]

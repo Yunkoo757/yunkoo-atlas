@@ -13,7 +13,6 @@ import './ReviewAssistantSettingsPanel.css'
 
 export function ReviewAssistantSettingsPanel() {
   const api = getJournalBridge()?.reviewAssistant
-  const [loaded, setLoaded] = useState(false)
   const [settings, setSettings] = useState<ReviewAssistantSettings | null>(null)
   const [model, setModel] = useState(DEFAULT_DEEPSEEK_MODEL)
   const [key, setKey] = useState('')
@@ -38,7 +37,7 @@ export function ReviewAssistantSettingsPanel() {
       else setFeedback({ text: result.error, error: true })
     }).catch(() => {
       if (!cancelled) setFeedback({ text: '无法读取复盘助手设置。', error: true })
-    }).finally(() => { if (!cancelled) setLoaded(true) })
+    })
     return () => { cancelled = true }
   }, [api])
 
@@ -59,6 +58,8 @@ export function ReviewAssistantSettingsPanel() {
         setFeedback({ text: '设置已保存。', error: false })
       } else {
         const result = await api.test()
+        const latest = await api.getSettings().catch(() => null)
+        if (latest?.ok) accept(latest.value)
         if (!result.ok) throw new Error(result.error)
         setFeedback({ text: `连接成功，${result.value.model} 可用。`, error: false })
       }
@@ -86,7 +87,7 @@ export function ReviewAssistantSettingsPanel() {
             API 密钥
             <input type="password" autoComplete="new-password" spellCheck={false} maxLength={256} value={key}
               placeholder={settings?.configured ? '已保存 · 输入新密钥可替换' : '输入 DeepSeek API 密钥'}
-              disabled={!settings?.encryptionAvailable || Boolean(busy) || remove}
+              disabled={!settings || Boolean(busy) || remove}
               onChange={event => setKey(event.target.value)} />
           </label>
           {settings?.configured && (
@@ -97,8 +98,8 @@ export function ReviewAssistantSettingsPanel() {
             </label>
           )}
           <p className="assistant-settings-description">
-            {loaded && settings && !settings.encryptionAvailable ? '当前系统安全存储不可用。' :
-              '密钥由系统加密保存在当前设备。只有主动使用 DeepSeek 时才发送当前诊断的摘要。'}
+            {settings?.needsMigration ? '旧密钥会在下次调用时迁移。也可以输入密钥并直接保存到本机。' :
+              '密钥以明文保存在当前用户的 Atlas 本机配置中。'}
           </p>
           {feedback && <InlineStatus tone={feedback.error ? 'error' : 'success'} title={feedback.text} compact />}
           <div className="assistant-settings-actions">

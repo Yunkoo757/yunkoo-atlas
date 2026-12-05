@@ -21,7 +21,7 @@ export const REVIEW_ASSISTANT_CHANNELS = {
 export interface ReviewAssistantSettings {
   model: string
   configured: boolean
-  encryptionAvailable: boolean
+  needsMigration: boolean
   prompts: ReviewAssistantPrompts
 }
 

@@ -49,7 +49,7 @@ export function requestedJournalFields(question: string): ReviewJournalField[] {
     ['gross', /扣费前|扣佣前|毛盈亏|毛利润/], ['financing', /隔夜利息|隔夜费|融资费用/],
     ['recordedPnl', /(?:原币|登记|记录)(?:的)?(?:净)?盈亏/],
     ['recordedRisk', /(?:登记|未确认)(?:的)?计划风险/],
-    ['strategy', /(?:登记|绑定|哪|什么|的)策略|策略(?:是什么|呢|是哪个)/],
+    ['strategy', /(?:登记|绑定|哪(?:个|种)?|什么|的)策略|策略(?:是什么|呢|是哪个)|导航\s*(?:是)?\s*(?:第)?几|(?:哪个|哪种|第几)\s*导航/],
     ['session', /(?:登记|哪个|什么|的)时段|(?:交易)?时段(?:是什么|呢|是哪个)/],
   ]
   const fields = specs.filter(([, pattern]) => pattern.test(question)).map(([field]) => field)
