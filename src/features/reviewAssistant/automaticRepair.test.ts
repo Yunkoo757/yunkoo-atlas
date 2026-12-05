@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import type { Trade } from '@/data/trades'
-import { readOandaOpeningOrders, readBrokerReports, previewBrokerCorrection } from '@/lib/brokerReconciliation'
+import { readOandaOpeningOrders, readBrokerReport, previewBrokerCorrection } from '@/lib/brokerReconciliation'
+import { makeBrokerReportCsv } from '@/lib/fixtures/brokerReport'
 import { createFullPersistedSnapshotFixture } from '@/storage/fixtures/fullPersistedSnapshot'
 import { snapshotToRuntimeState } from '@/storage/snapshotToRuntimeState'
 import { getStorage } from '@/storage/provider'
@@ -12,10 +13,10 @@ import { buildAssistantContext } from './conversationEvidence'
 import { verifiedAutofill } from './verifiedAutofill'
 import { saveRecordRepairs } from './recordRepair'
 
-const header = '商品代码,买/卖,状态,订单编号,更新时间,已成交数量,成交均价,佣金,止损价,止损价格'
-const opening = 'BTCUSD,卖出,已成交,O1,2026-12-02 12:00:00,0.2,60000,-3,,60300'
 const openTime = '2026-12-02T12:00:00.000Z'
 const closeTime = '2026-12-02T12:01:00.000Z'
+const opening = { '记录类型': '订单历史', '品种': 'BROKER:BTCUSD', '订单编号': 'O1', '状态': '已成交',
+  '时间（UTC）': openTime, '方向': '卖出', '成交数量': '0.2', '成交均价': '60000', '佣金': '-3', '止损价': '60300' }
 const fixture = snapshotToRuntimeState(createFullPersistedSnapshotFixture())
 const seeded: Trade = {
   ...fixture.trades.find(trade => trade.tradeKind === 'live')!,
@@ -29,7 +30,7 @@ const seeded: Trade = {
       { kind: 'close', id: 'D1', at: closeTime, price: 60307, quantity: .2, commission: 3, reason: 'Stop Loss' },
     ] },
 }
-const orders = readOandaOpeningOrders([header, opening].join('\n'))
+const orders = readOandaOpeningOrders(makeBrokerReportCsv([opening]))
 function plan(trades: Trade[], active = trades, evidence = orders, field: RecordRepairField | 'all' = 'initialStop') {
   return planAutomaticRepair({ request: { librarySession: 93, rows: active.map(trade => ({ id: trade.id, gaps: [] })),
     ...(field === 'all' ? {} : { intent: { field, targetText: '' } }) },
@@ -51,13 +52,13 @@ export function testUsesAttachedOpeningOrderPriceInsteadOfStopFillOrTriggerColum
   assert.deepEqual(local.pending.find(gap => gap.field === '初始止损价')?.refs, ['TRD-1'])
   assert.deepEqual(local.stops[0], { ref: 'TRD-1', initial: null, proposed: null, needsEvidence: true, actual: 60307, hasClose: true,
     plannedDistance: null, actualDistance: 307, unit: '点' })
-  assert.equal(readOandaOpeningOrders([header, opening.replace(',,60300', ',60295,')].join('\n')).length, 0)
+  assert.equal(readOandaOpeningOrders(makeBrokerReportCsv([{ ...opening, '止损价': '', '触发价': '60295' }])).length, 0)
 }
 
 export function testAmbiguousOrdersOrExistingValidPlansAreNotReplaced() {
   const wrongTime = { ...orders[0], at: closeTime }
   assert.match(plan([seeded], [seeded], [wrongTime]).pending.find(gap => gap.field === '初始止损价')?.detail ?? '', /不匹配/)
-  assert.deepEqual(readOandaOpeningOrders([header, opening, opening].join('\n')), [])
+  assert.deepEqual(readOandaOpeningOrders(makeBrokerReportCsv([opening, opening])), [])
   const duplicatedTrade = { ...seeded, id: 'other', ref: 'TRD-2' }
   assert.equal(plan([seeded, duplicatedTrade]).previews.length, 0)
   const existing = { ...seeded, initialStopLoss: 60100, stopLoss: 60100 }
@@ -154,12 +155,12 @@ export function testBtcAutofillKeepsQuotePointsAndActualExecutionSeparate() {
 }
 
 export function testNormalReconciliationPreservesOpeningStopEvidenceForLaterUse() {
-  const deals = [
-    '商品代码,Deal ID,获利,单位,时间,买/卖,价格,原因,融资',
-    'BTCUSD,D1,-61.40,0.2,2026-12-02T12:01:00.000Z,sell,60307,Stop Loss,0',
-  ].join('\n')
-  const close = 'BTCUSD,买入,已成交,O2,2026-12-02 12:01:00,0.2,60307,-3,,'
-  const report = readBrokerReports([[header, opening, close].join('\n'), deals])
+  const closing = { ...opening, '订单编号': 'O2', '时间（UTC）': closeTime, '方向': '买入', '成交均价': '60307', '止损价': '' }
+  const deal = { '记录类型': '仓位历史', '品种': 'BTCUSD', '成交编号': 'D1', '时间（UTC）': closeTime,
+    '已实现盈亏': '-61.40', '平仓数量': '0.2', '平仓价': '60307', '平仓方向': '卖出', '平仓原因': '止损' }
+  const csv = makeBrokerReportCsv([opening, closing, deal])
+  const report = readBrokerReport(csv)
+  assert.deepEqual(readOandaOpeningOrders(csv), orders)
   assert.equal(report.results[0]?.settlement.executions[0].attachedStopPrice, 60300)
   const evidence = report.results[0]
   const preview = previewBrokerCorrection(seeded, evidence, 6)

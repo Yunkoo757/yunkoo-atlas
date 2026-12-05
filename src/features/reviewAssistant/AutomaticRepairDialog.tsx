@@ -39,17 +39,17 @@ export function AutomaticRepairDialog({ request, history, onHistory, onClose, re
   const historyGap = result.pending.find(gap => gap.acceptsOrderHistory)
   const readFile = async (files: File[]) => {
     if (operation.current || !sessionValid || !historyGap || !files.length) return
-    if (files.length !== 1) { setSourceError('请选择一份 OANDA 订单历史 CSV。'); return }
+    if (files.length !== 1) { setSourceError('请选择一份 OANDA 合并 CSV。'); return }
     operation.current = true
     setBusy('reading')
     setSourceError('')
     try {
       const [file] = files
       const orders = readOandaOpeningOrders(await file.text())
-      if (!orders.length) throw new Error('这份订单历史没有可核对的开仓止损价格。')
+      if (!orders.length) throw new Error('报表的订单历史中没有可核对的开仓止损价格。')
       onHistory(orders)
     } catch (cause) {
-      setSourceError(userFacingErrorMessage(cause, '无法读取这份 OANDA 订单历史。'))
+      setSourceError(userFacingErrorMessage(cause, '无法读取这份 OANDA 合并 CSV。'))
     } finally {
       setBusy(null)
       operation.current = false
@@ -144,7 +144,7 @@ export function AutomaticRepairDialog({ request, history, onHistory, onClose, re
                   void readFile(files)
                 }} />
                 <Button variant="bordered" size="sm" disabled={Boolean(busy)} onClick={() => chooser.current?.click()}>
-                  {busy === 'reading' ? '正在读取订单历史' : '补充 OANDA 订单历史'}
+                  {busy === 'reading' ? '正在读取报表' : '补充 OANDA 合并 CSV'}
                 </Button>
                 {sourceError && <InlineStatus compact tone="error" title={sourceError} />}
               </div>}

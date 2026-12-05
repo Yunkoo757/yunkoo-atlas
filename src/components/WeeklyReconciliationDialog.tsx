@@ -9,15 +9,15 @@ import { STATUS_META, type Trade, type TradeSettlement } from '@/data/trades'
 import { DisclosureIcon } from '@/icons/StateIcons'
 import { ICON_2XL, ICON_SM } from '@/icons/iconSize'
 import {
-  appendBrokerReportFiles, hasCompleteBrokerOpening, previewBrokerCorrection, reconcileBrokerWeek,
-  type BrokerCorrectionField, type BrokerReportSelection, type BrokerWeekScope, type OandaReportKind,
+  hasCompleteBrokerOpening, previewBrokerCorrection, readBrokerReport, reconcileBrokerWeek,
+  type BrokerCorrectionField, type BrokerReport, type BrokerWeekScope,
 } from '@/lib/brokerReconciliation'
 import { formatTradeCashPnl } from '@/lib/cashCurrency'
 import { commitBrokerReconciliation } from '@/lib/commitBrokerReconciliation'
 import {
   prepareBrokerReconciliationPlan, type BrokerReconciliationSelection, type PlannedBrokerTrade,
 } from '@/lib/brokerReconciliationPlan'
-import { fmtDateTime, fmtFullDateTime, fmtMoney, fmtR } from '@/lib/format'
+import { fmtDateTime, fmtFullDateTime, fmtMoney, fmtPrice, fmtR } from '@/lib/format'
 import { toMoneyCents } from '@/lib/money'
 import { closedTradingDayKey } from '@/lib/riskBudget'
 import { isExecutedClosed } from '@/lib/tradeStatus'
@@ -33,8 +33,6 @@ interface WeeklyReconciliationProps {
 }
 
 const sourceLabel: Record<TradeSettlement['source'], string> = { oanda: 'OANDA', ctrader: 'cTrader' }
-const oandaFileLabel: Record<OandaReportKind, string> = { 'oanda-deals': '已平仓交易', 'oanda-orders': '订单历史' }
-const emptyFiles: BrokerReportSelection = { files: [], missingOanda: null, report: null }
 const empty = '—'
 const fieldLabel: Record<BrokerCorrectionField, string> = {
   pnl: '净盈亏', commission: '开平仓佣金', openedAt: '开仓时间', closedAt: '平仓时间', rMultiple: 'R 倍数',
@@ -145,11 +143,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const riskPolicies = useStore(state => state.riskPolicyVersions)
   const masked = useStore(state => state.display.privacyMode)
   const symbolIcons = useStore(state => state.symbolIcons)
-  const [reports, setReports] = useState(emptyFiles)
-  const { report, missingOanda } = reports
-  const selectedOanda = missingOanda && reports.files.find(file => file.kind === (
-    missingOanda === 'oanda-deals' ? 'oanda-orders' : 'oanda-deals'
-  ))
+  const [report, setReport] = useState<BrokerReport | null>(null)
   const [selection, setSelection] = useState<Record<string, string>>({})
   const [newStrategies, setNewStrategies] = useState<Record<string, string>>({})
   const [issue, setIssue] = useState('')
@@ -203,8 +197,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const linked = new Set(rows.map(row => row.trade?.id))
   const localOnly = report ? trades.filter(trade => {
     if (trade.tradeKind !== 'live' || trade.liveStageId !== scope.stageId || trade.deletedAt ||
-      !isExecutedClosed(trade.status) || !trade.settlement || linked.has(trade.id) ||
-      !report.sources?.includes(trade.settlement.source)) return false
+      !isExecutedClosed(trade.status) || trade.settlement?.source !== 'oanda' || linked.has(trade.id)) return false
     const day = closedTradingDayKey(trade, scope.startHour)
     return day !== null && day >= scope.weekStart && day <= scope.weekEnd
   }) : []
@@ -213,12 +206,15 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
 
   const load = async (files: File[]) => {
     if (!files.length || working.current) return
+    if (files.length !== 1) {
+      setIssue('每次请选择一份 OANDA 合并 CSV。')
+      return
+    }
     working.current = true
     setActivity('reading')
     setIssue('')
     try {
-      const contents = await Promise.all(files.map(async file => ({ name: file.name, text: await file.text() })))
-      setReports(appendBrokerReportFiles(reports.files, contents))
+      setReport(readBrokerReport(await files[0]!.text()))
       setSelection({})
       setNewStrategies({})
       setReceipt(0)
@@ -229,7 +225,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
 
   const clearReports = () => {
     if (working.current) return
-    setReports(emptyFiles)
+    setReport(null)
     setSelection({})
     setNewStrategies({})
     setIssue('')
@@ -269,11 +265,11 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
                 {selectedCount ? '保存 ' + selectedCount + ' 笔核对结果' : '保存核对结果'}
               </Button>
             : !report && <Button variant="primary" size="lg" disabled={busy} onClick={chooseFiles}>
-                {missingOanda ? '选择' + oandaFileLabel[missingOanda] : '选择报表'}
+                选择 CSV
               </Button>}
         </>
       )}>
-      <input ref={fileInput} type="file" accept=".csv,text/csv" multiple hidden onChange={event => {
+      <input ref={fileInput} type="file" accept=".csv,text/csv" hidden onChange={event => {
         const files = Array.from(event.currentTarget.files ?? [])
         event.currentTarget.value = ''
         void load(files)
@@ -281,22 +277,19 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
       <div className="weekly-reconcile">
         {activity === 'reading' && <InlineStatus tone="progress" title="正在读取账单" />}
         {issue && <InlineStatus tone="error" title={issue} />}
-        {!report && !busy && (missingOanda
-          ? <InlineStatus tone="info" className="weekly-reconcile-drop-guide" title={'还差 OANDA ' + oandaFileLabel[missingOanda]}
-              detail={selectedOanda ? '已保留 ' + selectedOanda.name : undefined}
-              action={<Button type="button" size="sm" variant="ghost" onClick={clearReports}>清空报表</Button>} />
-          : <InlineStatus className="weekly-reconcile-drop-guide"
-              icon={<FileSpreadsheet size={ICON_SM} aria-hidden />} title="将券商报表拖入此窗口"
-              detail="OANDA 的「已平仓交易」和「订单历史」可一起拖入。cTrader 可拖入含净盈利 USD 的结单。" />)}
+        {!report && !busy && <InlineStatus className="weekly-reconcile-drop-guide"
+          icon={<FileSpreadsheet size={ICON_SM} aria-hidden />} title="将 OANDA 合并 CSV 拖入此窗口"
+          detail="文件包含订单历史和仓位历史。" />}
         {report && (
           <>
             <div className="weekly-reconcile-report">
-              <span><FileSpreadsheet size={ICON_SM} aria-hidden />{report.sources?.map(source => sourceLabel[source]).join(' · ')}</span>
+              <span><FileSpreadsheet size={ICON_SM} aria-hidden />OANDA 合并 CSV</span>
               <div className="weekly-reconcile-report-actions">
                 <Button size="sm" variant="ghost" disabled={busy} onClick={clearReports}>清空报表</Button>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={chooseFiles}><FolderOpen size={ICON_SM} aria-hidden />添加或更换报表</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={chooseFiles}><FolderOpen size={ICON_SM} aria-hidden />更换报表</Button>
               </div>
             </div>
+            {report.assumedUsd && <InlineStatus compact tone="info" title="报表未填写币种，金额按 USD 预览。保存前请核对账户结算币种。" />}
             {!!rows.length && (
               <div className="weekly-reconcile-summary" aria-label="本周核对摘要">
                 <dl className="weekly-reconcile-totals">
@@ -366,6 +359,12 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
                                 <span className="weekly-reconcile-pending">{blocked ? '待核实' : '待关联'}</span>}
                             </div>
                             <p className="weekly-reconcile-meta">{sourceLabel[settlement.source]} · 平仓 {closed}</p>
+                            {state === 'unmatched' && !blocked && (
+                              <p className="weekly-reconcile-meta">
+                                数量 {evidence.quantity}{evidence.entry !== null && ' · 开仓价 ' + fmtPrice(evidence.entry)}
+                                {evidence.exit !== null && ' · 平仓均价 ' + fmtPrice(evidence.exit)}
+                              </p>
+                            )}
                           </div>
                           {options.length > 1 && !readOnly && (
                             <Select value={chosen} options={options} disabled={busy} ariaLabel={'核对操作 ' + (ref ?? symbol + ' ' + closed)}

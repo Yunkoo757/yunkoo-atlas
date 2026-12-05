@@ -1,7 +1,8 @@
 import type { Trade } from '@/data/trades'
-import { appendBrokerReportFiles, applyBrokerResult, previewBrokerCorrection, readBrokerReports, reconcileBrokerWeek } from '@/lib/brokerReconciliation'
+import { applyBrokerResult, previewBrokerCorrection, readBrokerReport, readOandaOpeningOrders, reconcileBrokerWeek } from '@/lib/brokerReconciliation'
 import { prepareBrokerReconciliationPlan } from '@/lib/brokerReconciliationPlan'
-import { migrateLegacySettlement } from '@/lib/tradeSettlement'
+import { makeBrokerReportCsv } from '@/lib/fixtures/brokerReport'
+import { isTradeSettlement, migrateLegacySettlement } from '@/lib/tradeSettlement'
 import { prepareTradeClose } from '@/lib/tradeClose'
 import { applyTradeUpsertsToSlice } from '@/lib/tradeUpsert'
 
@@ -18,52 +19,78 @@ const base: Trade = {
   openedAt: '2026-12-02T15:11:27.000Z', closedAt: '2026-12-02T15:22:45.000Z',
 }
 
-const orders = [
-  '商品代码,买/卖,状态,订单编号,更新时间,已成交数量,成交均价,佣金',
-  'EURUSD,卖出,已成交,101,2026-12-02 15:11:27,2.08,1.08577,-5.20',
-  'EURUSD,买入,已成交,102,2026-12-02 15:20:26,0.6,1.08522,-1.50',
-  'EURUSD,买入,已成交,103,2026-12-02 15:22:45,1.48,1.08582,-3.70',
-].join('\n')
-const deals = [
-  '商品代码,买/卖,单位,价格,获利,Deal ID,时间,原因,融资',
-  'EURUSD,sell,0.6,1.08522,33,901,"Wed, 02 Dec 2026 15:20:26 GMT",Market Close,',
-  'EURUSD,sell,1.48,1.08582,-7.4,902,"Wed, 02 Dec 2026 15:22:45 GMT",Market Close,',
-].join('\n')
 const scope = { stageId: 'stage', weekStart: '2026-11-30', weekEnd: '2026-12-06', startHour: 6 }
 
-export function testOandaReportsCanBeSelectedOneAtATimeInEitherOrder() {
-  const files = [{ name: 'deals.csv', text: deals }, { name: 'orders.csv', text: orders }]
-  for (const [first, missing, second] of [[0, 'oanda-orders', 1], [1, 'oanda-deals', 0]] as const) {
-    const waiting = appendBrokerReportFiles([], [files[first]!])
-    assert(waiting.missingOanda === missing && waiting.files[0]?.name === files[first]!.name && waiting.report === null,
-      '先记住选中的报表，并返回具体缺少的类型')
-    const ready = appendBrokerReportFiles(waiting.files, [files[second]!])
-    assert(ready.missingOanda === null && ready.files.length === 2 && ready.report?.results[0]?.settlement.net === 15.2,
-      '第二份到齐后使用同一核对规则')
-  }
-  assert(appendBrokerReportFiles([], files).report?.results.length === 1, '仍支持一次选择两份报表')
+const combinedRows: Record<string, string>[] = [
+  { '记录类型': '仓位历史', '时间（UTC）': '2026-12-02T15:22:45Z', '品种': 'EURUSD', '成交编号': '902',
+    '平仓方向': '卖出', '平仓数量': '1.48', '平仓价': '1.08582', '已实现盈亏': '-7.40', '平仓原因': '止损' },
+  { '记录类型': '订单历史', '时间（UTC）': '2026-12-02T15:22:45.000Z', '品种': 'BROKER:EURUSD', '订单编号': '103',
+    '方向': '买入', '状态': '已成交', '成交数量': '1.48', '成交均价': '1.08582', '佣金': '-3.70' },
+  { '记录类型': '订单历史', '时间（UTC）': '2026-12-02T15:20:26.000Z', '品种': 'BROKER:EURUSD', '订单编号': '102',
+    '方向': '买入', '状态': '已成交', '成交数量': '0.60', '成交均价': '1.08522', '佣金': '-1.50' },
+  { '记录类型': '仓位历史', '时间（UTC）': '2026-12-02T15:20:26.000Z', '品种': 'EURUSD', '成交编号': '901',
+    '平仓方向': '卖出', '平仓数量': '0.6', '平仓价': '1.08522', '已实现盈亏': '33.00', '平仓原因': '市价平仓' },
+  { '记录类型': '订单历史', '时间（UTC）': '2026-12-02T15:11:27.000Z', '品种': 'BROKER:EUR_USD', '订单编号': '101',
+    '方向': '卖出', '状态': '已成交', '成交数量': '2.08', '成交均价': '1.08577', '止损价': '1.088', '佣金': '-5.20' },
+  { '记录类型': '订单历史', '时间（UTC）': '2026-12-02T15:10:00.000Z', '品种': 'BROKER:EURUSD', '订单编号': '100',
+    '方向': '卖出', '状态': '已取消' },
+]
+
+const combinedCsv = makeBrokerReportCsv(combinedRows)
+
+export function testOandaCombinedFileMatchesExistingAndPreservesManualSelection() {
+  const report = readBrokerReport(combinedCsv)
+  const [evidence] = report.results
+  assert(report.assumedUsd && report.results.length === 1 &&
+    !report.unmatched.length && evidence, '合并报表可单独选择，缺失币种时提示 USD 口径')
+  assert(evidence.side === 'short' && evidence.settlement.symbol === 'EURUSD' && evidence.settlement.net === 15.2 &&
+    evidence.settlement.executions.length === 3 && evidence.settlement.executions[0]?.attachedStopPrice === 1.088,
+  '按归一后的品种和 UTC 成交还原方向、分批平仓、初始止损和费用')
+  assert(reconcileBrokerWeek(report.results, [base], scope)[0]?.state === 'changed', '可自动匹配已有实盘')
+  const approximate = { ...base, closedAt: '2026-12-02T15:25:00.000Z', openedAt: '2026-12-02T15:12:00.000Z' }
+  const [manual] = reconcileBrokerWeek(report.results, [approximate], scope)
+  assert(manual?.state === 'unmatched' && manual.trade === null && manual.candidates[0] === approximate,
+    '时间不吻合时保留手选候选，不自动关联')
+  const plan = prepareBrokerReconciliationPlan([{ kind: 'update', trade: approximate, evidence }], {
+    trades: [approximate], stageId: scope.stageId, startHour: scope.startHour, riskPolicies: [],
+  })
+  const after = plan.batches[0]?.records[0]?.after
+  assert(after?.note === approximate.note && after.pnl === 15.2 &&
+    reconcileBrokerWeek(report.results, [after], scope)[0]?.state === 'same', '手选预览保留正文且重复核对不重复入账')
 }
 
-export function testOandaReportReplacementKeepsTheOtherSelection() {
-  const waiting = appendBrokerReportFiles([], [{ name: 'first.csv', text: deals }])
-  const replacement = appendBrokerReportFiles(waiting.files, [{ name: 'replacement.csv', text: deals }])
-  assert(replacement.files[0]?.name === 'replacement.csv' && replacement.missingOanda === 'oanda-orders',
-    '选择同类文件只是更换该类型')
-  try {
-    appendBrokerReportFiles(replacement.files, [{ name: 'wrong.csv', text: 'wrong,columns' }])
-    throw new Error('未拒绝不支持的报表')
-  } catch (error) {
-    assert(error instanceof Error && error.message.includes('无法识别报表') && replacement.files[0]?.name === 'replacement.csv',
-      '无效报表不会丢失前一次的选择')
+export function testOandaCombinedKeepsSourceConflictsPending() {
+  const duplicate = { ...combinedRows[1], '订单编号': '104' }
+  const ambiguous = readBrokerReport(makeBrokerReportCsv([...combinedRows, duplicate]))
+  assert(!ambiguous.results.length && ambiguous.unmatched.some(reason => reason.includes('无法唯一对应')),
+    '同一成交无法唯一关联订单时留作来源待核实')
+  const feeRows = combinedRows.map(row => row['订单编号'] === '103' ? { ...row, '手续费': '-1.00' } : row)
+  const feeReport = readBrokerReport(makeBrokerReportCsv(feeRows))
+  assert(!feeReport.results.length && feeReport.unmatched.some(reason => reason.includes('单列手续费')),
+    '无法明确归入现有结算字段的费用保留待核实')
+}
+
+export function testBrokerFileReadersRequireUnifiedOandaCsv() {
+  const oldHeaders = [
+    '商品代码,买/卖,状态,订单编号,更新时间,已成交数量,成交均价,佣金,止损价格',
+    '商品代码,买/卖,单位,价格,获利,Deal ID,时间,原因,融资',
+    '交易品种,开仓方向,平仓时间 (UTC+8),建仓价,平仓价格,平仓数量,净盈利 USD,余额 USD',
+  ]
+  for (const reader of [readBrokerReport, readOandaOpeningOrders]) {
+    for (const header of oldHeaders) {
+      let message = ''
+      try { reader(header) } catch (error) { message = (error as Error).message }
+      assert(message.includes('OANDA 合并 CSV'), '旧报表在对账和补录入口均被拒绝')
+    }
+    let message = ''
+    try { reader(makeBrokerReportCsv([...combinedRows, { ...combinedRows[0], '账户': 'other' }])) }
+    catch (error) { message = (error as Error).message }
+    assert(message.includes('同一个 OANDA 账户'), '同一份报表不能混入其他账户')
   }
-  const ready = appendBrokerReportFiles(replacement.files, [{ name: 'orders.csv', text: orders }])
-  const reselected = appendBrokerReportFiles(ready.files, [{ name: 'last.csv', text: deals }])
-  assert(reselected.files.some(file => file.name === 'orders.csv') && reselected.report?.results.length === 1,
-    '更换其中一份保留另一份并重新核对')
 }
 
 export function testOandaUsesOpeningCommissionOnceAcrossPartialExits() {
-  const report = readBrokerReports([deals, orders])
+  const report = readBrokerReport(combinedCsv)
   const [evidence] = report.results
   assert(evidence && !report.unmatched.length && report.results.length === 1, '两次平仓归为一笔')
   assert(evidence.settlement.executions.length === 3 && evidence.settlement.commission === 10.4, '开仓佣金只扣一次')
@@ -78,23 +105,16 @@ export function testOandaUsesOpeningCommissionOnceAcrossPartialExits() {
 }
 
 export function testTwoBrokerRowsCannotSilentlyClaimTheSameTrade() {
-  const report = readBrokerReports([deals, orders])
+  const report = readBrokerReport(combinedCsv)
   const [evidence] = report.results
   assert(evidence, '测试来源有效')
   const rows = reconcileBrokerWeek([evidence, { ...evidence, id: 'other' }], [base], scope)
   assert(rows.every(row => row.state === 'unmatched'), '多个候选应等待人工核验')
 }
 
-export function testCTraderNetIsAlreadyNetAndTimeUsesExportedOffset() {
-  const raw = [
-    '交易', '交易品种,开仓方向,平仓时间 (UTC+8),建仓价,平仓价格,平仓数量,净盈利 USD,余额 USD',
-    'EURUSD,卖出,02 12 月 2026 23:22:45.000,1.08577,1.08582,2.08 手,15.20,1000',
-    ',,,,,,15.20,', '概览', '已实现盈亏', '15.20',
-  ].join('\n')
-  const [evidence] = readBrokerReports([raw]).results
-  assert(evidence?.settlement.net === 15.2 && evidence.settlement.commission === null, '净额直读，缺少费用保留为缺失')
-  assert(evidence.closedAt === '2026-12-02T15:22:45.000Z' && evidence.openedAt === null, '保留绝对时间且不造开仓日期')
-  assert(reconcileBrokerWeek([evidence], [base], scope)[0]?.trade?.id === base.id, '可关联已有交易')
+export function testStoredCTraderSettlementsStayReadable() {
+  assert(isTradeSettlement({ source: 'ctrader', currency: 'USD', symbol: 'EURUSD', net: 15.2,
+    gross: null, commission: null, executions: [] }), '已落盘的旧结算可继续读取')
 }
 
 export function testLegacyBrokerBlockMovesOnlyWhenTheAmountsAgree() {
@@ -112,7 +132,7 @@ export function testLegacyBrokerBlockMovesOnlyWhenTheAmountsAgree() {
 
 export function testBrokerAndManualCloseUseTheSameFrozenOpeningRisk() {
   const trade = { ...base, openingRisk: { amountUsd: 50, confirmedAt: base.openedAt } }
-  const verified = readBrokerReports([deals, orders]).results[0]!
+  const verified = readBrokerReport(combinedCsv).results[0]!
   const reconciled = applyBrokerResult(trade, verified, 6)
   const manual = prepareTradeClose(trade, {
     outcome: 'win', resultMode: 'pnl', pnl: 15.2, rMultiple: null, closedAt: '2026-12-02',
@@ -121,7 +141,7 @@ export function testBrokerAndManualCloseUseTheSameFrozenOpeningRisk() {
 }
 
 export function testBrokerPreviewShowsTheSameChangesTheSaveWillApply() {
-  const evidence = readBrokerReports([deals, orders]).results[0]!
+  const evidence = readBrokerReport(combinedCsv).results[0]!
   const verified = applyBrokerResult(base, evidence, 6)
   const current: Trade = {
     ...verified, pnl: 14.2, rMultiple: 0.28, resultSource: 'imported',
@@ -140,14 +160,17 @@ export function testBrokerPreviewShowsTheSameChangesTheSaveWillApply() {
     preview.after.reviewStatus === saved.reviewStatus && saved.note === current.note, '保存和预览使用相同的结果与复盘规则')
 }
 
-const secondOrders = [
-  'EURUSD,卖出,已成交,104,2026-12-02 15:40:00,0.5,1.086,-1',
-  'EURUSD,买入,已成交,105,2026-12-02 15:50:00,0.5,1.0862,-1',
-].join('\n')
-const secondDeal = 'EURUSD,sell,0.5,1.0862,-6,903,"Wed, 02 Dec 2026 15:50:00 GMT",Stop Loss,'
+const secondRows: Record<string, string>[] = [
+  { '记录类型': '订单历史', '品种': 'EURUSD', '订单编号': '104', '方向': '卖出', '状态': '已成交',
+    '时间（UTC）': '2026-12-02T15:40:00Z', '成交数量': '0.5', '成交均价': '1.086', '佣金': '-1' },
+  { '记录类型': '订单历史', '品种': 'EURUSD', '订单编号': '105', '方向': '买入', '状态': '已成交',
+    '时间（UTC）': '2026-12-02T15:50:00Z', '成交数量': '0.5', '成交均价': '1.0862', '佣金': '-1' },
+  { '记录类型': '仓位历史', '品种': 'EURUSD', '成交编号': '903', '时间（UTC）': '2026-12-02T15:50:00Z',
+    '平仓方向': '卖出', '平仓数量': '0.5', '平仓价': '1.0862', '已实现盈亏': '-6', '平仓原因': '止损' },
+]
 
 function independentResults() {
-  const report = readBrokerReports([deals + '\n' + secondDeal, orders + '\n' + secondOrders])
+  const report = readBrokerReport(makeBrokerReportCsv([...combinedRows, ...secondRows]))
   const [first, second] = report.results
   assert(first && second && !report.unmatched.length, '一笔分批平仓和另一笔独立开仓')
   const combined: Trade = {
@@ -204,8 +227,7 @@ export function testMissingFillAndPartialStatementRemainDistinct() {
 }
 
 export function testOandaOverlappingOpensStillRequireManualEvidence() {
-  const ambiguousOrders = orders.replace('15:11:27', '15:10:27') + '\n' +
-    secondOrders.replace('15:40:00', '15:11:27')
-  const report = readBrokerReports([deals + '\n' + secondDeal, ambiguousOrders])
+  const overlapping = secondRows.map(row => row['订单编号'] === '104' ? { ...row, '时间（UTC）': '2026-12-02T15:12:00Z' } : row)
+  const report = readBrokerReport(makeBrokerReportCsv([...combinedRows, ...overlapping]))
   assert(report.results.length === 0 && report.unmatched.length > 0, '无法区分重叠开仓时不得按推测拆分')
 }

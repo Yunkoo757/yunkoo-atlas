@@ -8,7 +8,6 @@ import { isExecutedClosed } from '@/lib/tradeStatus'
 import { brokerSymbolKey, isTradeSettlement, migrateLegacySettlement, tradeExecutionLabel } from '@/lib/tradeSettlement'
 import { projectTradeUpsert } from '@/lib/tradeUpsert'
 import { resultRFromOpeningRisk } from '@/lib/openingRisk'
-import { isCalendarDay } from '@/lib/calendarDay'
 
 export interface BrokerResult {
   id: string
@@ -24,7 +23,7 @@ export interface BrokerResult {
 export interface BrokerReport {
   results: BrokerResult[]
   unmatched: string[]
-  sources?: TradeSettlement['source'][]
+  assumedUsd?: boolean
 }
 
 export interface BrokerWeekScope {
@@ -43,16 +42,6 @@ export type ReconciliationRow =
   | (SingleBrokerRow<'unmatched', null> & { blocked?: boolean })
   | { state: 'split'; trade: Trade; parts: BrokerResult[] }
 
-export type OandaReportKind = 'oanda-deals' | 'oanda-orders'
-type FileTable = { kind: 'ctrader' | OandaReportKind; table: CsvParseResult }
-type SelectedBrokerFile = FileTable & { name: string }
-
-export interface BrokerReportSelection {
-  files: readonly SelectedBrokerFile[]
-  missingOanda: OandaReportKind | null
-  report: BrokerReport | null
-}
-
 function numberOf(value: string | undefined): number | null {
   const text = value?.trim().replace(/[\u00a0\u202f ]/g, '')
   if (!text || !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return null
@@ -66,60 +55,24 @@ function usdCell(value: string | undefined): number | null {
   return toMoneyCents(money) / 100 === money ? money : null
 }
 
-function csvObjects(table: CsvParseResult) {
+function csvObjects(table: CsvParseResult): CsvRecord[] {
   return table.rows.map(row => Object.fromEntries(table.headers.map((header, index) => [header, row[index] ?? ''])))
 }
 
-function identifyReport(text: string): FileTable {
-  const cleaned = text.replace(/^\uFEFF/, '')
-  const statementHeader = cleaned.split(/\r?\n/).findIndex(line => line.includes('平仓时间') && line.includes('净盈利 USD'))
-  if (statementHeader >= 0) {
-    const section = cleaned.split(/\r?\n/).slice(statementHeader).join('\n').split(/^\s*概览\s*$/m)[0]!
-    return { kind: 'ctrader', table: parseCsv(section) }
-  }
-  const table = parseCsv(cleaned)
-  const has = (...headers: string[]) => headers.every(header => table.headers.includes(header))
-  if (has('商品代码', 'Deal ID', '获利', '单位', '时间', '买/卖', '价格')) return { kind: 'oanda-deals', table }
-  if (has('商品代码', '订单编号', '成交均价', '已成交数量', '佣金', '更新时间', '买/卖', '状态')) {
-    return { kind: 'oanda-orders', table }
-  }
-  throw new Error('无法识别报表。请选择 OANDA 订单历史及已平仓交易，或 cTrader 的 USD 结单。')
-}
+const combinedColumns = ['记录类型', '券商', '账户', '时间（UTC）', '品种', '订单编号', '方向', '状态', '成交数量',
+  '成交均价', '止损价', '佣金', '成交编号', '平仓方向', '平仓数量', '平仓价', '已实现盈亏']
 
-function statementInstant(text: string, offset: string): string | null {
-  const match = /^(\d{1,2})\s+(\d{1,2})\s*月\s+(\d{4})\s+(\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?$/.exec(text.trim())
-  if (!match) return null
-  const [, day, month, year, time, fraction] = match
-  const date = `${year}-${month!.padStart(2, '0')}-${day!.padStart(2, '0')}`
-  if (!isCalendarDay(date)) return null
-  const stamp = new Date(`${date}T${time}.${(fraction ?? '').padEnd(3, '0')}${offset}`)
-  return Number.isNaN(stamp.getTime()) ? null : stamp.toISOString()
-}
-
-function parseCTrader(table: CsvParseResult): BrokerReport {
-  const timeHeader = table.headers.find(value => value.startsWith('平仓时间'))
-  const match = timeHeader?.match(/UTC([+-])(\d{1,2})(?::([0-5]\d))?/)
-  if (!match) throw new Error('cTrader 结单缺少平仓时区。请使用带 UTC 偏移的原始导出。')
-  const offset = `${match[1]}${match[2]!.padStart(2, '0')}:${match[3] ?? '00'}`
-  const results: BrokerResult[] = []
-  const unmatched: string[] = []
-  for (const [index, row] of csvObjects(table).entries()) {
-    if (!row['交易品种']) continue
-    const net = usdCell(row['净盈利 USD'])
-    const closedAt = statementInstant(row[timeHeader!] ?? '', offset)
-    const quantity = numberOf(row['平仓数量']?.replace(/手$/, ''))
-    const side = row['开仓方向'] === '买入' ? 'long' : row['开仓方向'] === '卖出' ? 'short' : null
-    if (net === null || closedAt === null || quantity === null || quantity <= 0 || !side) {
-      unmatched.push(`cTrader 第 ${index + 1} 条记录缺少可核对的平仓信息`)
-      continue
-    }
-    results.push({
-      id: `ctrader:${index}:${closedAt}`, closedAt, openedAt: null, quantity, side,
-      entry: numberOf(row['建仓价']), exit: numberOf(row['平仓价格']),
-      settlement: { source: 'ctrader', symbol: row['交易品种'], currency: 'USD', net, gross: null, commission: null, executions: [] },
-    })
+function readCombinedRows(text: string): CsvRecord[] {
+  const table = parseCsv(text.replace(/^\uFEFF/, ''))
+  if (!combinedColumns.every(column => table.headers.includes(column))) {
+    throw new Error('无法识别报表。请选择包含订单历史和仓位历史的 OANDA 合并 CSV。')
   }
-  return { results, unmatched }
+  const rows = csvObjects(table)
+  const account = rows[0]?.['账户']?.trim()
+  if (rows.length && (!account || rows.some(row => row['券商']?.trim().toUpperCase() !== 'OANDA' || row['账户']?.trim() !== account))) {
+    throw new Error('请选择同一个 OANDA 账户的合并 CSV。')
+  }
+  return rows
 }
 
 interface OandaOrder extends TradeExecution {
@@ -136,80 +89,77 @@ interface OandaDeal extends TradeExecution {
   financing: number | null
 }
 
-function parseOandaOrders(table: CsvParseResult, unmatched: string[]): OandaOrder[] {
+type CsvRecord = Record<string, string>
+
+function parseOandaOrders(rows: readonly CsvRecord[], unmatched: string[]): OandaOrder[] {
   const orders: OandaOrder[] = []
   const ids = new Set<string>()
   const seen = new Set<string>()
   const duplicates = new Set<string>()
-  for (const row of csvObjects(table)) {
-    if (row['状态'] !== '已成交') continue
+  for (const row of rows) {
+    if (row['记录类型'] !== '订单历史' || row['状态'] !== '已成交') continue
     const id = row['订单编号'] ?? ''
     if (seen.has(id)) duplicates.add(id)
     seen.add(id)
-    const quantity = numberOf(row['已成交数量'])
+    const symbol = brokerSymbolKey(row['品种'] ?? '')
+    const quantity = numberOf(row['成交数量'])
     const price = numberOf(row['成交均价'])
-    const signedSide = row['买/卖'] === '买入' ? 'buy' : row['买/卖'] === '卖出' ? 'sell' : null
-    const at = (row['更新时间'] ?? '').replace(' ', 'T') + '.000Z'
-    if (!id || ids.has(id) || !row['商品代码'] || !signedSide || !isCanonicalIsoInstant(at) || !quantity || quantity < 0 || price === null) {
+    const signedSide = row['方向'] === '买入' ? 'buy' : row['方向'] === '卖出' ? 'sell' : null
+    const at = combinedUtc(row['时间（UTC）'])
+    if (!id || ids.has(id) || !symbol || !signedSide || !at || !quantity || quantity < 0 || price === null) {
       unmatched.push(`OANDA 订单 ${id || '无编号'} 缺少可核对的成交信息`)
       continue
     }
     ids.add(id)
     const fee = usdCell(row['佣金'])
-    const stop = numberOf(row['止损价格'])
+    const stop = numberOf(row['止损价'])
     const attachedStopPrice = stop !== null && stop !== 0 && (signedSide === 'buy' ? stop < price : stop > price) ? stop : undefined
-    orders.push({ symbol: row['商品代码'], id, quantity, price, at, signedSide, kind: 'open', commission: fee === null ? null : -fee,
+    orders.push({ symbol, id, quantity, price, at, signedSide, kind: 'open', commission: fee === null ? null : -fee,
       ...(attachedStopPrice !== undefined ? { attachedStopPrice } : {}) })
   }
   for (const order of orders) if (duplicates.has(order.id)) delete order.attachedStopPrice
   return orders
 }
 
-/** For older reconciled records the opening order can be recovered independently of the close report. */
 export function readOandaOpeningOrders(text: string): OandaOpeningOrder[] {
-  const { kind, table } = identifyReport(text)
-  if (kind !== 'oanda-orders' || !table.headers.includes('止损价格')) {
-    throw new Error('请选择含「止损价格」列的 OANDA 订单历史 CSV。')
-  }
-  return parseOandaOrders(table, []).flatMap(order => order.attachedStopPrice === undefined ? [] : [{
+  return parseOandaOrders(readCombinedRows(text), []).flatMap(order => order.attachedStopPrice === undefined ? [] : [{
     id: order.id, symbol: order.symbol, signedSide: order.signedSide, price: order.price, quantity: order.quantity,
     at: order.at, attachedStopPrice: order.attachedStopPrice,
   }])
 }
 
-function parseOandaDeals(table: CsvParseResult, unmatched: string[]): OandaDeal[] {
+function parseOandaDeals(rows: readonly CsvRecord[], unmatched: string[], uncertainSymbols: Set<string>): OandaDeal[] {
   const deals: OandaDeal[] = []
   const ids = new Set<string>()
-  for (const row of csvObjects(table)) {
-    const id = row['Deal ID'] ?? ''
-    const quantity = numberOf(row['单位'])
-    const price = numberOf(row['价格'])
-    const gross = usdCell(row['获利'])
-    const openedSide = row['买/卖']?.toLowerCase()
-    const ms = Date.parse(row['时间'] ?? '')
+  for (const row of rows) {
+    const id = row['成交编号'] ?? ''
+    const symbol = brokerSymbolKey(row['品种'] ?? '')
+    const quantity = numberOf(row['平仓数量'])
+    const price = numberOf(row['平仓价'])
+    const gross = usdCell(row['已实现盈亏'])
+    // The export carries the closed position's side. Its closing order has the opposite side.
+    const openedSide = row['平仓方向'] === '买入' ? 'buy' : row['平仓方向'] === '卖出' ? 'sell' : null
+    const at = combinedUtc(row['时间（UTC）'])
     const financing = usdCell(row['融资'])
-    if (!id || ids.has(id) || !row['商品代码'] || (openedSide !== 'buy' && openedSide !== 'sell') ||
-      !Number.isFinite(ms) || !quantity || quantity < 0 || price === null || gross === null ||
+    if (!id || ids.has(id) || !symbol || !openedSide || !at || !quantity || quantity < 0 || price === null || gross === null ||
       (row['融资']?.trim() && financing === null)) {
       unmatched.push(`OANDA 成交 ${id || '无编号'} 缺少可核对的平仓结果`)
+      if (symbol) uncertainSymbols.add(symbol)
       continue
     }
     ids.add(id)
     deals.push({
-      symbol: row['商品代码'], id, quantity, price, openedSide, kind: 'close',
-      commission: null, at: new Date(ms).toISOString(), gross, financing, reason: row['原因'],
+      symbol, id, quantity, price, openedSide, kind: 'close', commission: null, at, gross, financing, reason: row['平仓原因'],
     })
   }
   return deals
 }
 
-function parseOanda(ordersTable: CsvParseResult, dealsTable: CsvParseResult): BrokerReport {
-  const unmatched: string[] = []
+function pairOandaExecutions(
+  orders: readonly OandaOrder[], deals: readonly OandaDeal[], unmatched: string[], uncertainSymbols: Set<string>,
+): BrokerReport {
   const result: BrokerResult[] = []
-  const orders = parseOandaOrders(ordersTable, unmatched)
-  const deals = parseOandaDeals(dealsTable, unmatched)
   const closeByOrder = new Map<string, OandaDeal>()
-  const uncertainSymbols = new Set<string>()
   for (const deal of deals) {
     const candidates = orders.filter(order => order.symbol === deal.symbol && order.signedSide !== deal.openedSide &&
       order.quantity === deal.quantity && order.price === deal.price &&
@@ -283,37 +233,48 @@ function parseOanda(ordersTable: CsvParseResult, dealsTable: CsvParseResult): Br
   return { results: result, unmatched }
 }
 
-function readBrokerTables(tables: readonly FileTable[]): BrokerReport {
-  const statements = tables.filter(item => item.kind === 'ctrader')
-  const dealFiles = tables.filter(item => item.kind === 'oanda-deals')
-  const orderFiles = tables.filter(item => item.kind === 'oanda-orders')
-  if (statements.length > 1 || dealFiles.length > 1 || orderFiles.length > 1) throw new Error('同一来源请每次核对一组报表。')
-  if (dealFiles.length !== orderFiles.length) throw new Error('还缺少一份 OANDA 报表，请选齐已平仓交易和订单历史。')
-  const reports = statements.map(item => parseCTrader(item.table))
-  if (dealFiles[0] && orderFiles[0]) reports.push(parseOanda(orderFiles[0].table, dealFiles[0].table))
-  return {
-    results: reports.flatMap(report => report.results),
-    unmatched: reports.flatMap(report => report.unmatched),
-    sources: [...(statements.length ? ['ctrader'] as const : []), ...(dealFiles.length ? ['oanda'] as const : [])],
+function combinedUtc(value: string | undefined): string {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(value ?? '')
+  if (!match) return ''
+  const at = `${match[1]}.${(match[2] ?? '').padEnd(3, '0')}Z`
+  return isCanonicalIsoInstant(at) ? at : ''
+}
+
+export function readBrokerReport(text: string): BrokerReport {
+  const rows = readCombinedRows(text)
+  const unmatched: string[] = []
+  const uncertainSymbols = new Set<string>()
+  const orderRows: CsvRecord[] = []
+  const dealRows: CsvRecord[] = []
+  let assumedUsd = false
+  for (const [index, row] of rows.entries()) {
+    const type = row['记录类型']
+    if (type === '订单历史' && row['状态'] !== '已成交') continue
+    const symbol = brokerSymbolKey(row['品种'] ?? '')
+    const label = `OANDA 合并报表第 ${index + 2} 行${symbol ? `（${symbol}）` : ''}`
+    if (type !== '订单历史' && type !== '仓位历史') {
+      unmatched.push(`${label}的记录类型待核实`)
+      if (symbol) uncertainSymbols.add(symbol)
+      continue
+    }
+    const fee = row['手续费']?.trim()
+    const currencies = ['币种', '佣金币种', '手续费币种'].map(key => row[key]?.trim().toUpperCase()).filter(Boolean)
+    if (currencies.some(currency => currency !== 'USD') || (fee && usdCell(fee) !== 0)) {
+      unmatched.push(`${label}含非 USD 金额或单列手续费，需人工核实结算`)
+      if (symbol) uncertainSymbols.add(symbol)
+      continue
+    }
+    if (type === '订单历史') {
+      assumedUsd ||= !row['佣金币种']?.trim() && Boolean(row['佣金']?.trim())
+      orderRows.push(row)
+    } else {
+      assumedUsd ||= !row['币种']?.trim() && Boolean(row['已实现盈亏']?.trim())
+      dealRows.push(row)
+    }
   }
-}
-
-export function readBrokerReports(texts: readonly string[]): BrokerReport {
-  return readBrokerTables(texts.map(identifyReport))
-}
-
-export function appendBrokerReportFiles(
-  previous: readonly SelectedBrokerFile[],
-  additions: readonly { name: string; text: string }[],
-): BrokerReportSelection {
-  const incoming = additions.map(({ name, text }) => ({ ...identifyReport(text), name }))
-  const kinds = new Set(incoming.map(file => file.kind))
-  if (kinds.size !== incoming.length) throw new Error('一次请选择同类型的一份报表。')
-  const files = [...previous.filter(file => !kinds.has(file.kind)), ...incoming]
-  const hasDeals = files.some(file => file.kind === 'oanda-deals')
-  const hasOrders = files.some(file => file.kind === 'oanda-orders')
-  const missingOanda = hasDeals === hasOrders ? null : hasDeals ? 'oanda-orders' : 'oanda-deals'
-  return { files, missingOanda, report: files.length && !missingOanda ? readBrokerTables(files) : null }
+  const orders = parseOandaOrders(orderRows, unmatched)
+  const deals = parseOandaDeals(dealRows, unmatched, uncertainSymbols)
+  return { ...pairOandaExecutions(orders, deals, unmatched, uncertainSymbols), assumedUsd }
 }
 
 function belongsTo(evidence: BrokerResult, trade: Trade) {
