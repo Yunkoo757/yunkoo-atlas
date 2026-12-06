@@ -47,7 +47,7 @@ export interface AssistantQuestionPlan extends AssistantQuestionFocus {
 
 const singular = /这(?:一)?笔|该笔|这单|这条|这个案例|单笔/
 const plural = /哪(?:些|几笔|笔|个|条)|这几笔|这些(?:交易|记录)|全部|所有|合计|总体|几笔|笔数|分别/
-const followUpLead = /^(?:那|再看|接着|同样|换成|改看|刚才|所以|也)/
+const followUpLead = /^(?:那|再看|接着|同样|换成|改看|按(?:策略|时段|品种)分组|刚才|所以|也)/
 const followUpEnding = /(?:呢|也一样)[？！?!]?$/
 const switchOnly = /^(?:那(?:么)?|再看看?|换成|改看|同样看)?(?:只看|仅看)?(?:的)?(?:呢|是多少|多少|怎么样|如何|也看看)?$/
 
@@ -162,8 +162,18 @@ export function planAssistantQuestion(input: {
 
   const defaultSymbols = inherits && previous ? previous.symbols : selectedWeek?.symbol ? [selectedWeek.symbol] : []
   const symbols = mentioned.length ? mentioned : allSymbols ? [] : defaultSymbols
-  if (scope.kind === 'workbench') return { scope, topic, symbols, facets, refs, question, followUpRef: focusRecord,
-    workbenchWeek: date ?? (inherits ? previous?.workbenchWeek : undefined) }
+  if (scope.kind === 'workbench') {
+    let workbench = scope
+    const prior = previous?.scope
+    if (inherits && !scope.selectedSubset && prior?.kind === 'workbench' && prior.selectedSubset &&
+      prior.librarySession === scope.librarySession && prior.key === scope.key &&
+      !/全部记录|所有记录|整个列表|当前列表|全库|未勾选|取消筛选/.test(question)) {
+      const previousIds = new Set(prior.visibleIds)
+      workbench = { ...scope, selectedSubset: true, visibleIds: scope.visibleIds?.filter(id => previousIds.has(id)) ?? [] }
+    }
+    return { scope: workbench, topic, symbols, facets, refs, question, followUpRef: focusRecord,
+      workbenchWeek: date ?? (inherits ? previous?.workbenchWeek : undefined) }
+  }
   const mode = topic.kind === 'diagnosis' ? 'weekly-trades' : selectedWeek?.mode ?? 'weekly-trades'
   return { scope: { kind: 'week', mode, target, symbol: symbols.length === 1 ? symbols[0] : '' },
     topic, symbols, facets, refs, question, followUpRef: focusRecord }

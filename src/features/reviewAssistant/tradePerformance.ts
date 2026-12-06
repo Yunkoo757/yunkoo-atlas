@@ -24,6 +24,9 @@ export function performanceRequest(question: string, facets: AssistantFacets, pr
   if (/净盈亏|净盈利|净亏损|净利润|净赚|净亏|总盈亏|总盈利|赚了多少|亏了多少|盈亏(?:合计|是多少|多少|怎么样|如何|咋样|呢)/.test(question) &&
     !/平均(?:每笔)?净盈亏|净盈亏(?:的)?均值/.test(question)) metrics.push('netUsd')
   if (/平均\s*R\b|R\s*(?:值|倍数)?\s*(?:均值|平均)|每笔\s*R\s*(?:的)?(?:均值|平均)/i.test(question)) metrics.push('averageR')
+  if (!metrics.length && previous && /^(?:那(?:么)?|再|换成|改成|改为)?(?:按|分)(?:交易)?(?:策略|时段|盘别|品种)(?:分组|拆开|统计|比较|看)?(?:呢)?[？?。]?$/u.test(question)) {
+    metrics.push(...previous.metrics)
+  }
   if (!metrics.length) return undefined
   const order = /最低|垫底/.test(question) ? 'lowest' : /最高|排名|第一|最好/.test(question) ? 'highest' : undefined
   let dimension: Dimension = 'overall'

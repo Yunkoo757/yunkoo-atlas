@@ -57,6 +57,7 @@ export interface AgentStepResponse {
   content: string
   toolCalls: AgentToolCall[]
   finishReason: string | null
+  usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number }
 }
 
 /** 迷你对比条图卡片（由 compute_metrics 分组结果自动生成） */

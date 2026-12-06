@@ -831,3 +831,23 @@ export function testModelPlanCoverageNamesTheMissingGoal() {
   assert.deepEqual(missingPlannedOperations(question, items.slice(0, 1)), ['加入星标'])
   assert.deepEqual(missingPlannedOperations(question, items), [])
 }
+
+export function testVerifiedResultSetMetricsNeverBroadenAndNewSnapshotsRefreshIndexes() {
+  const first = makeTrade(1, { pnl: 5 })
+  const other = makeTrade(2, { cashCurrency: 'EUR', pnl: 6000 })
+  const linked = makeTrade(3, { ref: 'CAS-3', tradeKind: 'case', sourceTradeId: first.id, pnl: 9999 })
+  const orphan = makeTrade(4, { ref: 'CAS-4', tradeKind: 'case', pnl: 9999 })
+  const local = { ...env, trades: [first, other, linked, orphan] }
+  const effects = emptySideEffects()
+  const call = (name: string, args: object) => JSON.parse(executeAssistantTool(name, JSON.stringify(args), local, effects))
+  const rows = call('query_trades', { tradeKind: 'all', sortBy: 'pnl_desc' }).trades
+  assert.deepEqual(rows.map((r: {netUsd: number | null}) => r.netUsd), [5, 5, null, null])
+  const selected = call('query_trades', { selectedOnly: true, limit: 1 })
+  assert.equal(selected.returned, 1)
+  assert.equal(call('compute_metrics', { resultSet: selected.resultSet }).overall.usdCount, 1)
+  assert.equal(call('compute_metrics', { resultSet: selected.resultSet }).overall.total, 2)
+  assert(call('compute_metrics', { resultSet: 'expired' }).error)
+  assert.equal(call('get_trade_detail', { ref: first.ref }).netUsd, 5)
+  assert.equal(JSON.parse(executeAssistantTool('get_trade_detail', JSON.stringify({ref:first.ref}),
+    {...local, trades:[{...first, pnl:7}]},emptySideEffects())).netUsd, 7)
+}

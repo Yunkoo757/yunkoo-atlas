@@ -46,3 +46,18 @@ export function testTimingRuleUsesEachNavigationAndDirection() {
   assert.equal(judgeEntryTiming([chart],'EURUSD','long').title,'有依据')
   assert.equal(judgeEntryTiming([chart],'BTCUSDT','long').title,'证据不足')
 }
+
+export async function testTimingEvidenceDrilldownCarriesOnlyItsOwnSourcesAndNoWriteTargets() {
+  const {timingEvidenceFollowUp} = await import('./cohortReview')
+  const context = {tradesByAlias: {'TRD-1': {id:'one'}, 'TRD-2': {id:'two'}}} as unknown as AssistantContext
+  const answer = timingEvidenceFollowUp('查看证据不足的记录', {actions:[], timingConflicts:['two'], blocks:[
+    {title:'第一笔', text:'缺关键周期', evidence:['TRD-1'], timingOutcome:'unknown'},
+    {title:'第二笔', text:'确认晚于挂单', evidence:['TRD-2'], timingOutcome:'conflict'},
+  ],systemReview:{evidence:[
+    {id:'a', recordId:'one', label:'原始截图',assetId:'a'}, {id:'b', recordId:'two',label:'原始截图',assetId:'b'},
+  ]}},context)
+  assert.equal(answer?.blocks.length, 2)
+  assert.deepEqual(answer.blocks[1].evidence,['TRD-1'])
+  assert.deepEqual(answer.systemReview?.evidence?.map(row=>row.id),['a'])
+  assert.equal(answer.timingConflicts,undefined)
+}

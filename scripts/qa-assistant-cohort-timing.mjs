@@ -123,6 +123,17 @@ try {
     const text=await area().innerText()
     await writeFile(join(output,'baseline.json'),JSON.stringify({text,model,ms:Date.now()-start},null,2))
     console.log('BASELINE',output,text.slice(-1400))
+  } else if (process.env.ATLAS_QA_EVIDENCE_DRILL === '1') {
+    await area().getByText('允许核对这组原图', {exact:true}).last().click()
+    await area().getByRole('button', {name:'直接追问：查看证据不足的记录'}).click({timeout:240000})
+    const result = area().getByRole('heading', {name:'上次时序调查'}).last().locator('xpath=ancestor::section[1]')
+    await result.waitFor()
+    const text = await result.innerText()
+    assert(text.includes('证据不足共 1 笔。'))
+    assert(text.includes(refs[cases.indexOf('masked')]))
+    assert(!text.includes(refs[cases.indexOf('late')]))
+    await capture('证据不足记录')
+    console.log('PASS', output)
   } else {
     await area().getByText('允许核对这组原图',{exact:true}).last().click()
     const card=area().getByRole('heading',{name:'挂单时序调查'}).last().locator('xpath=ancestor::section[1]')

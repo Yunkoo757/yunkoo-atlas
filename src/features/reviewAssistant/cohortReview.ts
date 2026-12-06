@@ -57,7 +57,7 @@ export function selectCohort(trades: Trade[], question: string, model: CohortSel
 
 export async function investigateTiming(selection: CohortSelection, version: SystemRuleVersion | undefined,
   trades: readonly Trade[], strategyName: (id: string) => string | undefined, id: string,
-  call: (step: AgentStepRequest) => Promise<{content:string}>, isCurrent: () => boolean) {
+  call: (step: AgentStepRequest) => Promise<{content:string}>, isCurrent: () => boolean, onProgress?: (label: string) => void) {
   const rules = version ? indexSystemRules(version.markdown).excerpts : []
   const answer: ReviewAnswer = { actions:[], blocks:[], systemReview:{ versionId:version?.id,versionLabel:version?.label,rules:[],evidence:[] } }
   const details = answer.systemReview!
@@ -65,8 +65,9 @@ export async function investigateTiming(selection: CohortSelection, version: Sys
   let supported = 0
   const tradesByAlias: Record<string,Trade> = {}
   const byId = new Map(trades.filter(t=>!t.deletedAt).map(t=>[t.id,t]))
-  for (const row of selection.rows) {
+  for (const [index, row] of selection.rows.entries()) {
     if (!isCurrent()) throw new Error('已取消调查。')
+    onProgress?.(`正在核对 ${row.ref}（${index + 1}/${selection.rows.length} 笔）`)
     const trade = byId.get(row.id)
     let title = '证据不足'
     let text = '记录或原图已经变化，请重新调查。'
@@ -89,7 +90,9 @@ export async function investigateTiming(selection: CohortSelection, version: Sys
     }
     if (title==='时序冲突') conflicts.push(row.id)
     if (title==='有依据') supported++
-    answer.blocks.push({title:row.ref+' · '+title,text,evidence:trade?[row.ref]:[]})
+    answer.blocks.push({title:row.ref+' · '+title,text,evidence:trade?[row.ref]:[],
+      timingOutcome: title === '时序冲突' ? 'conflict' : title === '有依据' ? 'supported' : 'unknown'})
+
   }
   const total = selection.rows.length
   answer.blocks.unshift({title:'挂单时序调查',text:`共核对 ${total} 笔。挂早 ${conflicts.length} 笔，触发在先 ${supported} 笔，证据不足 ${total-supported-conflicts.length} 笔。`,evidence:[]})
@@ -98,8 +101,26 @@ export async function investigateTiming(selection: CohortSelection, version: Sys
     : ' 现有证据不足以判断每笔是否都挂早。'
   answer.blocks[0].text += conclusion
   if (conflicts.length) answer.followUps = ['把刚才那'+conflicts.length+'笔标出来']
+  if (total > supported + conflicts.length) (answer.followUps ??= []).push('查看证据不足的记录')
   answer.timingConflicts = conflicts
   return {answer,tradesByAlias}
+}
+
+/** Drill down into the previous investigation without sending charts to the provider again. */
+export function timingEvidenceFollowUp(question: string, previous: ReviewAnswer, context: AssistantContext): ReviewAnswer | undefined {
+  if (!previous.blocks.some(block => block.timingOutcome)) return
+  const match = /^(?:请|帮我)?(?:查看|只看|列出|看看)?(?:上次|刚才)?(?:调查中)?(证据不足|时序冲突|触发在先)(?:的)?(?:是哪几笔|哪些记录|记录|几笔|交易)[。？?!！]?$/u.exec(question.trim())
+  if (!match) return
+  const kind = match[1] === '证据不足' ? 'unknown' : match[1] === '时序冲突' ? 'conflict' : 'supported'
+  const rows = previous.blocks.filter(block => block.timingOutcome === kind)
+  const recordIds = new Set(rows.flatMap(row => row.evidence.map(ref => context.tradesByAlias[ref]?.id).filter(Boolean)))
+  const sources = previous.systemReview
+  const evidence = sources?.evidence?.filter(item => item.recordId && recordIds.has(item.recordId))
+  const ruleIds = new Set(evidence?.flatMap(item => item.ruleIds ?? []))
+  return { actions: [], blocks: [{title: '上次时序调查', text: match[1] + '共 ' + rows.length + ' 笔。', evidence: [], verified: true},
+    ...rows.map(({timingOutcome: _outcome, ...block}) => block)],
+    ...(sources && recordIds.size ? { systemReview: {versionId: sources.versionId, versionLabel: sources.versionLabel,
+      evidence, rules: sources.rules?.filter(rule => ruleIds.has(rule.id))} } : {}) }
 }
 
 // Route only open-ended questions about a group. Financial queries and write commands keep their existing handlers.
@@ -125,7 +146,9 @@ export function timingPreview(selection: CohortSelection | undefined, count: num
   if (!selection || !count) return {actions:[],blocks:[{text:count ? '请在复盘助手设置中连接支持图片的模型。' : '所选范围没有记录。',evidence:[]}]}
   return {cohortSelection:selection,followUps:[COHORT_IMAGE_CONSENT],actions:[],blocks:[{
     title:'核对这组挂单的时序',
-    text:range+' · '+count+' 笔（'+selection.rows.map(t=>t.ref).join('、')+'）。允许后向 '+selection.model.name+' 发送适用记录的原图及对应规则，逐笔核对挂单与触发的先后。',
+    text:range+' · '+count+' 笔，'+selection.rows.filter(row=>row.assetIds.length).length+' 笔有原图（'+
+      selection.rows.slice(0,6).map(t=>t.ref).join('、')+(count>6?' 等':'')+'）。允许后向 '+selection.model.name+
+      ' 发送适用记录的原图及对应规则，逐笔核对挂单与触发的先后。',
     evidence:[],
   }]}
 }

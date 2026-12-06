@@ -26,7 +26,7 @@ import { hasRequestedStop, type StopRegistrationField } from './stopRegistration
 export type AssistantScope =
   | { kind: 'week'; mode: 'weekly-trades' | 'loss-reentry'; target: ReviewAssistantTarget; symbol: string }
   | { kind: 'record'; tradeId: string; librarySession: number }
-  | { kind: 'workbench'; mode: 'journal' | 'cases'; librarySession: number; key: string; label: string; visibleIds: readonly string[] | null }
+  | { kind: 'workbench'; mode: 'journal' | 'cases'; librarySession: number; key: string; label: string; visibleIds: readonly string[] | null; selectedSubset?: true }
 
 export function assistantScopeKey(scope: AssistantScope): string {
   if (scope.kind === 'workbench') return `workbench:${scope.key}`

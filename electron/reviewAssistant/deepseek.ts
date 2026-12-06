@@ -298,6 +298,15 @@ async function readStreamCompletion(
   }
 }
 
+function agentUsage(raw: unknown): Pick<AgentStepResponse, 'usage'> {
+  const value = record(raw)
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+  if (!count(value.prompt_tokens) || !count(value.completion_tokens)) return {}
+  const cached = value.prompt_cache_hit_tokens ?? record(value.prompt_tokens_details).cached_tokens
+  return { usage: { inputTokens: value.prompt_tokens, outputTokens: value.completion_tokens,
+    ...(count(cached) && cached <= value.prompt_tokens ? { cachedTokens: cached } : {}) } }
+}
+
 async function readAgentStream(
   response: Response,
   onPreview?: (previewText: string) => void,
@@ -312,6 +321,7 @@ async function readAgentStream(
   let completed = false
   const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>()
   let lastPreviewAt = 0
+  let usage: Pick<AgentStepResponse, 'usage'> = {}
 
   const consumePayload = (payload: string) => {
     if (!payload) return
@@ -323,6 +333,7 @@ async function readAgentStream(
     } catch {
       return
     }
+    if (parsed.usage) usage = agentUsage(parsed.usage)
     const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
     const delta = record(choice.delta)
     if (typeof delta.content === 'string' && delta.content) {
@@ -382,7 +393,7 @@ async function readAgentStream(
         type: 'function',
         function: { name: item.name, arguments: item.arguments || '{}' },
       }))
-    return { content, toolCalls, finishReason }
+    return { content, toolCalls, finishReason, ...usage }
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
@@ -407,7 +418,7 @@ async function readAgentJson(response: Response): Promise<AgentStepResponse> {
   if (content.length > agentReplyLimit || toolCalls.some(call => call.function.arguments.length > agentToolArgumentLimit)) {
     throw new AgentReplyLimitError()
   }
-  return { content, toolCalls, finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null }
+  return { content, toolCalls, ...agentUsage(parsed.usage), finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null }
 }
 
 export function sanitizeAgentMessages(input: unknown): AgentMessage[] {

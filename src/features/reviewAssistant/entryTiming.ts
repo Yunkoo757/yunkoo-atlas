@@ -59,7 +59,7 @@ export function judgeEntryTiming(readings: Reading[], symbol: string, side: 'sho
     const when = new Date(t*1000).toISOString().slice(11,19)
     const detail = `${when} ${first.zone} 的 1M 收盘为 ${close}，首次${side==='short'?'跌破 Demand 下沿':'突破 Supply 上沿'} ${floor}。挂单时间为 ${first.submitted} ${first.zone}。`
     return t<order ? {title:'有依据',text:detail+' 这支持「挂单前已有触发」这一项判断。'}
-      : {title:'时序冲突',text:detail+' 挂单时触发尚未成立，把后来的跌破当作当时的入场依据，这项判断有误。'}
+      : {title:'时序冲突',text:detail+' 挂单时触发尚未成立，不能用后来才发生的突破解释当时的入场。'}
   }
   return unknown
 }

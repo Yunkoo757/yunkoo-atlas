@@ -193,6 +193,7 @@ export interface ReviewPriceEvidence {
 }
 
 export interface ReviewAnswerBlock {
+  timingOutcome?: 'supported' | 'conflict' | 'unknown'
   title?: string
   verified?: true
   text: string

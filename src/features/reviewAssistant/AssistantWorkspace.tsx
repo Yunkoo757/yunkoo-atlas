@@ -1,4 +1,4 @@
-import { needsCohortInterpretation, timingPreview, asksCohortTiming, recentReviewRows, selectCohort, COHORT_IMAGE_CONSENT } from './cohortReview'
+import { timingEvidenceFollowUp, needsCohortInterpretation, timingPreview, asksCohortTiming, recentReviewRows, selectCohort, COHORT_IMAGE_CONSENT } from './cohortReview'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
@@ -53,7 +53,7 @@ import { describeVerifiedStopFill, verifiedAutofill } from './verifiedAutofill'
 import { localWeeklyEvidence } from './weeklyEvidence'
 import { previewReviewAction, type ReviewActionPreview } from './commitReviewAction'
 import { assistantNavigationRequestName, directAssistantNavigation } from './assistantNavigation'
-import { isReadOnlyAssistantRequest, planTimingMarks, planMissingReviewTag, planNamedAssistantOperation, planRecordOperations } from './assistantBatchIntent'
+import { isReadOnlyAssistantRequest, usesSelectedRecords, planTimingMarks, planMissingReviewTag, planNamedAssistantOperation, planRecordOperations } from './assistantBatchIntent'
 import { buildManualReviewAnswer, requestedManualReview, requestsAtlasOperation, requestsSeparateOperation } from './manualReviewEvidence'
 import {
   DIAGNOSIS_EXCERPT_LIMIT, REVIEW_ACTION_LIMIT, REVIEW_ASSISTANT_SETTINGS_PATH, REVIEW_QUESTION_LIMIT,
@@ -438,6 +438,11 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const lastReview = conversation.turns.at(-1)?.answer.systemReview
     const recordScope = pageScope.kind === 'record' && scope.kind === 'record' && pageScope.tradeId === scope.tradeId
     const previous = conversation.turns.at(-1)
+    const priorEvidence = previous && timingEvidenceFollowUp(rawQuestion, previous.answer, previous.context)
+    if (previous && priorEvidence) {
+      submit(previous.plan, previous.context, priorEvidence, { questionText: rawQuestion, scopeHint: previous.scopeHint })
+      return
+    }
     if (previous?.answer.timingConflicts) {
       const markPlan = planTimingMarks(rawQuestion,previous.answer.timingConflicts,agentEnv)
       if (markPlan) {
@@ -610,10 +615,10 @@ ${proposal.rule.text}`, evidence: [], verified: true }
     }
     const groupStop = /这几(?:笔|条)|勾选/.test(rawQuestion) && /止损/.test(rawQuestion)
     const isSelectedStop = groupStop && !/(?:TRD|CAS|BKT|BT)-\d+/i.test(rawQuestion)
-    const visibleForStop = isSelectedStop && scope.kind === 'workbench' && scope.visibleIds
-      ? new Set(scope.visibleIds) : null
-    const questionScope = visibleForStop && scope.kind === 'workbench'
-      ? { ...scope, visibleIds: selectedVisibleIds?.filter(id => visibleForStop.has(id)) ?? [] }
+    const selectionRequested = isSelectedStop || usesSelectedRecords(rawQuestion)
+    const visible = scope.kind === 'workbench' && selectionRequested ? new Set(scope.visibleIds) : undefined
+    const questionScope = selectionRequested && scope.kind === 'workbench'
+      ? { ...scope, selectedSubset: true as const, visibleIds: selectedVisibleIds?.filter(id => visible?.has(id)) ?? [] }
       : scope
     const isPreset = rawQuestion === WEEKLY_EVIDENCE_QUESTION
     const plan = planAssistantQuestion({
@@ -640,7 +645,7 @@ ${proposal.rule.text}`, evidence: [], verified: true }
       navigate('/weekly-review?' + params, { state: { assistantCloseout: target } })
       return
     }
-    if (isSelectedStop && (questionScope.kind !== 'workbench' || !questionScope.visibleIds?.length)) {
+    if ((isSelectedStop || (selectionRequested && scope.kind === 'workbench')) && (questionScope.kind !== 'workbench' || !questionScope.visibleIds?.length)) {
       submit(plan, requestContext, {
         blocks: [{ text: '请先勾选要核对的交易，或直接告诉我交易编号。', evidence: [], verified: true }], actions: [],
       }, { questionText: rawQuestion })
@@ -715,7 +720,7 @@ ${proposal.rule.text}`, evidence: [], verified: true }
     }
     const subScope = [...plan.facets.strategyIds.map(id => strategyNames.get(id) ?? id), ...plan.facets.sessions]
     const scopeHint = effectiveScope.kind === 'workbench'
-      ? [effectiveScope.label, ...(plan.workbenchWeek ? [formatWeeklyReviewRange(plan.workbenchWeek)] : []),
+      ? [effectiveScope.label, ...(effectiveScope.selectedSubset ? ['已勾选 ' + (effectiveScope.visibleIds?.length ?? 0) + ' 笔'] : []), ...(plan.workbenchWeek ? [formatWeeklyReviewRange(plan.workbenchWeek)] : []),
         ...subScope, ...plan.symbols].join(' · ')
       : assistantScopeKey(effectiveScope) !== activeKey || plan.symbols.length > 1 || subScope.length
         ? effectiveScope.kind === 'week'

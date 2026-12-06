@@ -140,3 +140,17 @@ export function testStopInspectionHasNoRepairIntentAndDistinguishesPriceFromDist
   const fill = plan('把这几笔缺的止损点数补上')
   assert.equal(fill.topic.kind === 'repair' && fill.topic.intent.field, 'stopPips')
 }
+
+export function testFollowupReusesSelectedPopulationInsideTheSameVisibleList() {
+  const scope = { kind: 'workbench', key: 'list', mode: 'journal', label: '交易日志', librarySession: 1,
+    visibleIds: ['a','b','c'] } satisfies AssistantScope
+  const previous = plan('勾选交易的净盈亏', { scope: { ...scope, selectedSubset: true, visibleIds: ['a','b'] } })
+  const follow = plan('那按品种呢？', { scope: { ...scope, visibleIds: ['b','c'] }, previous })
+  assert.deepEqual(follow.topic, { kind: 'performance', request: { metrics: ['netUsd'], dimension: 'symbol', order: undefined } })
+  assert(follow.scope.kind === 'workbench')
+  assert.deepEqual(follow.scope.visibleIds, ['b'])
+  for (const next of [{...scope, key:'other'}, {...scope, librarySession:2}]) {
+    assert.deepEqual(plan('那按品种呢？', { scope: next, previous }).scope, next)
+  }
+  assert.deepEqual(plan('那全部记录的胜率呢？', { scope, previous }).scope, scope)
+}

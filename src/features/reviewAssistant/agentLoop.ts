@@ -125,7 +125,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     : scope?.kind === 'workbench' && scope.visibleIds
       ? { ...env, readScope: { recordIds: (context.auditedTrades?.map(trade => trade.id) ?? scope.visibleIds) } }
       : scope?.kind === 'record' ? { ...env, readScope: { recordIds: [scope.tradeId] } } : { ...env }
-  const selectedOnly = /(?:勾选|选中)/.test(question) && scope?.kind === 'workbench'
+  const selectedOnly = /勾选|选中/.test(question) && scope?.kind === 'workbench'
   scopedEnv.writePolicy = {
     readOnly: Boolean(feedback.length) || isReadOnlyAssistantRequest(question),
     selectedOnly,
@@ -155,9 +155,15 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     }
   }
 
+  const readOnly = scopedEnv.writePolicy.readOnly
+  const tools = readOnly ? ASSISTANT_AGENT_TOOLS.filter(tool =>
+    !tool.function.name.startsWith('plan_') && (!feedback.length || tool.function.name !== 'control_workspace')) : ASSISTANT_AGENT_TOOLS
   const systemParts = [
-    '你是 Trader Atlas 桌面交易日志的自主 AI Agent（交易副驾）。你不仅能查全库数据和深度复盘，还能通过调用 `plan_*` 实操工具真正替用户完成跨模块操作。',
-    'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、核对证据、整理下周行动、记随记、去掉无意义标签、记住规则”），逐项完成查证与操作规划。给筛选出的全体记录改属性时，用 query_trades 的 resultSet 交给 plan_update_trades，无需枚举样本编号。单独报告本次未能规划的步骤。用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 严守安全红线：不给实时买卖点建议，不绕过开仓风控门禁创建持仓单，不永久删除回收站，不编造新的风控等待分钟数。\n5. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；整理下周行动建议调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
+    '你是 Trader Atlas 桌面交易日志的复盘助手。沿用当前范围，区分记录事实、历史案例和推断。数字以原生核算为准，结论引用真正支持它的原记录。证据不足时指出能改变判断的缺口。',
+    '涉及净盈亏、平均 R、胜率或计入笔数，使用 compute_metrics 生成可核验的结果。筛选后的问题传入 query_trades 返回的完整 resultSet。返回的分页样本仅供举例。',
+    '只做历史交易复盘，不给实时买卖点建议，不绕过开仓风控门禁，不永久删除回收站，不编造风控等待时间。',
+    readOnly ? '本轮仅核对资料，不生成操作计划。' :
+    'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、核对证据、整理下周行动、记随记、去掉无意义标签、记住规则”），逐项完成查证与操作规划。给筛选出的全体记录改属性时，用 query_trades 的 resultSet 交给 plan_update_trades，无需枚举样本编号。单独报告本次未能规划的步骤。用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；整理下周行动建议调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
     '随记、回测项目、策略、周复盘与模块使用工具发出的引用编号，例如把 [[REF1]] 放在提及来源或入口的句子中。对已检索到的具体记录直接引用编号。回复中用实际入口的名称，避免声称已生成额外按钮或编造路径。',
     '回复先直接给结论。长回复用简短的小标题分开依据与待办，每段讲一个要点。需要逐条对照时用带列名和完整数据行的 Markdown 表格，列名简短，引用放在对应条目里。避免重复列出正文、工具过程和已核验数值。',
     '复盘正文、复盘状态、周自评与模式归因由用户亲自填写。核对复盘时引用真实来源；正文空白或只有截图时提醒用户打开原记录，避免代写或推断当时的判断。',
@@ -176,7 +182,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     ].filter(Boolean).join('\n'),
     customPrompt ? `用户自定义诊断偏好：\n${customPrompt}` : '',
     feedbackModelInstructions(feedback),
-    '完成所有必要的查库和 `plan_*` 规划后，用清晰简洁的中文总结你的发现与已规划好的操作。如需给出单条周复盘行动草稿或追问建议，可返回 JSON：{"blocks":[{"title":"结论","text":"正文","evidence":["TRD-368"]}],"actions":[{"action":"行动","criteria":"验收标准","evidence":["TRD-368"]}],"followUps":["直接可发送的追问"]}。若已通过 `plan_*` 工具生成执行计划，actions 保持空数组避免重复。',
+    readOnly ? '完成查证后简要回答，并把来源编号写在相应结论旁。' : '完成所有必要的查库和 `plan_*` 规划后，用清晰简洁的中文总结你的发现与已规划好的操作。如需给出单条周复盘行动草稿或追问建议，可返回 JSON：{"blocks":[{"title":"结论","text":"正文","evidence":["TRD-368"]}],"actions":[{"action":"行动","criteria":"验收标准","evidence":["TRD-368"]}],"followUps":["直接可发送的追问"]}。若已通过 `plan_*` 工具生成执行计划，actions 保持空数组避免重复。',
     feedback.length ? '本次最终回复使用 JSON 对象 {"blocks":[{"text":"结论正文","evidence":[]}],"appliedFeedback":["M1"]}。只写实际采用的反馈编号，未采用时用空数组。' : '',
   ].filter(Boolean)
 
@@ -197,7 +203,6 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   ]
 
   const sideEffects: ToolExecutionSideEffects = { charts: [], actionItems: [], referencedTrades: [] }
-  const tools = feedback.length ? ASSISTANT_AGENT_TOOLS.filter(tool => !/^(?:plan_|control_workspace$)/.test(tool.function.name)) : ASSISTANT_AGENT_TOOLS
   const allowedTools = new Set(tools.map(tool => tool.function.name))
   const toolSteps: string[] = []
   const seenSignatures = new Set<string>()
@@ -219,7 +224,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
 
     if (!step.toolCalls.length || !allowTools) {
       const missing = missingPlannedOperations(question, sideEffects.actionItems)
-      if (missing.length && allowTools && !requestedCompletion && round + 2 < MAX_TOOL_ROUNDS && !feedback.length) {
+      if (!readOnly && missing.length && allowTools && !requestedCompletion && round + 2 < MAX_TOOL_ROUNDS && !feedback.length) {
         requestedCompletion = true
         messages.push({ role: 'user', content: '请补全原请求中的剩余操作：' + missing.join('、') + '。仅规划缺失项。' })
         continue
@@ -368,14 +373,15 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     }
   }
 
-  if (!executionReceipt && requestsAtlasOperation(question)) {
+  if (!executionReceipt && (readOnly || requestsAtlasOperation(question))) {
     const reportsWrite = /(?:已(?:经)?(?:为.*)?(?:保存|写入|修改|删除|新建|添加|补录|打上)|执行成功|已处理|已完成)/
     blocks = blocks.map(block => ({
       ...block, title: block.title && !reportsWrite.test(block.title) ? block.title : undefined,
       text: block.text.split(/(?<=[。！？])|\n/).filter(line => !reportsWrite.test(line)).join('').trim(),
     })).filter(block => block.text || block.facts?.length)
-    if (!actionPlan) blocks.push({ text: '本轮没有生成可执行的修改。', verified: true, evidence: [] })
-    else if (!blocks.length) blocks.push({ text: '已核对本次操作范围。', verified: true, evidence: [] })
+    if (readOnly && !blocks.length) blocks.push({ text: '本次仅核对资料。', verified: true, evidence: [] })
+    else if (!readOnly && !actionPlan) blocks.push({ text: '本轮没有生成可执行的修改。', verified: true, evidence: [] })
+    else if (actionPlan && !blocks.length) blocks.push({ text: '已核对本次操作范围。', verified: true, evidence: [] })
   }
 
   const failures = [...unresolvedFailures.values()]

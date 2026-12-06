@@ -337,6 +337,14 @@ export function useAssistantConversation(options: {
     mark(attempt.scopeKey, { kind: 'waiting', attempt, streamPhase: 'connecting', streamText: '' })
     const session = useStore.getState().librarySession
     const isCurrent = () => active.current === attempt && useStore.getState().librarySession === session
+    const onProgress = (label: string) => {
+      if (!isCurrent()) return
+      setStatuses(previous => {
+        const current = previous[attempt.scopeKey]
+        if (current?.kind !== 'waiting') return previous
+        return { ...previous, [attempt.scopeKey]: { ...current, toolStepLabel: label } }
+      })
+    }
     try {
       let answer: RichReviewAnswer
       let finalContext = attempt.context
@@ -376,7 +384,7 @@ export function useAssistantConversation(options: {
         const version = await api.readSystemRules?.()
         if (version && !version.ok) throw new Error(version.error)
         const names = new Map(env.strategies.map(s=>[s.id,s.name]))
-        const result = await investigateTiming(attempt.cohort,version?.value ?? undefined,env.trades,id=>names.get(id),attempt.request.id,callModel,isCurrent)
+        const result = await investigateTiming(attempt.cohort,version?.value ?? undefined,env.trades,id=>names.get(id),attempt.request.id,callModel,isCurrent,onProgress)
         answer = result.answer
         finalContext = {...attempt.context,tradesByAlias:{...attempt.context.tradesByAlias,...result.tradesByAlias}}
       } else if (attempt.plan.reviewTask?.kind === 'patterns' || interpretation === 'notes') {
@@ -479,15 +487,8 @@ export function useAssistantConversation(options: {
             thinkingMode: attempt.thinkingMode ?? thinkingMode,
             executionMode: attempt.executionMode ?? executionMode,
             env: agentEnvRef.current,
-            isAborted: () => active.current !== attempt,
-            onProgress: label => {
-              if (active.current !== attempt) return
-              setStatuses(previous => {
-                const existing = previous[attempt.scopeKey]
-                if (!existing || existing.kind !== 'waiting') return previous
-                return { ...previous, [attempt.scopeKey]: { ...existing, toolStepLabel: label } }
-              })
-            },
+            isAborted: () => !isCurrent(),
+            onProgress,
             callStep: async step => {
               const reply = await api.agentStep!(step)
               if (!reply.ok) throw new Error(reply.error)

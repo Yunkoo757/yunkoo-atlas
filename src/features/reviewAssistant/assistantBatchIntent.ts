@@ -71,6 +71,10 @@ function localPlan(effects: ToolExecutionSideEffects, env: ToolExecutionEnv): Pi
   return { rich: { actionPlan: { id: 'plan-' + crypto.randomUUID(), librarySession: env.librarySession, items: effects.actionItems } } }
 }
 
+export function usesSelectedRecords(question: string) {
+  return /勾选|选中/.test(question) && !/未勾选|未选中|没(?:有)?勾选|取消勾选|全选|反选|勾选.{0,8}(?:以外|之外)/.test(question)
+}
+
 export function isReadOnlyAssistantRequest(question: string) {
   return /^(?:请)?\s*(?:只|仅)(?:想)?(?:看|查|检查|核对)|(?:先不(?:要)?|别|不要|无需|不用)(?:自动|直接|帮我|给我|先){0,3}(?:补录|补上|补进去|保存|写入|修改|填写|更新)/.test(question)
 }

@@ -67,10 +67,11 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'compute_metrics',
-      description: '核算当前范围内的胜率、USD 净盈亏和平均 R。日期按平仓交易日，未核实结果及未来日期不计入。无必填参数。返回 overall 与可选 groups；指标为 null 表示无可核实数据。查单笔成交用 get_trade_detail。',
+      description: '核算当前范围内的胜率、USD 净盈亏和平均 R。筛选或勾选后用 resultSet 核算完整集合，禁止用分页样本估算。日期按平仓交易日，未核实结果及未来日期不计入。无必填参数。返回 overall 与可选 groups；指标为 null 表示无可核实数据。查单笔成交用 get_trade_detail。',
       parameters: {
         type: 'object',
         properties: {
+          resultSet: { type: 'string', description: '本轮 query_trades 返回的完整筛选集合编号' },
           fromDay: { type: 'string' },
           toDay: { type: 'string' },
           symbol: { type: 'string' },
@@ -108,7 +109,7 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'find_similar_cases',
-      description: '在案例库中按品种、策略、方向或关键词检索相似正例/错题案例供对照复盘。',
+      description: '在本资料库案例中查询历史对照。给出的品种、策略、方向、关键词须同时匹配；关键词匹配正文、原文或标签。若无结果可明确放宽条件。',
       parameters: {
         type: 'object',
         properties: {
@@ -361,10 +362,41 @@ export interface ToolExecutionSideEffects {
   resultSets?: Map<string, Trade[]>
 }
 
-function summarizeTradeRow(trade: Trade, strategyNames: Map<string, string>, day: string | null) {
-  const truth = resolveTradeTruth(trade)
-  const usdEligible = truth.isResultComplete && !truth.hasConflict && resolveTradeCashCurrencyFact(trade).isUsdEligible
-  const prices = tradePriceEvidence(trade)
+// The immutable store arrays can be shared across tools. Build indexes only when a caller actually needs them.
+const recordsBySnapshot = new WeakMap<readonly Trade[], Trade[]>()
+const refsByRecords = new WeakMap<Trade[], Map<string, Trade>>()
+const idsByRecords = new WeakMap<Trade[], Map<string, Trade>>()
+
+function activeRecords(trades: readonly Trade[]) {
+  let records = recordsBySnapshot.get(trades)
+  if (!records) {
+    records = trades.filter(trade => !trade.deletedAt)
+    recordsBySnapshot.set(trades, records)
+  }
+  return records
+}
+
+function indexedTrade(trades: readonly Trade[], key: string, byId = false) {
+  const records = activeRecords(trades)
+  const cache = byId ? idsByRecords : refsByRecords
+  let index = cache.get(records)
+  if (!index) {
+    index = new Map(records.map(trade => [byId ? trade.id : trade.ref.toUpperCase(), trade]))
+    cache.set(records, index)
+  }
+  return index.get(key)
+}
+
+function executionRecord(trade: Trade, trades: readonly Trade[]) {
+  if (trade.tradeKind !== 'case') return trade
+  const source = trade.sourceTradeId && indexedTrade(trades, trade.sourceTradeId, true)
+  return source && source.tradeKind !== 'case' ? source : undefined
+}
+
+function summarizeTradeRow(trade: Trade, strategyNames: Map<string, string>, day: string | null, execution: Trade | undefined) {
+  const truth = resolveTradeTruth(execution ?? trade)
+  const usdEligible = execution && truth.isResultComplete && !truth.hasConflict && resolveTradeCashCurrencyFact(execution).isUsdEligible
+  const prices = tradePriceEvidence(execution ?? trade)
   const session = getTradeSessionMeta(trade)?.label ?? null
   const plainNote = stripNoteToPlainText(trade.note).trim()
   return {
@@ -378,8 +410,8 @@ function summarizeTradeRow(trade: Trade, strategyNames: Map<string, string>, day
     strategy: strategyNames.get(trade.strategyId) ?? null,
     session,
     timeframe: trade.timeframe ?? null,
-    netUsd: usdEligible ? trade.pnl : null,
-    r: truth.isResultComplete && !truth.hasConflict ? trade.rMultiple : null,
+    netUsd: usdEligible ? execution.pnl : null,
+    r: execution && truth.isResultComplete && !truth.hasConflict ? execution.rMultiple : null,
     actualStopPips: prices.actualStopPips,
     ...(prices.stopNeedsReview ? { stopNeedsReview: true } : {}),
     quoteActualStop: prices.quoteStopPoints?.actual ?? null,
@@ -459,8 +491,6 @@ export function executeAssistantTool(
   const registerReference = (destination: AssistantDestination, label: string, requested = false) =>
     registerAssistantReference(sideEffects.navigation ??= [], destination, label, requested)
   const strategyNames = new Map(env.strategies.map(s => [s.id, s.name]))
-  const activeTrades = env.trades.filter(trade => !trade.deletedAt)
-  const tradeByRef = new Map(activeTrades.map(t => [t.ref.toUpperCase(), t]))
   const readScope = env.readScope
   const visibleIds = readScope?.recordIds ? new Set(readScope.recordIds) : undefined
   const stageId = readScope?.stageId ?? env.stageId
@@ -530,7 +560,7 @@ export function executeAssistantTool(
       return JSON.stringify({ totalMatched: 0, returned: 0, trades: [], hint: '用户当前没有在列表页勾选任何记录。' })
     }
 
-    let matched = activeTrades.filter(trade => {
+    const filtered = activeRecords(env.trades).filter(trade => {
       if (selectedOnly && !selectedSet.has(trade.id)) return false
       if (kind !== 'all' && trade.tradeKind !== kind) return false
       if (!visibleIds && trade.tradeKind === 'live' && kind === 'live' && trade.liveStageId !== stageId) return false
@@ -548,13 +578,24 @@ export function executeAssistantTool(
       return true
     })
 
-    matched = [...matched].sort((a, b) => {
-      if (sortBy === 'pnl_asc') return (a.pnl ?? 0) - (b.pnl ?? 0)
-      if (sortBy === 'pnl_desc') return (b.pnl ?? 0) - (a.pnl ?? 0)
-      if (sortBy === 'r_asc') return (a.rMultiple ?? 0) - (b.rMultiple ?? 0)
-      if (sortBy === 'r_desc') return (b.rMultiple ?? 0) - (a.rMultiple ?? 0)
-      return (readTradingDay(b) ?? '').localeCompare(readTradingDay(a) ?? '') || a.id.localeCompare(b.id)
+    const byDate = sortBy === 'date_desc'
+    const ascending = sortBy.endsWith('_asc')
+    const ranked = filtered.map(trade => {
+      const day = readTradingDay(trade) ?? ''
+      if (byDate) return { trade, day, value: null }
+      const execution = executionRecord(trade, env.trades)
+      if (!execution) return { trade, day, value: null }
+      const truth = resolveTradeTruth(execution)
+      const value = !truth.isResultComplete || truth.hasConflict ? null :
+        sortBy.startsWith('r_') ? execution.rMultiple :
+          resolveTradeCashCurrencyFact(execution).isUsdEligible ? execution.pnl : null
+      return { trade, day, value }
     })
+    ranked.sort((a, b) => {
+      if (a.value != null && b.value != null && a.value !== b.value) return ascending ? a.value - b.value : b.value - a.value
+      return Number(a.value == null) - Number(b.value == null) || b.day.localeCompare(a.day) || a.trade.id.localeCompare(b.trade.id)
+    })
+    const matched = ranked.map(row => row.trade)
 
     const resultSets = sideEffects.resultSets ??= new Map()
     const resultSet = 'SET-' + (resultSets.size + 1)
@@ -564,7 +605,7 @@ export function executeAssistantTool(
     const sliced: Trade[] = []
     let size = 0
     for (const trade of matched.slice(offset, offset + limit)) {
-      const row = summarizeTradeRow(trade, strategyNames, readTradingDay(trade))
+      const row = summarizeTradeRow(trade, strategyNames, readTradingDay(trade), executionRecord(trade, env.trades))
       size += JSON.stringify(row).length + 1
       if (size > 22_000) break
       rows.push(row)
@@ -588,7 +629,11 @@ export function executeAssistantTool(
     const session = typeof args.session === 'string' ? args.session : undefined
     const groupBy = typeof args.groupBy === 'string' ? args.groupBy : 'none'
 
-    const pool = activeTrades.filter(trade => {
+    const resultSet = typeof args.resultSet === 'string' ? sideEffects.resultSets?.get(args.resultSet) : undefined
+    if (args.resultSet !== undefined && !resultSet) return JSON.stringify({ error: '结果集已失效，请重新查询要核算的交易。' })
+    const selected = env.writePolicy?.selectedOnly ? new Set(env.selectedIds ?? []) : undefined
+    const pool = (resultSet ?? activeRecords(env.trades)).filter(trade => {
+      if (selected && !selected.has(trade.id)) return false
       if (visibleIds ? (trade.tradeKind !== 'live' && trade.tradeKind !== 'paper')
         : trade.tradeKind !== 'live' || trade.liveStageId !== stageId) return false
       const day = readTradingDay(trade)
@@ -629,6 +674,7 @@ export function executeAssistantTool(
 
     const overall = calc(pool)
     const qualifier = [
+      selected ? '已勾选交易' : resultSet ? '查询结果集' : '',
       fromDay || toDay ? `${fromDay ?? '不限起日'} 至 ${toDay ?? '不限止日'}` : '',
       symbol, strategyName, session,
     ].filter(Boolean).join(' · ')
@@ -652,7 +698,7 @@ export function executeAssistantTool(
     if (!metricBlocks.some(existing => JSON.stringify(existing) === JSON.stringify(block))) metricBlocks.push(block)
     const registerMetricTrades = (metrics: ReturnType<typeof calc>) => {
       for (const result of [metrics.best, metrics.worst]) {
-        const trade = result && tradeByRef.get(result.ref.toUpperCase())
+        const trade = result && indexedTrade(env.trades, result.ref.toUpperCase())
         if (trade) sideEffects.referencedTrades.push(trade)
       }
     }
@@ -693,12 +739,12 @@ export function executeAssistantTool(
 
   if (name === 'get_trade_detail') {
     const ref = typeof args.ref === 'string' ? args.ref.trim().toUpperCase() : ''
-    const trade = tradeByRef.get(ref)
+    const trade = indexedTrade(env.trades, ref)
     if (!trade || !inReadScope(trade)) {
       return JSON.stringify({ error: `未找到编号 ${ref}`, hint: '请先调用 query_trades 获取准确编号。' })
     }
     sideEffects.referencedTrades.push(trade)
-    const original = trade.tradeKind === 'case' && activeTrades.find(item => item.id === trade.sourceTradeId && item.tradeKind !== 'case')
+    const original = trade.tradeKind === 'case' && executionRecord(trade, env.trades)
     const execution = original || trade
     const prices = tradePriceEvidence(execution)
     const position = tradePositionEvidence(trade, original || undefined)
@@ -779,24 +825,23 @@ export function executeAssistantTool(
     const keyword = typeof args.keyword === 'string' ? args.keyword.trim().toLowerCase() : undefined
     const limit = Math.min(8, Math.max(1, typeof args.limit === 'number' ? Math.round(args.limit) : 5))
 
-    const cases = activeTrades.filter(t => t.tradeKind === 'case')
-    const scored = cases.map(item => {
-      let score = 0
-      if (symbol && matchSymbol(item, symbol)) score += 3
-      if (strategyName && matchStrategy(item, strategyName)) score += 3
-      if (side && item.side === side) score += 1
-      const plain = stripNoteToPlainText(item.note).toLowerCase()
+    const cases = activeRecords(env.trades).filter(item => item.tradeKind === 'case' &&
+      matchSymbol(item, symbol) && matchStrategy(item, strategyName) && (!side || item.side === side))
+    const matches = cases.flatMap(item => {
+      if (!keyword) return [{ item, score: 0 }]
+      const tags = [...(item.tags ?? []), ...(item.mistakeTags ?? [])].map(tag => tag.toLowerCase())
+      const note = stripNoteToPlainText(item.note).toLowerCase()
       const original = stripNoteToPlainText(item.sourceNoteHtml ?? '').toLowerCase()
-      const allTags = [...(item.tags ?? []), ...(item.mistakeTags ?? [])].join(' ').toLowerCase()
-      if (keyword && (plain.includes(keyword) || original.includes(keyword) || allTags.includes(keyword))) score += 4
-      return { item, score }
+      const score = (tags.includes(keyword) ? 4 : tags.some(tag => tag.includes(keyword)) ? 2 : 0) +
+        Number(note.includes(keyword)) + Number(original.includes(keyword))
+      return score ? [{ item, score }] : []
     })
-      .filter(entry => entry.score > 0 || (!symbol && !strategyName && !keyword))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit)
+    const scored = matches.sort((a, b) => b.score - a.score ||
+      b.item.openedAt.localeCompare(a.item.openedAt) || a.item.ref.localeCompare(b.item.ref)).slice(0, limit)
 
     for (const entry of scored) sideEffects.referencedTrades.push(entry.item)
     return JSON.stringify({
+      source: '本资料库的历史案例，仅供对照', totalMatched: matches.length, returned: scored.length,
       matchedCases: scored.map(({ item }) => ({
         ref: item.ref,
         symbol: item.symbol,
@@ -909,7 +954,7 @@ export function executeAssistantTool(
     }
     const refs = [...new Set<string>(args.refs.map((ref: string) => ref.trim().toUpperCase()))]
     const rows = refs.flatMap(ref => {
-      const trade = tradeByRef.get(ref)
+      const trade = indexedTrade(env.trades, ref)
       return trade && inReadScope(trade) ? [trade] : []
     })
     if (selectedIds && rows.some(trade => !selectedIds.has(trade.id))) return { error: outsideSelection }
@@ -1129,8 +1174,8 @@ export function executeAssistantTool(
       return JSON.stringify({ error: 'removeFromTrades 与 removeFromPresets 至少需要一项为 true。' })
     }
 
-    const normalTrades = activeTrades.filter(t => (t.tags ?? []).some(x => x.trim() === tag))
-    const mistakeTrades = activeTrades.filter(t => (t.mistakeTags ?? []).some(x => x.trim() === tag))
+    const normalTrades = activeRecords(env.trades).filter(t => (t.tags ?? []).some(x => x.trim() === tag))
+    const mistakeTrades = activeRecords(env.trades).filter(t => (t.mistakeTags ?? []).some(x => x.trim() === tag))
     const inNormalPreset = env.tagPresets.includes(tag)
     const inMistakePreset = env.mistakeTagPresets.includes(tag)
 
@@ -1144,8 +1189,8 @@ export function executeAssistantTool(
     const affected = resolvedKind === 'mistake' ? mistakeTrades : normalTrades
     const inPreset = resolvedKind === 'mistake' ? inMistakePreset : inNormalPreset
     if (!affected.length && !inPreset) {
-      const usedNormal = [...new Set(activeTrades.flatMap(t => t.tags ?? []))].slice(0, 20)
-      const usedMistake = [...new Set(activeTrades.flatMap(t => t.mistakeTags ?? []))].slice(0, 20)
+      const usedNormal = [...new Set(activeRecords(env.trades).flatMap(t => t.tags ?? []))].slice(0, 20)
+      const usedMistake = [...new Set(activeRecords(env.trades).flatMap(t => t.mistakeTags ?? []))].slice(0, 20)
       return JSON.stringify({
         error: `未在任何记录或标签预设中找到「${tag}」`,
         availableTags: [...new Set([...env.tagPresets, ...usedNormal])].slice(0, 25),

@@ -107,11 +107,12 @@ export async function compareNoteReasoning(sample: NoteComparison, trades: reado
   try {
     const value=JSON.parse(response.content.trim().replace(/^`{3}(?:json)?\s*/i,'').replace(/\s*`{3}$/,''))
     const sources: Array<{ref:string;quote:string}> = Array.isArray(value.support) ? value.support.filter(valid) : []
-    const refs = [...new Set(sources.map(row=>row.ref))]
+    const distinct = [...new Map(sources.map(row => [row.ref, row])).values()].slice(0, 4)
+    const refs = distinct.map(row => row.ref)
     if (refs.length>=2 && typeof value.finding==='string' && value.finding.trim()) {
-      blocks.push({title:'复盘中反复出现的判断依据',text:value.finding.slice(0,500)+'\n\n'+sources.slice(0,4).map(row=>row.ref+'「'+row.quote+'」').join('\n'),evidence:refs})
+      blocks.push({title:'复盘中反复出现的判断依据',text:value.finding.slice(0,500)+'\n\n'+distinct.map(row=>row.ref+'「'+row.quote+'」').join('\n'),evidence:refs})
       const ex=value.exception
-      if (valid(ex) && !refs.includes(ex.ref) && typeof value.exception.explanation==='string')
+      if (valid(ex) && !sources.some(source => source.ref === ex.ref) && typeof value.exception.explanation==='string')
         blocks.push({title:'一处不同的写法',text:value.exception.explanation.slice(0,300)+'\n'+ex.ref+'「'+ex.quote+'」',evidence:[ex.ref]})
     }
   } catch { /* An incomplete model response cannot establish a recurring pattern. */ }
