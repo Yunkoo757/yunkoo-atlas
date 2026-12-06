@@ -49,7 +49,7 @@ async function clearModel(page) {
   assert(cleared.ok, cleared.error)
 }
 
-async function testAtomicRetry(page, ask, read) {
+async function testAtomicRetry(page, ask, read, launcher) {
   const weekly = () => read().then(snapshot => snapshot.weeklyReviews.find(review => review.weekStart === weekStart))
   const matchingNotes = () => read().then(snapshot => snapshot.quickNotes.filter(note =>
     note.title === retryNoteTitle || note.contentHtml.includes(retryNoteBody)))
@@ -64,11 +64,14 @@ async function testAtomicRetry(page, ask, read) {
   await plan.getByText(retryCriteria, { exact: true }).waitFor()
   assert.equal((await matchingNotes()).length, 0)
 
+  const closeAssistant = page.getByRole('button', { name: '关闭复盘助手', exact: true })
+  await closeAssistant.click()
   await page.getByRole('button', { name: '完成本周复盘', exact: true }).click()
   const reopen = page.getByRole('button', { name: '重新打开', exact: true })
   await reopen.waitFor()
   await page.waitForFunction(async week => (await window.journalBridge.loadSnapshot())
     .weeklyReviews.find(review => review.weekStart === week)?.status === 'completed', weekStart)
+  await launcher.click()
   for (let attempt = 0; attempt < 2; attempt++) {
     await execute.click()
     await plan.getByText(/本周复盘已完成，请重新打开后再更新草稿/).waitFor()
@@ -76,7 +79,9 @@ async function testAtomicRetry(page, ask, read) {
     assert.equal((await weekly()).commitmentText, baseline.commitmentText)
   }
   await page.screenshot({ path: join(output, 'retry-blocked.png'), animations: 'disabled' })
+  await closeAssistant.click()
   await reopen.click()
+  await launcher.click()
   await execute.click()
   const receipt = page.getByRole('region', { name: '执行结果回执' }).last()
   await receipt.getByText('已执行 2 项操作', { exact: true }).waitFor()
@@ -119,7 +124,7 @@ async function testRealModel(page, ask, read, launcher, profile) {
     await receipt.getByRole('button', { name: '一键整批撤销' }).click()
     await receipt.getByText('已撤销本次批次').waitFor()
     assert(!(await read()).trades.some(trade => trade.tags.includes(tag)))
-    const retry = await testAtomicRetry(page, ask, read)
+    const retry = await testAtomicRetry(page, ask, read, launcher)
     await launcher.click()
     return { model: connection.value.model, host: new URL(baseUrl || 'https://api.deepseek.com').hostname, batch: {
       matched: 100, written: actualIds.length, outOfScope: nextTrades.length, outsideScopeUnchanged: true, undone: true,
@@ -236,7 +241,7 @@ async function testConfiguredModel(page, ask, read, launcher) {
   await page.getByRole('button', { name: '确认', exact: true }).click()
   assert.deepEqual(calls, ['query', { matched: 100, returned: 20 }, 'tools-rejected', 'read-only-fallback', 'tools-rejected',
     'compute_metrics', 'partial'])
-  const retry = await testAtomicRetry(page, ask, read)
+  const retry = await testAtomicRetry(page, ask, read, launcher)
   await clearModel(page)
   await launcher.click()
   return { calls, retry }
