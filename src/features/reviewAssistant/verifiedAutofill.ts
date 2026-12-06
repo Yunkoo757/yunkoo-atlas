@@ -1,6 +1,8 @@
 import type { Strategy } from '@/data/strategies'
 import type { Trade } from '@/data/trades'
 import type { OandaOpeningOrder } from '@/lib/brokerReconciliation'
+import type { ReviewAnswer } from './contracts'
+import type { RecordRepairPreview } from './recordRepair'
 import type { AssistantQuestionPlan } from './assistantQuestion'
 import { planAutomaticRepair } from './automaticRepair'
 import type { AssistantContext } from './conversationEvidence'
@@ -37,4 +39,27 @@ export function verifiedAutofill(plan: AssistantQuestionPlan, context: Assistant
     request: { librarySession: input.librarySession, rows, intent: { field: 'stopPips', targetText: plan.question } },
     trustedOpeningOnly: true,
   }).previews
+}
+
+export function describeVerifiedStopFill(
+  plan: AssistantQuestionPlan, before: AssistantContext, after: AssistantContext,
+  repairs: readonly RecordRepairPreview[],
+): ReviewAnswer {
+  const requested = new Set(plan.refs)
+  const filled = new Set(repairs.map(item => item.before.ref))
+  const pending = before.weeklyReadiness?.rows.filter(row => !row.provisional && row.gaps.includes('missingStopPips') &&
+    !filled.has(row.trade.ref) && (!requested.size || requested.has(row.trade.ref.toUpperCase()))) ?? []
+  const pendingRefs = pending.slice(0, 6).map(row => row.trade.ref)
+  const refs = new Set([...filled, ...pendingRefs])
+  const examples = pendingRefs.length ? `先核对 ${pendingRefs.join('、')}${pending.length > pendingRefs.length ? ' 等记录' : ''}的原订单。` : ''
+  return {
+    blocks: [{
+      title: '止损补录依据',
+      text: `开仓订单支持补录 ${repairs.length} 笔。` +
+        (pending.length ? `还有 ${pending.length} 笔缺乏可直接补录的开仓依据。${examples}` : ''),
+      evidence: after.records.filter(row => refs.has(row.displayRef)).map(row => row.ref),
+      verified: true,
+    }],
+    actions: [],
+  }
 }

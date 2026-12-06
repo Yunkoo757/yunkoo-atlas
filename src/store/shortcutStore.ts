@@ -106,6 +106,8 @@ export const useShortcutStore = create<ShortcutState>()((set, get) => ({
         prev.orderedIds.every((id, i) => id === ctx.orderedIds[i]) &&
         prev.visibleIds?.length === ctx.visibleIds?.length &&
         (prev.visibleIds?.every((id, i) => id === ctx.visibleIds?.[i]) ?? true) &&
+        prev.selectedIds?.length === ctx.selectedIds?.length &&
+        (prev.selectedIds?.every((id, i) => id === ctx.selectedIds?.[i]) ?? true) &&
         prev.filter.type === ctx.filter.type &&
         prev.filter.strategyId === ctx.filter.strategyId &&
         prev.filter.period === ctx.filter.period &&

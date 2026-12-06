@@ -27,8 +27,7 @@ import { StrategyIcon } from '@/components/StrategyIcon'
 import { matchesSearchQuery } from '@/lib/tradeFilters'
 import { collectLimitedCommandMatches } from '@/lib/commandPaletteSearch'
 import { findDateSearchTrades, parseCommandDateQuery, type CommandSearchSession } from '@/lib/commandDateSearch'
-import { findIndexedCommandMatches, indexCommandNote, indexCommandTrade } from './commandPaletteIndex'
-import { textFromQuickNoteHtml } from '@/data/quickNotes'
+import { commandBodyExcerptMatcher, findIndexedCommandMatches, indexCommandNote, indexCommandTrade, type CommandBodyExcerpt } from './commandPaletteIndex'
 import {
   normalizeSavedViewPath,
   savedViewSearch,
@@ -65,6 +64,7 @@ interface Cmd {
   shortcut?: string
   date?: string
   source?: string
+  excerpt?: CommandBodyExcerpt
   keywords?: string
   run: () => void
 }
@@ -130,11 +130,16 @@ function CommandPaletteDialog({
   onNavigateResult: (session: CommandSearchSession) => void
 }) {
   const [q, setQ] = useState(initialSession?.query ?? '')
-  const [limit, setLimit] = useState(initialSession?.limit ?? MAX_SEARCH_RESULTS)
+  const [pagination, setPagination] = useState({
+    query: initialSession?.query.trim() ?? '', limit: initialSession?.limit ?? MAX_SEARCH_RESULTS,
+  })
   const exitRef = useExitClone<HTMLDivElement>()
   const requestClose = onClose
   const deferredQuery = useDeferredValue(q)
+  const limit = pagination.query === deferredQuery.trim() ? pagination.limit : MAX_SEARCH_RESULTS
   const pendingEnter = useRef<string | null>(null)
+  const revealKeyboardSelection = useRef(false)
+  const resetResultsScroll = useRef(false)
   const [active, setActive] = useState(0)
   const navigate = useNavigate()
   const location = useLocation()
@@ -340,6 +345,7 @@ function CommandPaletteDialog({
 
     const resolveStrategyName = (strategyId: string | undefined) =>
       (strategyId ? strategyNames.get(strategyId) : undefined) ?? '未分类'
+    const excerptFor = commandBodyExcerptMatcher(query)
     const tradeCommand = (trade: (typeof trades)[number]): Cmd => ({
       id: 't-' + trade.id,
       group: dateQuery.kind === 'date' ? dateQuery.label : '交易',
@@ -348,6 +354,7 @@ function CommandPaletteDialog({
       hint: trade.ref,
       date: trade.openedAt.slice(0, 10),
       source: { case: '案例', paper: '模拟盘', backtest: '回测', live: '日志' }[trade.tradeKind],
+      excerpt: dateQuery.kind === 'text' ? excerptFor(indexCommandTrade(trade, resolveStrategyName(trade.strategyId)).body) : undefined,
       run: openResult('t-' + trade.id, tradeDetailPath(trade)),
     })
     if (dateQuery.kind === 'incomplete' || dateQuery.kind === 'invalid') return { commands: [], total: 0 }
@@ -402,15 +409,20 @@ function CommandPaletteDialog({
     commands.push(...matchingTrades.slice(0, Math.max(0, limit - commands.length)).map(tradeCommand))
     total += matchingTrades.length
 
-    commands.push(...matchingNotes.slice(0, Math.max(0, limit - commands.length)).map((note): Cmd => ({
+    commands.push(...matchingNotes.slice(0, Math.max(0, limit - commands.length)).map((note): Cmd => {
+      const { body } = indexCommandNote(note)
+      const excerpt = excerptFor(body)
+      return {
         id: 'note-' + note.id,
         group: '随记',
         icon: <NoteNavIcon size={ICON_MD} />,
         label: note.title.trim() || '未命名随记',
-        hint: textFromQuickNoteHtml(note.contentHtml).slice(0, 48) || undefined,
+        hint: excerpt ? undefined : body.slice(0, 48) || undefined,
+        excerpt,
         keywords: '随记 笔记 灵感',
         run: openResult('note-' + note.id, `/notes/${note.id}`),
-      })))
+      }
+    }))
     total += matchingNotes.length
 
     const savedViewMatches = collectLimitedCommandMatches(
@@ -480,6 +492,15 @@ function CommandPaletteDialog({
   ])
 
   const commands = searchResult.commands
+  const groups = useMemo(() => {
+    const sections: { label: string; first: number; items: Cmd[] }[] = []
+    commands.forEach((command, index) => {
+      const previous = sections.at(-1)
+      if (previous?.label === command.group) previous.items.push(command)
+      else sections.push({ label: command.group, first: index, items: [command] })
+    })
+    return sections
+  }, [commands])
   const hasMore = searchResult.total > commands.length
   const showEmpty = commands.length === 0
   const queryPending = q.trim() !== deferredQuery.trim()
@@ -510,21 +531,48 @@ function CommandPaletteDialog({
 
   const updateQuery = (value: string) => {
     pendingEnter.current = null
+    revealKeyboardSelection.current = false
+    resetResultsScroll.current = true
     setQ(value)
     setActive(0)
-    setLimit(MAX_SEARCH_RESULTS)
-    if (listRef.current) listRef.current.scrollTop = 0
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const restoredActive = initialSession?.activeId
       ? commands.findIndex((command) => command.id === initialSession.activeId) : -1
-    if (restoredActive >= 0) setActive(restoredActive)
-    const frame = requestAnimationFrame(() => {
+    if (restoredActive >= 0) {
+      setActive(restoredActive)
       if (listRef.current) listRef.current.scrollTop = initialSession?.scrollTop ?? 0
-    })
-    return () => cancelAnimationFrame(frame)
+    }
   }, [])
+
+  const revealOption = useCallback((index: number) => {
+    const list = listRef.current
+    const option = document.getElementById(`${listboxId}-option-${index}`)
+    if (!list || !option) return
+    const listRect = list.getBoundingClientRect()
+    const optionRect = option.getBoundingClientRect()
+    const headerHeight = option.parentElement?.firstElementChild?.getBoundingClientRect().height ?? 0
+    const padding = getComputedStyle(list)
+    const top = listRect.top + Number.parseFloat(padding.paddingBlockStart) + headerHeight
+    const bottom = listRect.bottom - Number.parseFloat(padding.paddingBlockEnd)
+    if (optionRect.top < top) list.scrollTop -= Math.ceil(top - optionRect.top)
+    else if (optionRect.bottom > bottom) list.scrollTop += Math.ceil(optionRect.bottom - bottom)
+  }, [listboxId])
+
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (queryPending || !list) return
+    if (resetResultsScroll.current) {
+      resetResultsScroll.current = false
+      list.scrollTop = 0
+      setPagination({ query: deferredQuery.trim(), limit: MAX_SEARCH_RESULTS })
+    }
+    if (revealKeyboardSelection.current) {
+      revealKeyboardSelection.current = false
+      revealOption(active)
+    }
+  }, [active, commands, deferredQuery, queryPending, revealOption])
 
   useEffect(() => {
     if (queryPending) return
@@ -540,11 +588,15 @@ function CommandPaletteDialog({
     setActive((current) => Math.min(current, Math.max(0, commands.length - 1)))
   }, [commands.length])
 
-  // 选中项滚动可见
-  useEffect(() => {
-    const el = listRef.current?.querySelector<HTMLElement>('.cmdk-item.is-active')
-    el?.scrollIntoView({ block: 'nearest' })
-  }, [active])
+  const selectWithKeyboard = (index: number) => {
+    if (index === active) revealOption(index)
+    else {
+      revealKeyboardSelection.current = true
+      setActive(index)
+    }
+  }
+
+  const loadMore = () => setPagination({ query: deferredQuery.trim(), limit: limit + MAX_SEARCH_RESULTS })
 
   const onKey = (e: React.KeyboardEvent) => {
     if (isComposingKey(e.nativeEvent)) return
@@ -555,12 +607,12 @@ function CommandPaletteDialog({
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       if (hasMore && active === commands.length - 1) {
-        setLimit((current) => current + MAX_SEARCH_RESULTS)
-        setActive(active + 1)
-      } else setActive((a) => Math.min(a + 1, Math.max(0, commands.length - 1)))
+        loadMore()
+        selectWithKeyboard(active + 1)
+      } else selectWithKeyboard(Math.min(active + 1, Math.max(0, commands.length - 1)))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setActive((a) => Math.max(a - 1, 0))
+      selectWithKeyboard(Math.max(active - 1, 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
       if (queryPending) pendingEnter.current = q
@@ -570,10 +622,6 @@ function CommandPaletteDialog({
       requestClose()
     }
   }
-
-  // 分组渲染
-  let lastGroup = ''
-  let flatIndex = -1
 
   return createPortal(
     <div ref={exitRef} className="cmdk-overlay" role="presentation" onMouseDown={requestClose}>
@@ -612,7 +660,7 @@ function CommandPaletteDialog({
         }}
       >
         <div className={'cmdk-input-row' + (q ? ' has-value' : '')}>
-          <Search size={ICON_MD} className="cmdk-search-icon" />
+          <Search size={ICON_MD} className="cmdk-search-icon" aria-hidden />
           <input
             ref={inputRef}
             className="cmdk-input"
@@ -630,14 +678,14 @@ function CommandPaletteDialog({
             onKeyDown={onKey}
           />
           {q ? (
-            <button
-              type="button"
+            <Button
+              size="sm"
               className="cmdk-clear"
               onClick={() => { updateQuery(''); inputRef.current?.focus() }}
               aria-label="清除搜索"
             >
-              <X size={ICON_SM} />
-            </button>
+              <X size={ICON_SM} aria-hidden />
+            </Button>
           ) : null}
         </div>
         <div
@@ -648,6 +696,7 @@ function CommandPaletteDialog({
           aria-label="命令结果"
           aria-busy={queryPending}
           onScroll={() => {
+            if (queryPending) return
             sessionRef.current = { ...sessionRef.current, scrollTop: listRef.current?.scrollTop ?? 0 }
             onRemember(sessionRef.current)
           }}
@@ -658,58 +707,61 @@ function CommandPaletteDialog({
                 : dateQuery.kind === 'date' ? `${dateQuery.label}没有匹配的记录` : '没有匹配项'}
             </div>
           )}
-          {commands.map((c) => {
-            flatIndex++
-            const idx = flatIndex
-            const showHeader = c.group !== lastGroup
-            lastGroup = c.group
-            return (
-              <div key={c.id} role="presentation">
-                {showHeader && <div className="cmdk-group" role="presentation">{c.group}</div>}
-                <button
-                  id={`${listboxId}-option-${idx}`}
-                  type="button"
-                  role="option"
-                  aria-selected={!queryPending && idx === active}
-                  aria-disabled={queryPending || undefined}
-                  tabIndex={-1}
-                  className={'cmdk-item' + (idx === active ? ' is-active' : '')}
-                  onMouseDown={event => event.preventDefault()}
-                  onMouseMove={() => { if (!queryPending) setActive(idx) }}
-                  onClick={() => { if (!queryPending) c.run() }}
-                >
-                  <span className="cmdk-item-icon">{c.icon}</span>
-                  {c.date && <span className="cmdk-item-date">{c.date}</span>}
-                  <OverflowTooltip text={c.label}>
-                    <span className="cmdk-item-label">{c.label}</span>
-                  </OverflowTooltip>
-                  {c.source && <span className="cmdk-item-source">{c.source}</span>}
-                  {c.hint ? (
-                    <OverflowTooltip text={c.hint}>
-                      <span className="cmdk-item-hint">{c.hint}</span>
-                    </OverflowTooltip>
-                  ) : null}
-                  {c.shortcut ? (
-                    <span className="cmdk-item-kbd-group">
-                      {c.shortcut.split(/\s+/).flatMap((part) => {
-                        const tokens = part.match(/^[⌘⇧⌥⌃]+(?=.+$)/)
-                          ? [...part.match(/^[⌘⇧⌥⌃]+/)![0], part.replace(/^[⌘⇧⌥⌃]+/, '')]
-                          : part.includes('+') && part.length > 1
-                            ? part.split('+')
-                            : [part]
-                        return tokens
-                      }).map((token, tokenIdx) => (
-                        <Kbd key={tokenIdx} className="cmdk-item-kbd">{token}</Kbd>
-                      ))}
+          {groups.map(({ label, first, items }) => (
+            <div key={items[0]!.id} role="group" aria-labelledby={`${listboxId}-group-${first}`}>
+              <div className="cmdk-group" id={`${listboxId}-group-${first}`}>{label}</div>
+              {items.map((c, index) => {
+                const idx = first + index
+                return (
+                  <button
+                    key={c.id}
+                    id={`${listboxId}-option-${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={!queryPending && idx === active}
+                    aria-disabled={queryPending || undefined}
+                    tabIndex={-1}
+                    className={'cmdk-item' + (!queryPending && idx === active ? ' is-active' : '') + (c.excerpt ? ' has-excerpt' : '')}
+                    onMouseDown={event => event.preventDefault()}
+                    onMouseMove={() => { if (!queryPending) setActive(idx) }}
+                    onClick={() => { if (!queryPending) c.run() }}
+                  >
+                    <span className="cmdk-item-icon">{c.icon}</span>
+                    <span className="cmdk-item-content">
+                      <OverflowTooltip text={c.label}>
+                        <span className="cmdk-item-label">{c.label}</span>
+                      </OverflowTooltip>
+                      {c.excerpt && <span className="cmdk-item-excerpt">
+                        {c.excerpt.before}<mark>{c.excerpt.match}</mark>{c.excerpt.after}
+                      </span>}
                     </span>
-                  ) : null}
-                  {idx === active && (
-                    <CornerDownLeft size={ICON_SM} className="cmdk-item-enter" />
-                  )}
-                </button>
-              </div>
-            )
-          })}
+                    {c.date && <span className="cmdk-item-date">{c.date}</span>}
+                    {c.source && <span className="cmdk-item-source">{c.source}</span>}
+                    {c.hint ? (
+                      <OverflowTooltip text={c.hint}>
+                        <span className="cmdk-item-hint">{c.hint}</span>
+                      </OverflowTooltip>
+                    ) : null}
+                    {c.shortcut ? (
+                      <span className="cmdk-item-kbd-group">
+                        {c.shortcut.split(/\s+/).flatMap((part) => {
+                          const tokens = part.match(/^[⌘⇧⌥⌃]+(?=.+$)/)
+                            ? [...part.match(/^[⌘⇧⌥⌃]+/)![0], part.replace(/^[⌘⇧⌥⌃]+/, '')]
+                            : part.includes('+') && part.length > 1
+                              ? part.split('+')
+                              : [part]
+                          return tokens
+                        }).map((token, tokenIdx) => (
+                          <Kbd key={tokenIdx} className="cmdk-item-kbd">{token}</Kbd>
+                        ))}
+                      </span>
+                    ) : null}
+                    <CornerDownLeft size={ICON_SM} className="cmdk-item-enter" aria-hidden />
+                  </button>
+                )
+              })}
+            </div>
+          ))}
         </div>
           {hasMore && (
             <div className="cmdk-result-note">
@@ -717,7 +769,7 @@ function CommandPaletteDialog({
                 已显示 {commands.length} 项，共 {searchResult.total} 项
               </span>
               <Button size="sm" disabled={queryPending} onClick={() => {
-                setLimit((current) => current + MAX_SEARCH_RESULTS)
+                loadMore()
                 inputRef.current?.focus()
               }}>加载更多</Button>
             </div>

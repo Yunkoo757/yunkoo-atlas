@@ -2,6 +2,7 @@ import { waitFor } from '../test/browserTiming'
 import { createRoot } from 'react-dom/client'
 import { ToastHost } from '@/components/Toast'
 import { BatchActionBar } from '@/components/ui/BatchActionBar'
+import { ModalShell } from '@/components/ui/ModalShell'
 import { toast, toastStore } from '@/lib/toast'
 import '@/styles/tokens.css'
 import '@/styles/global.css'
@@ -41,7 +42,7 @@ async function run(): Promise<void> {
     await Promise.all(short.getAnimations().map(animation => animation.finished))
     const shortBox = short.getBoundingClientRect()
     assert(shortBox.width < 210 && shortBox.height <= 40, '短成功回执应随文字收宽并保持紧凑')
-    assert(window.innerWidth - shortBox.right >= 23 && window.innerHeight - shortBox.bottom >= 23, '回执应与右下窗口边缘保持安全距离')
+    assert(Math.abs(window.innerWidth - shortBox.right - 24) < 1 && Math.abs(window.innerHeight - shortBox.bottom - 24) < 1, '回执应与右下窗口边缘各保持 24px')
     assert(short.getAttribute('role') === 'status' && short.getAttribute('aria-live') === 'polite', '成功回执应礼貌播报')
     assert(document.activeElement === editor, '成功回执出现时不得打断输入')
     assert(shortId !== null, '成功回执未入队')
@@ -113,6 +114,36 @@ async function run(): Promise<void> {
     close.click()
     assert(actionCalls === 1, '关闭通知不应触发重试')
     await waitFor(() => !document.querySelector('.toast-panel'), '关闭后错误仍占用界面')
+
+    toast('已恢复交易', { actionLabel: '撤销', onAction: () => { actionCalls += 1 } })
+    await waitFor(() => Boolean(document.querySelector('.toast-action')), '缺少上一轮的撤销入口')
+    root.render(
+      <>
+        <ToastHost />
+        <ModalShell title="核对账单" onClose={() => root.render(<ToastHost />)} footer={
+          <button onClick={() => toast('保存失败，请重试', { tone: 'error' })}>保存</button>
+        }>
+          <div style={{ minHeight: '120vh' }}>核对内容</div>
+        </ModalShell>
+      </>,
+    )
+    await waitFor(() => Boolean(document.querySelector('[role="dialog"]')) && !document.querySelector('.toast-action'), '上一轮的撤销应等待当前弹窗关闭')
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const footer = dialog.querySelector('footer')!
+    const save = footer.querySelector('button')!
+    await waitFor(() => document.activeElement === dialog.querySelector('.modal-shell-close'), '弹窗未完成初始焦点定位')
+    save.focus()
+    save.click()
+    await waitFor(() => Boolean(dialog.querySelector('.toast-panel[role="alert"]')), '当前弹窗的保存错误须在弹窗内可见')
+    const notice = dialog.querySelector<HTMLElement>('.toast-panel[role="alert"]')!
+    await Promise.all(notice.getAnimations().map(animation => animation.finished))
+    assert(notice.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top, '通知不得挡住弹窗页脚')
+    assert(document.activeElement === save, '弹窗显示失败反馈时应保留保存键焦点')
+    notice.querySelector<HTMLButtonElement>('.toast-close')!.click()
+    dialog.querySelector<HTMLButtonElement>('.modal-shell-close')!.click()
+    await waitFor(() => Boolean(document.querySelector('body > .toast-host .toast-action')), '关闭弹窗后应恢复原有撤销')
+    document.querySelector<HTMLButtonElement>('body > .toast-host .toast-action')!.click()
+    assert(Number(actionCalls) === 2, '恢复后的撤销应只执行一次')
   } finally {
     toastStore.dismiss()
     root.unmount()

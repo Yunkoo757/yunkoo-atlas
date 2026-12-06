@@ -1,0 +1,118 @@
+import { reviewNoteContent } from '@/lib/reviewCompletion'
+import { isExecutedClosed } from '@/lib/tradeStatus'
+import type { Trade } from '@/data/trades'
+import type { RichReviewAnswer } from './agentContracts'
+import { executeAssistantTool, type ToolExecutionEnv, type ToolExecutionSideEffects } from './assistantTools'
+import type { AssistantQuestionPlan } from './assistantQuestion'
+import type { AssistantContext } from './conversationEvidence'
+
+/** 常见的「找缺项并加标签」整句直达完整本地结果。其他组合交给模型规划。 */
+export function planMissingReviewTag(question: AssistantQuestionPlan, context: AssistantContext, env: ToolExecutionEnv): RichReviewAnswer | undefined {
+  const match = /^(?:请|帮我)?\s*(?:找出|筛出|筛选|看看)(本周|这周|上周|当前列表|当前范围|当前勾选)\s*(?:所有|全部)?\s*缺(?:少)?(复盘正文|截图)的(?:已平仓)?(?:交易|记录|案例)[，, ]*(?:并|再)?(?:给它们|给这些记录|把它们)?(?:都)?(?:加上|添加|打上)\s*[“「"『]([^”」"』\n]{1,32})[”」"』]\s*(?:标签)?(?:[，, ]+正文我(?:自己|亲自)写)?[。！!]?$/u.exec(question.question)
+  if (!match) return undefined
+  const [, target, gap, tag] = match
+  const selected = target === '当前勾选' ? new Set(env.selectedIds ?? []) : null
+  if (selected && !selected.size) return {
+    blocks: [{ text: '请先勾选要整理的记录。', evidence: [], verified: true }], actions: [],
+  }
+  const targetScope = question.scope
+  const scoped = new Map<string, Trade>((context.auditedTrades ?? []).map(trade => [trade.id, trade]))
+  if (targetScope.kind === 'week') {
+    for (const row of context.weeklyReadiness?.rows ?? []) {
+      if (!row.provisional) scoped.set(row.trade.id, row.trade)
+    }
+  }
+  const missing = [...scoped.values()].filter(trade => {
+    if (selected && !selected.has(trade.id)) return false
+    if (question.question.includes('已平仓') && !isExecutedClosed(trade.status)) return false
+    const note = reviewNoteContent(trade.note)
+    return gap === '复盘正文' ? !note.hasText : note.imageCount === 0
+  })
+  const effects = localEffects(missing)
+  const sampleIds = new Set(missing.slice(0, 8).map(trade => trade.id))
+  const aliases = Object.keys(context.tradesByAlias).filter(key => sampleIds.has(context.tradesByAlias[key].id))
+  const proposal = missing.length && JSON.parse(executeAssistantTool(
+    'plan_update_trades', JSON.stringify({ resultSet: 'LOCAL', addTags: [tag] }), env, effects,
+  ))
+  return {
+    blocks: [{ text: proposal
+      ? proposal.error ?? `找到 ${missing.length} 条缺少${gap}的记录，已准备标签修改。`
+      : `当前范围没有缺少${gap}的匹配记录。`, verified: true, evidence: aliases }],
+    actions: [],
+    ...localPlan(effects, env),
+  }
+}
+
+function localEffects(rows: Trade[] = []): ToolExecutionSideEffects {
+  return { charts: [], referencedTrades: [], actionItems: [], resultSets: new Map([['LOCAL', rows]]) }
+}
+
+function localPlan(effects: ToolExecutionSideEffects, env: ToolExecutionEnv): Pick<RichReviewAnswer, 'rich'> {
+  if (!effects.actionItems.length) return {}
+  return { rich: { actionPlan: { id: 'plan-' + crypto.randomUUID(), librarySession: env.librarySession, items: effects.actionItems } } }
+}
+
+export function isReadOnlyAssistantRequest(question: string) {
+  return /^(?:请)?\s*(?:只|仅)(?:想)?(?:看|查|检查|核对)|(?:先不(?:要)?|别|不要|无需|不用)(?:自动|直接|帮我|给我|先){0,3}(?:补录|补上|补进去|保存|写入|修改|填写|更新)/.test(question)
+}
+
+const noteClarifier = '要记成随记的是哪段想法？可以直接发我原文。'
+const ruleClarifier = '以后需要遵循哪条规则？可以直接发我规则原文。'
+
+export function planNamedAssistantOperation(
+  question: string, env: ToolExecutionEnv, previousUserQuestion?: string, previousAnswer?: string,
+): RichReviewAnswer | undefined {
+  const answer = (text: string, effects: ToolExecutionSideEffects = localEffects()): RichReviewAnswer =>
+    ({ blocks: [{ text, verified: true, evidence: [] }], actions: [], ...localPlan(effects, env) })
+  const plan = (tool: string, args: object, text: string, effects = localEffects()) => {
+    const result = JSON.parse(executeAssistantTool(tool, JSON.stringify(args), env, effects))
+    return answer(result.error ?? text, effects)
+  }
+  const selectedTag = /^(?:请|帮我)?\s*把(?:当前)?勾选(?:的)?(?:记录|交易|案例)上(?:的)?[“「"『]([^”」"』]+)[”」"』](错因)?标签(?:去掉|移除|删除)[。！!]?$/.exec(question)
+  const libraryTag = /^(?:请|帮我)?\s*(?:从|在)(?:全局)?标签库(?:中|里)?(?:删除|移除)[“「"『]([^”」"』]+)[”」"』](错因|普通)?(?:标签)?[。！!]?$/.exec(question)
+  if (selectedTag) {
+    const [, tag, mistag] = selectedTag
+    const selected = new Set(env.selectedIds ?? [])
+    const rows = env.trades.filter(trade => !trade.deletedAt && selected.has(trade.id))
+    if (!rows.length) return answer('请先勾选要移除标签的记录。')
+    const normal = rows.filter(trade => trade.tags.includes(tag))
+    const mistake = rows.filter(trade => trade.mistakeTags.includes(tag))
+    if (!mistag && normal.length && mistake.length) return answer(`勾选记录里同时有普通和错因标签「${tag}」，请指定要移除哪一种。`)
+    const targets = mistag || !normal.length ? mistake : normal
+    if (!targets.length) return answer(`勾选记录中没有匹配的标签「${tag}」。`)
+    const patch = targets === mistake ? { removeMistakeTags: [tag] } : { removeTags: [tag] }
+    return plan('plan_update_trades', { resultSet: 'LOCAL', ...patch },
+      `已准备移除 ${targets.length} 条勾选记录上的标签「${tag}」。`, localEffects(targets))
+  }
+  if (libraryTag) {
+    const [, tag, kind] = libraryTag
+    return plan('plan_delete_tag', { tag, ...(kind && { tagKind: kind === '错因' ? 'mistake' : 'normal' }) },
+      `请核对标签「${tag}」的全库影响范围。`)
+  }
+
+  const note = /^(?:请|帮我)?\s*(?:记(?:成)?一?条?随记|新建(?:一条)?随记)[：:]\s*(.+)$/s.exec(question)
+  const rule = /^(?:请|帮我)?\s*(?:记住(?:这条)?规则|(?:把|将)(?:这条)?规则(?:记入|加到)手册)[：:]\s*(.+)$/s.exec(question)
+  const notesFromContext = /^(?:请|帮我)?\s*把(?:这个|刚才的|上面那个)想法记成随记[。！!]?$/.test(question)
+  const ruleFromContext = /^(?:以后|今后)复盘都?按这条规则提醒我[。！!]?$/.test(question)
+  if (note || notesFromContext) {
+    const content = note?.[1] ?? /^(?:我的)?想法[：:]\s*(.+)$/s.exec(previousUserQuestion ?? '')?.[1]
+    if (!content?.trim()) return answer(noteClarifier)
+    return plan('plan_create_quick_note', { title: '盘后随记', contentMarkdown: content }, '已准备新建随记。')
+  }
+  if (rule || ruleFromContext) {
+    const content = rule?.[1] ?? /^(?:我的)?规则[：:]\s*(.+)$/s.exec(previousUserQuestion ?? '')?.[1]
+    if (!content?.trim()) return answer(ruleClarifier)
+    return plan('plan_update_playbook', { mode: 'append', content }, '已准备将这条规则追加到交易系统手册。')
+  }
+  const suppliedNote = /^(?:我的)?想法[：:]\s*(.+)$/s.exec(question)?.[1]
+  const suppliedRule = /^(?:我的)?规则[：:]\s*(.+)$/s.exec(question)?.[1]
+  const plainContinuation = !/[？?]|多少|什么|哪[些笔条个]|怎么|如何|有无|有没有/.test(question) &&
+    !/^(?:不(?:用了|用|要)|取消|算了|帮我|请|只看|查|打开|对比|统计|切换|核对|检查|看一下|分析|列出|找出|筛出|盘点)/.test(question)
+  if (previousAnswer === noteClarifier && (suppliedNote || (!suppliedRule && plainContinuation))) {
+    return plan('plan_create_quick_note', { title: '盘后随记', contentMarkdown: suppliedNote ?? question }, '已准备新建随记。')
+  }
+  if (previousAnswer === ruleClarifier && (suppliedRule || (!suppliedNote && plainContinuation))) {
+    return plan('plan_update_playbook', { mode: 'append', content: suppliedRule ?? question }, '已准备将这条规则追加到交易系统手册。')
+  }
+  return undefined
+}

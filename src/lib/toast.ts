@@ -20,14 +20,18 @@ export type ToastItem = Readonly<{
 
 type ToastStore = {
   setSuspended: (suspended: boolean) => void
+  registerDialog: (region: HTMLElement) => () => void
   hold: (id: number, reason: 'pointer' | 'focus', active: boolean) => void
   push: (message: string, options?: ToastOptions) => number | null
   dismiss: (id?: number) => void
   getVisible: () => readonly ToastItem[]
+  getDialog: () => HTMLElement | null
   subscribe: (listener: () => void) => () => void
 }
 
 const MAX_TOASTS = 3
+
+type ScopedToast = ToastItem & { region: HTMLElement | null }
 
 function needsAttention(item: Pick<ToastItem, 'persistent' | 'onAction' | 'tone'>): boolean {
   return item.persistent || Boolean(item.onAction) || item.tone === 'error'
@@ -42,10 +46,12 @@ export function createToastStore(): ToastStore {
   const listeners = new Set<() => void>()
   const timers = new Map<number, ReturnType<typeof setTimeout>>()
   const holds = new Map<number, Set<'pointer' | 'focus'>>()
-  let queue: ToastItem[] = []
+  const dialogs = new Set<HTMLElement>()
+  let queue: ScopedToast[] = []
   let suspended = false
   let nextId = 1
   let visible: ToastItem[] = []
+  let dialog: HTMLElement | null = null
 
   const cancelTimer = (id: number) => {
     const timer = timers.get(id)
@@ -64,8 +70,12 @@ export function createToastStore(): ToastStore {
 
   // 计时从通知真正可见时开始。等待展示的撤销和错误仍可以按 id 更新或撤回。
   const publish = (refreshedId?: number) => {
-    const next = suspended ? [] : queue.slice(0, MAX_TOASTS)
-    if (next.length === visible.length && next.every((item, index) => item === visible[index])) return
+    const nextDialog = Array.from(dialogs).at(-1) ?? null
+    const next = suspended
+      ? []
+      : queue.filter(item => item.region === nextDialog).slice(0, nextDialog ? 1 : MAX_TOASTS)
+    if (dialog === nextDialog && next.length === visible.length && next.every((item, index) => item === visible[index])) return
+    dialog = nextDialog
     const previous = visible
     visible = next
     for (const item of previous) {
@@ -81,6 +91,14 @@ export function createToastStore(): ToastStore {
   }
 
   const replaceable = (item: ToastItem) => !needsAttention(item) && !holds.has(item.id)
+  const enqueue = (item: ScopedToast) => {
+    const limit = item.region ? 1 : MAX_TOASTS
+    if (queue.filter(candidate => candidate.region === item.region).length >= limit) {
+      const firstRoutine = queue.findIndex(candidate => candidate.region === item.region && replaceable(candidate))
+      if (firstRoutine >= 0) queue.splice(firstRoutine, 1)
+    }
+    queue.push(item)
+  }
 
   const store: ToastStore = {
     setSuspended(next) {
@@ -88,6 +106,18 @@ export function createToastStore(): ToastStore {
       suspended = next
       if (suspended) queue = queue.filter(needsAttention)
       publish()
+    },
+    registerDialog(region) {
+      dialogs.add(region)
+      publish()
+      return () => {
+        if (!dialogs.delete(region)) return
+        const deferred = queue.filter(item => item.region === region)
+        queue = queue.filter(item => item.region !== region)
+        // 例如保存确认可在弹窗关闭后显示，但不能进入下层或下一份弹窗。
+        for (const item of deferred) enqueue({ ...item, region: null })
+        publish()
+      }
     },
     hold(id, reason, active) {
       const item = visible.find(candidate => candidate.id === id)
@@ -109,16 +139,16 @@ export function createToastStore(): ToastStore {
       const persistent = toastOptions.persistent ?? tone === 'error'
       if (suspended && !needsAttention({ tone, onAction, persistent })) return null
       const dedupeKey = toastOptions.dedupeKey ?? null
-      const existingIndex = dedupeKey
-        ? queue.findIndex((item) => item.dedupeKey === dedupeKey)
-        : queue.findIndex((item) =>
-            item.onAction === onAction &&
-            item.message === message &&
-            item.actionLabel === actionLabel &&
-            item.tone === tone,
-          )
+      const existingIndex = queue.findIndex((item) => item.region === dialog && (
+        dedupeKey ? item.dedupeKey === dedupeKey : (
+          item.onAction === onAction &&
+          item.message === message &&
+          item.actionLabel === actionLabel &&
+          item.tone === tone
+        )
+      ))
       const id = existingIndex >= 0 ? queue[existingIndex]!.id : nextId++
-      const item: ToastItem = {
+      const item: ScopedToast = {
         id,
         message,
         tone,
@@ -126,15 +156,12 @@ export function createToastStore(): ToastStore {
         onAction,
         persistent,
         dedupeKey,
+        region: dialog,
       }
       if (existingIndex >= 0) {
         queue[existingIndex] = item
       } else {
-        if (queue.length >= MAX_TOASTS) {
-          const firstRoutine = queue.findIndex(replaceable)
-          if (firstRoutine >= 0) queue.splice(firstRoutine, 1)
-        }
-        queue.push(item)
+        enqueue(item)
       }
       publish(id)
       return id
@@ -146,6 +173,7 @@ export function createToastStore(): ToastStore {
       publish()
     },
     getVisible: () => visible,
+    getDialog: () => dialog,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

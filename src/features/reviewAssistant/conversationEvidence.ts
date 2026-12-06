@@ -1,8 +1,9 @@
 import type { Trade } from '@/data/trades'
 import type { LegacyCashCurrencyAssumption } from '@/storage/types'
 import { getTradingDayKey, parseLocalDate, tradeInPeriod } from '@/lib/periods'
-import { buildWeeklyReviewMetrics } from '@/data/weeklyReviews'
+import { buildWeeklyReviewMetrics, weekEndFor } from '@/data/weeklyReviews'
 import { buildPerformanceSelection } from '@/lib/performanceSelection'
+import { closedTradingDayKey } from '@/lib/riskBudget'
 import { isExecutedClosed, isMissed } from '@/lib/tradeStatus'
 import { isCanonicalIsoInstant } from '@/lib/isoInstant'
 import { resolveTradeCashCurrencyFact } from '@/lib/cashCurrency'
@@ -123,6 +124,7 @@ function buildWorkbenchContext(
   }
   const symbols = query?.symbols ?? []
   const week = query?.workbenchWeek
+  const weekEnd = week && weekEndFor(week)
   const dateAnchor = week && { now: parseLocalDate(week), currentTradingDayKey: week, tradingDayStartHour: startHour }
   const requested = new Set(query?.refs)
   const facets = query?.facets ?? { strategyIds: [], sessions: [] }
@@ -130,8 +132,13 @@ function buildWorkbenchContext(
     const trade = byId.get(id)
     if (!trade || (symbols.length && !symbols.includes(trade.symbol)) ||
       !matchesAssistantFacets(trade, facets) ||
-      (dateAnchor && !tradeInPeriod(trade, 'this-week', 'openedAt', dateAnchor)) ||
       (requested.size && !requested.has(trade.ref.toUpperCase()))) return []
+    if (week && weekEnd && dateAnchor) {
+      if (scope.mode === 'journal' && isExecutedClosed(trade.status)) {
+        const day = closedTradingDayKey(trade, startHour)
+        if (!day || day < week || day > weekEnd) return []
+      } else if (!tradeInPeriod(trade, 'this-week', 'openedAt', dateAnchor)) return []
+    }
     return [trade]
   })
   const journal = scope.mode === 'journal'

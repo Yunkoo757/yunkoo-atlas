@@ -3,6 +3,7 @@ import { parseCsv, type CsvParseResult } from '@/lib/csvImport'
 import { isCanonicalIsoInstant } from '@/lib/isoInstant'
 import { toMoneyCents } from '@/lib/money'
 import { getTradingDayKey } from '@/lib/periods'
+import { closedTradingDayKey } from '@/lib/riskBudget'
 import { pnlToStatus } from '@/lib/tradeCalc'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import { brokerSymbolKey, isTradeSettlement, migrateLegacySettlement, tradeExecutionLabel } from '@/lib/tradeSettlement'
@@ -41,6 +42,16 @@ export type ReconciliationRow =
   | SingleBrokerRow<'missing', null>
   | (SingleBrokerRow<'unmatched', null> & { blocked?: boolean })
   | { state: 'split'; trade: Trade; parts: BrokerResult[] }
+
+export function unverifiedLocalBrokerTrades(trades: readonly Trade[], rows: readonly ReconciliationRow[], scope: BrokerWeekScope) {
+  const linked = new Set(rows.map(row => row.trade?.id))
+  return trades.filter(trade => {
+    if (trade.tradeKind !== 'live' || trade.liveStageId !== scope.stageId || trade.deletedAt ||
+      !isExecutedClosed(trade.status) || trade.settlement?.source !== 'oanda' || linked.has(trade.id)) return false
+    const day = closedTradingDayKey(trade, scope.startHour)
+    return day !== null && day >= scope.weekStart && day <= scope.weekEnd
+  })
+}
 
 function numberOf(value: string | undefined): number | null {
   const text = value?.trim().replace(/[\u00a0\u202f ]/g, '')

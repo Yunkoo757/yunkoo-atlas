@@ -1,10 +1,11 @@
 import { updateWeeklyReviewMarks, weeklyReviewTradeReferences } from '@/data/weeklyReviewTradeReferences'
+import { plainDataEqual } from '@/lib/plainData'
 import type { ComposerGroup } from '@/lib/createRecordAction'
 import { toast } from '@/lib/toast'
 import { syncReviewCaseSourceNotes } from '@/lib/reviewCaseSources'
 import { previewHistoricalRiskBackfill, historicalRiskFingerprint, type HistoricalRiskInput, type HistoricalRiskPreview } from '@/lib/historicalRiskBackfill'
 import { hasSameBacktestRules, isBacktestProject, type BacktestProject } from '@/lib/backtestProjects'
-import { create, type StoreApi, type UseBoundStore } from 'zustand'
+import { create, createStore, type StateCreator, type StoreApi, type UseBoundStore } from 'zustand'
 import {
   isReviewCompleted,
   type Trade,
@@ -355,6 +356,7 @@ interface State {
   transitionTradeKind: (id: string, target: TradeKind) => boolean
   addComment: (id: string, text: string) => void
   removeComment: (id: string, commentId: string) => void
+  updateTradeFields: (patches: ReadonlyMap<string, Parameters<State['updateTradeData']>[1]>) => void
   toggleStar: (id: string) => void
   toggleCaseFocus: (id: string) => void
   toggleSubscribe: (id: string) => void
@@ -487,7 +489,61 @@ const initialStage = createInitialLiveStage(
   'live-stage-initial',
 )
 
-export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, get, store) => ({
+function updateTradeFields(state: State, patches: ReadonlyMap<string, Parameters<State['updateTradeData']>[1]>) {
+  const before: Trade[] = []
+  const after: Trade[] = []
+  const trades = state.trades.map(previous => {
+    const patch = patches.get(previous.id)
+    if (!patch || 'tradeKind' in patch) return previous
+    if ('openingRisk' in patch && (previous.tradeKind !== 'live' ||
+      previous.status !== 'planned' || previous.openingRisk?.confirmedAt)) return previous
+    if ('decisionImageId' in patch && (previous.tradeKind !== 'case' || previous.deletedAt)) return previous
+    const reviewPatch = patch.reviewStatus === undefined
+      ? {}
+      : isReviewCompleted(patch.reviewStatus)
+        ? {
+            reviewedAt: isReviewCompleted(previous.reviewStatus)
+              ? previous.reviewedAt ?? new Date().toISOString()
+              : new Date().toISOString(),
+          }
+        : { reviewedAt: null }
+    const regularUpdated = reopenReviewAfterResultChange(previous, {
+      ...previous,
+      ...patch,
+      ...reviewPatch,
+      ...('closedAt' in patch
+        ? {
+            closedTradingDayKey: closedTradingDayKeyFromClosedAt(
+              patch.closedAt ?? null,
+              state.display.tradingDayStartHour,
+            ) ?? undefined,
+          }
+        : {}),
+    })
+    let updated = regularUpdated
+    if (
+      previous.tradeKind === 'case' &&
+      containsCaseClassificationMutation(patch as Record<string, unknown>)
+    ) {
+      const classified = applyCaseClassificationMutation({
+        ...regularUpdated,
+        reviewCategory: previous.reviewCategory,
+        reviewStatus: previous.reviewStatus,
+      }, patch)
+      updated = previous.reviewCategory === 'focus' || previous.reviewStatus === 'focus'
+        ? { ...classified.trade, isFocusCase: true }
+        : classified.trade
+    }
+    if (plainDataEqual(previous, updated)) return previous
+    before.push(previous)
+    after.push(updated)
+    return updated
+  })
+  const action = createStoreUndoAction('更新交易字段', before, after)
+  return action ? { trades, undoStack: appendBoundedHistory(state.undoStack, action), redoStack: [] } : state
+}
+
+const initializeStore: StateCreator<State> = (set, get, store) => ({
       trades: [],
       liveStages: [initialStage],
       currentLiveStageId: initialStage.id,
@@ -1307,61 +1363,8 @@ export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, ge
           const trades = syncReviewCaseSourceNotes(withUpdatedSource)
           return trades === s.trades ? s : { trades }
         }),
-      updateTradeData: (id, patch) =>
-        set((s) => {
-          if ('tradeKind' in patch) return s
-          const tradeIndex = s.trades.findIndex((trade) => trade.id === id)
-          const previous = s.trades[tradeIndex]
-          if (!previous) return s
-          if ('openingRisk' in patch && (previous.tradeKind !== 'live' ||
-            previous.status !== 'planned' || previous.openingRisk?.confirmedAt)) return s
-          if ('decisionImageId' in patch && (previous.tradeKind !== 'case' || previous.deletedAt)) return s
-          const reviewPatch = patch.reviewStatus === undefined
-            ? {}
-            : isReviewCompleted(patch.reviewStatus)
-              ? {
-                  reviewedAt: isReviewCompleted(previous.reviewStatus)
-                    ? previous.reviewedAt ?? new Date().toISOString()
-                    : new Date().toISOString(),
-                }
-              : { reviewedAt: null }
-          const regularUpdated = reopenReviewAfterResultChange(previous, {
-            ...previous,
-            ...patch,
-            ...reviewPatch,
-            ...('closedAt' in patch
-              ? {
-                  closedTradingDayKey: closedTradingDayKeyFromClosedAt(
-                    patch.closedAt ?? null,
-                    s.display.tradingDayStartHour,
-                  ) ?? undefined,
-                }
-              : {}),
-          })
-          let updated = regularUpdated
-          if (
-            previous.tradeKind === 'case' &&
-            containsCaseClassificationMutation(patch as Record<string, unknown>)
-          ) {
-            const classified = applyCaseClassificationMutation({
-              ...regularUpdated,
-              reviewCategory: previous.reviewCategory,
-              reviewStatus: previous.reviewStatus,
-            }, patch)
-            updated = previous.reviewCategory === 'focus' || previous.reviewStatus === 'focus'
-              ? { ...classified.trade, isFocusCase: true }
-              : classified.trade
-          }
-          const action = createStoreUndoAction('更新交易字段', [previous], [updated])
-          if (!action) return s
-          const trades = s.trades.slice()
-          trades[tradeIndex] = updated
-          return {
-            undoStack: appendBoundedHistory(s.undoStack, action),
-            redoStack: [],
-            trades,
-          }
-        }),
+      updateTradeData: (id, patch) => set(state => updateTradeFields(state, new Map([[id, patch]]))),
+      updateTradeFields: patches => set(state => updateTradeFields(state, patches)),
       transitionTradeKind: (id, target) => {
         let changed = false
         set((s) => {
@@ -1699,4 +1702,14 @@ export const useStore: UseBoundStore<StoreApi<State>> = create<State>()((set, ge
       )),
       isSubscribed: (id) => get().subscribedIds.includes(id),
       isPinnedStrategy: (id) => get().pinnedStrategyIds.includes(id),
-    }))
+    })
+
+export const useStore: UseBoundStore<StoreApi<State>> = create<State>()(initializeStore)
+
+/** 在独立的 Store 中使用同样的业务校验，耐久提交后再发布。 */
+export function stageStoreChanges(state: State): StoreApi<State> {
+  const staged = createStore<State>()(initializeStore)
+  const data = Object.fromEntries(Object.entries(state).filter(([, value]) => typeof value !== 'function'))
+  staged.setState(data)
+  return staged
+}

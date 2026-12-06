@@ -102,18 +102,18 @@
   display: none;
 }
 
-@media (max-width: 1200px) {
-  .trade-detail-layout .dv-body {
+.trade-detail-layout.is-properties-compact {
+  .dv-body {
     display: block;
     overflow-y: auto;
   }
 
-  .trade-detail-layout .dv-main,
-  .trade-detail-layout .dv-props {
+  .dv-main,
+  .dv-props {
     overflow: visible;
   }
 
-  .trade-detail-layout .dv-props {
+  .dv-props {
     position: fixed;
     top: 52px;
     right: 8px;
@@ -132,7 +132,7 @@
       visibility 0s linear var(--motion-panel);
   }
 
-  .trade-detail-layout .dv-props.is-properties-open {
+  .dv-props.is-properties-open {
     visibility: visible;
     transform: translateX(0);
     transition-delay: 0s;

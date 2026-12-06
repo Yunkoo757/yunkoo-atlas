@@ -69,7 +69,9 @@ export function AssistantActionPlanCard({
   onNavigateQuickNotes?(noteId: string): void
 }) {
   const permitted = plan.items.filter(item => !agentReviewWriteBlocked(item.payload))
-  const [checkedIds, setCheckedIds] = useState<string[]>(() => permitted.map(item => item.id))
+  const [checkedIds, setCheckedIds] = useState<string[]>(() => permitted.filter(item =>
+    item.payload.kind !== 'move_to_trash' && item.payload.kind !== 'delete_tag',
+  ).map(item => item.id))
   const executableIds = permitted.filter(item => checkedIds.includes(item.id)).map(item => item.id)
   const blockedCount = plan.items.length - permitted.length
   const [localBusy, setLocalBusy] = useState(false)
@@ -223,7 +225,8 @@ export function AssistantActionPlanCard({
       {error && <InlineStatus tone="error" compact title={error} />}
       {blockedCount > 0 && <InlineStatus tone="info" compact title={MANUAL_REVIEW_MESSAGE} />}
       {permitted.length > 0 && <footer className="assistant-plan-footer">
-        <span className="assistant-meta">支持执行后整批撤销</span>
+        <span className="assistant-meta">{permitted.some(item => item.payload.kind === 'rename_tag' && executableIds.includes(item.id))
+          ? '含全局标签合并，执行后需到标签库核对' : '支持执行后整批撤销'}</span>
         <Button
           size="sm"
           variant="primary"

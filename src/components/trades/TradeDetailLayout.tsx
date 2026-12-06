@@ -11,6 +11,9 @@ import { registerShortcutHandlers } from '@/shortcuts/engine'
 import { useShortcutHint } from '@/shortcuts/useShortcutHint'
 import './TradeDetailLayout.css'
 
+const COMPACT_WINDOW = '(max-width: 1200px)'
+const MINIMUM_INLINE_PROPERTIES_WIDTH = 920
+
 export function TradeDetailLayout({
   recordLabel,
   header,
@@ -29,7 +32,7 @@ export function TradeDetailLayout({
   const [drawerOpen, setPropertiesOpen] = useState(false)
   const [temporaryReveal, setTemporaryReveal] = useState(revealProperties)
   const { portalRegistry, portalRootsRef } = useModalPortalRegistry()
-  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 1200px)').matches)
+  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_WINDOW).matches)
   const propertiesVisible = useStore((state) => state.display.detailPropertiesVisible !== false)
   const setDisplay = useStore((state) => state.setDisplay)
   const propertiesOpen = compact && (drawerOpen || temporaryReveal)
@@ -64,15 +67,23 @@ export function TradeDetailLayout({
     'trade.toggleProperties': toggleProperties,
   }), [toggleProperties])
 
-  useEffect(() => {
-    const media = window.matchMedia('(max-width: 1200px)')
+  useLayoutEffect(() => {
+    const layout = layoutRef.current
+    if (!layout) return
+    const media = window.matchMedia(COMPACT_WINDOW)
     const update = () => {
-      setCompact(media.matches)
-      setPropertiesOpen(false)
+      setCompact(media.matches || layout.clientWidth < MINIMUM_INLINE_PROPERTIES_WIDTH)
     }
+    const observer = new ResizeObserver(update)
+    observer.observe(layout)
     media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
+    update()
+    return () => {
+      observer.disconnect()
+      media.removeEventListener('change', update)
+    }
   }, [])
+  useEffect(() => { setPropertiesOpen(false) }, [compact])
 
   useLayoutEffect(() => {
     if (!propertiesOpen) {
@@ -174,7 +185,7 @@ export function TradeDetailLayout({
   )
 
   return (
-    <div className={'trade-detail-layout' + (!compact && !expanded ? ' is-properties-hidden' : '')} ref={layoutRef}>
+    <div className={`trade-detail-layout${compact ? ' is-properties-compact' : expanded ? '' : ' is-properties-hidden'}`} ref={layoutRef}>
       {toolbarHost ? createPortal(header(propertiesToggle), toolbarHost) : header(propertiesToggle)}
       <div className="dv-body">
         <section className="dv-main" aria-label={recordLabel + '详情'}>{content}</section>

@@ -91,6 +91,7 @@ import {
   getWeeklyVisualIssues,
   type WeeklyVisualIssue,
 } from '@/lib/weeklyReviewVisualState'
+import { WEEKLY_EVIDENCE_QUESTION, type ReviewAssistantTarget } from '@/features/reviewAssistant/reviewTarget'
 import type { ReconciliationSummaryPreview } from '@/features/reviewAssistant/commitReviewAction'
 import { evaluateWeekendReviewCommitment, reconciliationCounts, weekendReviewAction } from '@/features/reviewAssistant/weekendReview'
 import { useDraftNoteEditor } from './useDraftNoteEditor'
@@ -378,6 +379,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
     }
   }, [])
   const [overrideEventsOpen, setOverrideEventsOpen] = useState(false)
+  const [closeoutTarget, setCloseoutTarget] = useState<ReviewAssistantTarget | null>(null)
   const [reconcileReviewId, setReconcileReviewId] = useState<string | null>(null)
   const [reconciliationPreview, setReconciliationPreview] = useState<ReconciliationSummaryPreview | null>(null)
   const [trendLiveStageId, setTrendLiveStageId] = useState<string | undefined>(allStages ? undefined : selectedReviewStageId)
@@ -518,6 +520,16 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   const customMistakeEvidence = Object.entries(metrics.mistakeTagCounts)
     .filter(([tag]) => !WEEKLY_MISTAKE_DIMENSIONS.includes(tag as typeof WEEKLY_MISTAKE_DIMENSIONS[number]))
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], 'zh-CN'))
+  const requestedCloseout = location.state?.assistantCloseout as ReviewAssistantTarget | undefined
+  useEffect(() => {
+    if (!requestedCloseout || routeResolution.needsReplace) return
+    if (requestedCloseout.librarySession === librarySession && requestedCloseout.weekStart === selectedWeek &&
+      requestedCloseout.stageId === reviewLiveStageId && tab !== 'year') setCloseoutTarget(requestedCloseout)
+    navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null })
+  }, [requestedCloseout, routeResolution.needsReplace, librarySession, selectedWeek, reviewLiveStageId, tab, navigate, location.pathname, location.search])
+  const closeoutHere = closeoutTarget?.librarySession === librarySession && closeoutTarget.weekStart === selectedWeek &&
+    closeoutTarget.stageId === reviewLiveStageId && tab !== 'year'
+
   const locked = review.status === 'completed'
   const previousReview = assignedReviews
     .filter((item) =>
@@ -968,7 +980,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                       {window.journalBridge?.isElectron && (
                         <Button variant="ghost" size="sm" onClick={() => {
                           dispatchEvent(new CustomEvent('atlas:ai-open', {
-                            detail: { prompt: '结合本周实盘成交与历史周复盘承诺，验收上周承诺并对比本周各策略与时段表现，给出下周唯一重点行动和验收标准。' },
+                            detail: { prompt: WEEKLY_EVIDENCE_QUESTION },
                           }))
                         }}>
                           核对复盘证据
@@ -1238,12 +1250,17 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
           )}
         </section>
       </div>
-      {reconcileReviewId === review.id && (
+      {(closeoutHere || reconcileReviewId === review.id) && (
         <Suspense fallback={null}>
           <WeeklyReconciliationDialog scope={{
             stageId: reviewLiveStageId, weekStart: review.weekStart, weekEnd: review.weekEnd, startHour: tradingDayStartHour,
           }} librarySession={librarySession} readOnly={locked} opener={reconcileButtonRef.current}
-            onClose={() => setReconcileReviewId(null)} onPrepareSummary={prepareReconciliationSummary} />
+            onClose={() => { setCloseoutTarget(null); setReconcileReviewId(null) }}
+            closeout={closeoutHere ? {
+              review: storedReview, currentTradingDayKey: businessDateAnchor.currentTradingDayKey,
+              onSaved: () => { setCloseoutTarget(null); toast('已保存本周收尾结果') },
+            } : undefined}
+            onPrepareSummary={prepareReconciliationSummary} />
         </Suspense>
       )}
       {reconciliationPreview?.target.librarySession === librarySession && reconciliationPreview.target.weekStart === selectedWeek &&

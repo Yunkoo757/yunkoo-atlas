@@ -10,6 +10,9 @@ export const AGENT_CHANNELS = {
   agentStep: 'review-assistant:agent-step',
 } as const
 
+export const AGENT_MESSAGE_LIMIT = 64
+export const AGENT_STEP_TOOL_CALL_LIMIT = 8
+
 export type AgentContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'auto' } }

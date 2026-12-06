@@ -1,19 +1,31 @@
 .toast-host {
   position: fixed;
-  inset-inline: 0;
+  inset-inline-end: var(--toast-inset);
+  inset-inline-end: calc(anchor(--assistant-notification-edge left, 0px) + var(--toast-inset));
   bottom: var(--toast-inset);
-  margin-inline: auto;
   z-index: var(--z-toast);
   display: flex;
   width: min(var(--toast-max-width), calc(100% - 2 * var(--toast-inset)));
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: var(--sp-2);
   pointer-events: none;
 }
 
-body:has(.batch-action-bar.is-floating) .toast-host {
+body:has(.batch-action-bar.is-floating) .toast-host:not(.is-dialog) {
   bottom: calc(var(--batch-bar-bottom) + var(--batch-bar-height) + var(--sp-2));
+}
+
+.toast-host.is-dialog {
+  position: static;
+  width: 100%;
+  align-items: stretch;
+  padding: var(--sp-2) var(--sp-5);
+}
+
+.toast-host.is-dialog .toast-panel {
+  width: 100%;
+  box-shadow: none;
 }
 
 .toast-panel {

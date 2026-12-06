@@ -6,6 +6,7 @@ import { buildPerformanceReport, performanceAnswer } from './tradePerformance'
 import { assistantScopeKey, buildAssistantContext, type AssistantContext, type AssistantScope } from './conversationEvidence'
 import { planAssistantQuestion } from './assistantQuestion'
 import { answerAssistantQuestion } from './groundedAnswers'
+import { useShortcutStore } from '@/store/shortcutStore'
 import { assistantPageScope } from './pageScope'
 
 const strategies = [
@@ -110,4 +111,55 @@ export function testTradeMetadataAndMetricsBeyondEvidenceLimitCanBeRead() {
   const metrics = run('本周净盈亏和平均 R', trades)
   assert.equal(metrics.context.records.length, 36)
   assert.deepEqual(metrics.answer?.blocks[0].facts?.map(fact => fact.value), ['+$240（41 笔）', '+1.0R（41 笔）'])
+}
+
+export function testHistoricalSessionFollowUpUsesClosingDayAndKeepsPublishedListFilter() {
+  const previous = {
+    openedAt: '2026-11-20T10:00:00.000Z', closedAt: '2026-11-23T10:00:00.000Z', closedTradingDayKey: '2026-11-23',
+  }
+  const trades = [
+    row(1, { ...previous, pnl: 80, session: 'New York Open' }),
+    row(2, { ...previous, pnl: 35, session: 'London Open' }),
+    row(3, { ...previous, pnl: 500, session: 'London Close' }),
+    row(4, { pnl: 700, session: 'London' }),
+    row(5, { ...previous, pnl: 900, session: 'London', liveStageId: 'other' }),
+  ]
+  const filtered: AssistantScope = {
+    kind: 'workbench', mode: 'journal', label: '交易日志 · 已筛选', key: 'published-filter',
+    visibleIds: ['1', '2', '4'], librarySession: 1,
+  }
+  for (const [activeScope, london] of [[scope, '+$535（2 笔）'], [filtered, '+$35（1 笔）']] as const) {
+    const ask = (question: string, previous?: ReturnType<typeof planAssistantQuestion>) => {
+      const plan = planAssistantQuestion({
+        question, scope: activeScope, currentWeek, strategies, symbolCatalog: ['BTCUSDT'], symbolsFor: () => ['BTCUSDT'],
+        findRecord: ref => trades.find(trade => trade.ref === ref), previous,
+      })
+      const context = buildAssistantContext(plan.scope, trades, '2026-12-05', 6, null, names, '', plan)!
+      return { plan, answer: answerAssistantQuestion(context, plan, true) }
+    }
+    const first = ask('上周纽约盘的净盈亏是多少？')
+    assert.equal(first.answer?.blocks[0].facts?.[0].value, '+$80（1 笔）')
+    const follow = ask('那伦敦盘呢？', first.plan)
+    assert.equal(follow.answer?.blocks[0].facts?.[0].value, london)
+  }
+}
+
+export function testListContextPublishesSelectionWithoutChangingFilters() {
+  const state = useShortcutStore.getState()
+  const previous = state.listContext
+  const context = {
+    listPath: '/list', listSearch: '?tag=QA', filter: { type: 'all' as const },
+    orderedIds: ['1', '2'], visibleIds: ['1', '2'],
+  }
+  try {
+    state.setListContext(context)
+    state.setListContext({ ...context, selectedIds: ['1'] })
+    assert.deepEqual(useShortcutStore.getState().listContext?.selectedIds, ['1'])
+    state.setListContext({ ...context, selectedIds: ['2'] })
+    assert.deepEqual(useShortcutStore.getState().listContext?.selectedIds, ['2'])
+    state.setListContext(context)
+    assert.equal(useShortcutStore.getState().listContext?.selectedIds, undefined)
+  } finally {
+    state.setListContext(previous)
+  }
 }

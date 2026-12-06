@@ -19,6 +19,7 @@ import { Calendar, ChevronDown, ChevronLeft, ChevronRight } from '@/icons/appIco
 import { FieldTrigger } from '@/components/ui/FieldTrigger'
 import { PopoverSurface } from '@/components/ui/PopoverSurface'
 import { useModalPortalRoot } from '@/components/ui/ModalShell'
+import { useAnchoredPopupDismissal } from '@/components/ui/useAnchoredPopupDismissal'
 import { addDays, addMonthsClamped, calendarDate, parsePickerDay, todayInCalendar, yearPageStart } from './datePickerCalendar'
 import './DatePicker.css'
 
@@ -231,6 +232,8 @@ export const DatePicker = forwardRef<
     // 仅用于详情页进入日期编辑态时自动展开。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useAnchoredPopupDismissal(open, triggerRef, popoverRef, () => changeOpen(false))
 
   useLayoutEffect(() => {
     if (open) updatePosition()

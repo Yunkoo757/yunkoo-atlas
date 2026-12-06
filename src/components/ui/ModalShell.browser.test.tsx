@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { ModalShell } from '@/components/ui/ModalShell'
 import { DialogSaveButton } from '@/components/ui/DialogSaveButton'
 import { Select } from '@/components/ui/Select'
+import { DatePicker } from '@/components/ui/DatePicker'
+import { Menu } from '@/components/Menu'
 
 declare global {
   interface Window {
@@ -37,6 +39,7 @@ function Harness() {
   const [nestedOpen, setNestedOpen] = useState(false)
   const [selection, setSelection] = useState('one')
   const [dropped, setDropped] = useState<string[]>([])
+  const [scrollFormOpen, setScrollFormOpen] = useState(false)
 
   return (
     <>
@@ -45,6 +48,16 @@ function Harness() {
       </button>
       <output id="saves">{saves}</output>
       <output id="dropped">{dropped.join(',')}</output>
+      <button type="button" id="scroll-form-opener" onClick={() => setScrollFormOpen(true)}>打开长表单</button>
+      {scrollFormOpen && (
+        <ModalShell title="长表单" onClose={() => setScrollFormOpen(false)} footer={<button type="button">保存长表单</button>}>
+          <div style={{ height: 1100 }} aria-hidden />
+          <DatePicker value="2026-08-12" ariaLabel="长表单日期" onValueChange={() => {}} />
+          <Select value="one" ariaLabel="长表单策略" options={[{ value: 'one', label: '趋势延续' }]} onValueChange={() => {}} />
+          <Menu trigger={<button type="button" aria-label="长表单操作">更多</button>}
+            options={[{ value: 'edit', label: '编辑' }]} onSelect={() => {}} />
+        </ModalShell>
+      )}
       {open ? (
         <ModalShell
           title="确认恢复"
@@ -61,6 +74,8 @@ function Harness() {
               <button type="button" id="modal-last-action" onClick={() => setBusy((value) => !value)}>
                 切换忙碌
               </button>
+              <button type="button" tabIndex={-1}>程序焦点操作</button>
+              <button type="button" style={{ visibility: 'hidden' }}>隐藏操作</button>
             </>
           )}
         >
@@ -231,6 +246,27 @@ async function run(): Promise<void> {
     document.getElementById('close-both')!.click()
     await waitFor(() => !document.querySelector('[role="dialog"]'), '嵌套弹窗没有一起关闭')
     assert(bodyOverflow() === '', '同时关闭嵌套弹层时也必须释放滚动')
+
+    document.getElementById('scroll-form-opener')!.click()
+    await waitFor(() => !!document.querySelector('.modal-shell-body [aria-label="长表单日期"]'), '长表单未打开')
+    const scrollBody = document.querySelector<HTMLElement>('.modal-shell-body')!
+    await waitFor(() => document.activeElement?.matches('.modal-shell-close'), '长表单未完成初始聚焦')
+    const livePopup = (selector: string) => document.querySelector<HTMLElement>(`${selector}[role]`)
+    for (const [label, selector] of [
+      ['长表单日期', '.ui-date-popover'], ['长表单策略', '.ui-select-menu'], ['长表单操作', '.menu-pop'],
+    ]) {
+      const trigger = scrollBody.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      trigger.focus()
+      trigger.click()
+      await waitFor(() => !!livePopup(selector), `${label}未打开`)
+      await waitForFrame()
+      assert(scrollBody.scrollTop > 0, `${label}的触发字段应滚到可见区域`)
+      scrollBody.scrollTop = 0
+      await waitFor(() => !livePopup(selector), `${label}滚出表单视口后浮层没有关闭`)
+      assert(document.activeElement === scrollBody && scrollBody.scrollTop === 0, `${label}关闭后应保留滚动位置和表单内焦点：${document.activeElement?.outerHTML.slice(0, 160)} / ${scrollBody.scrollTop}`)
+    }
+    pressKey('Escape')
+    await waitFor(() => !document.querySelector('[role="dialog"]'), '关闭子浮层后无法正常退出表单')
   } finally {
     root.unmount()
   }

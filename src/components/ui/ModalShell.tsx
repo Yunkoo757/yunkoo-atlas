@@ -1,4 +1,5 @@
 import { restoreFocusIfUnclaimed } from '@/lib/restoreFocus'
+import { toastStore } from '@/lib/toast'
 import { isComposingKey } from '@/lib/keyboardComposition'
 import { ICON_MD } from '@/icons/iconSize'
 import {
@@ -7,6 +8,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,8 +34,12 @@ let previousBodyOverflow = ''
 
 function focusableElements(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(
-    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
-  )).filter((element) => element.getClientRects().length > 0)
+    'button, a[href], input, select, textarea, summary, [contenteditable="true"], [tabindex]',
+  )).filter(element =>
+    (element.tabIndex >= 0 || (!element.hasAttribute('tabindex') && element.isContentEditable)) &&
+    !element.matches(':disabled') && !element.closest('[inert]') &&
+    element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible',
+  )
 }
 
 type ModalPortalRegistry = {
@@ -112,6 +118,7 @@ export function ModalShell({
   const titleId = useId()
   const descriptionId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
+  const toastRegionRef = useRef<HTMLDivElement>(null)
   const [fileDragging, setFileDragging] = useState(false)
   const focusOptions = useRef({ initialFocusSelector, returnFocusTo })
   focusOptions.current = { initialFocusSelector, returnFocusTo }
@@ -119,6 +126,11 @@ export function ModalShell({
   const exitRef = useExitClone<HTMLDivElement>()
   const { portalRootsRef, portalRegistry } = useModalPortalRegistry(busy)
   useModalShortcutScope()
+
+  useLayoutEffect(() => {
+    const region = toastRegionRef.current
+    if (region) return toastStore.registerDialog(region)
+  }, [])
 
   const isTopmostModal = useCallback(
     () => {
@@ -142,7 +154,9 @@ export function ModalShell({
       const preferred = initialFocusSelector
         ? panel.querySelector<HTMLElement>(initialFocusSelector)
         : panel.querySelector<HTMLElement>('[data-autofocus]')
-      ;(preferred ?? focusableElements(panel)[0] ?? panel).focus()
+      preferred?.focus()
+      if (preferred && document.activeElement === preferred) return
+      ;(focusableElements(panel)[0] ?? panel).focus()
     })
     return () => {
       cancelAnimationFrame(frame)
@@ -284,15 +298,16 @@ export function ModalShell({
                 disabled={busy}
                 onClick={onClose}
               >
-                <X size={ICON_MD} />
+              <X size={ICON_MD} aria-hidden />
               </button>
             ) : null}
           </header>
           {children ? (
-            <div className={['modal-shell-body', bodyClassName ?? ''].filter(Boolean).join(' ')}>
+            <div className={['modal-shell-body', bodyClassName ?? ''].filter(Boolean).join(' ')} tabIndex={-1}>
               {children}
             </div>
           ) : null}
+          <div ref={toastRegionRef} className="modal-shell-notifications" />
           {footer ? (
             <footer className={['modal-shell-footer', footerClassName ?? ''].filter(Boolean).join(' ')}>
               {footer}

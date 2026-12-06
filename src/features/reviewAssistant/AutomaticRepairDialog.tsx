@@ -38,7 +38,9 @@ export function AutomaticRepairDialog({ request, history, onHistory, onClose, re
   const [error, setError] = useState('')
   const [sourceError, setSourceError] = useState('')
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set())
-  const result = useMemo(() => planAutomaticRepair({ request, trades, strategies, orders: history, startHour: tradingDayStartHour }),
+  const result = useMemo(() => planAutomaticRepair({
+    request, trades, strategies, orders: history, startHour: tradingDayStartHour, trustedOpeningOnly: request.trustedOpeningOnly,
+  }),
     [request, trades, strategies, history, tradingDayStartHour])
   const selected = result.previews.filter(item => !excluded.has(item.before.id))
   const sessionValid = session === request.librarySession

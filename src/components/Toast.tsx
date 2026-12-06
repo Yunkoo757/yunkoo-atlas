@@ -67,11 +67,16 @@ function usePresentToasts(items: readonly ToastItem[]): PresentToast[] {
 
 export function ToastHost() {
   const items = useSyncExternalStore(toastStore.subscribe, toastStore.getVisible, toastStore.getVisible)
+  const dialog = useSyncExternalStore(toastStore.subscribe, toastStore.getDialog, toastStore.getDialog)
+  return createPortal(<ToastContents items={items} inDialog={Boolean(dialog)} />, dialog ?? document.body)
+}
+
+function ToastContents({ items, inDialog }: { items: readonly ToastItem[]; inDialog: boolean }) {
   const presentItems = usePresentToasts(items)
   if (presentItems.length === 0) return null
 
-  return createPortal(
-    <div className="toast-host" aria-label="系统通知">
+  return (
+    <div className={inDialog ? 'toast-host is-dialog' : 'toast-host'} aria-label="系统通知">
       {presentItems.map((item) => {
         const Icon = TONE_ICONS[item.tone]
         const isError = item.tone === 'error'
@@ -123,7 +128,6 @@ export function ToastHost() {
           </div>
         )
       })}
-    </div>,
-    document.body,
+    </div>
   )
 }

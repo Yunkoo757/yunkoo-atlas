@@ -13,7 +13,7 @@ import {
   loadPersistedConversations, savePersistedConversations, type PersistedConversation,
 } from './conversationStorage'
 import { runReviewAgentLoop } from './agentLoop'
-import { buildManualReviewAnswer, requestedManualReview } from './manualReviewEvidence'
+import { buildManualReviewAnswer, requestedManualReview, requestsAtlasOperation } from './manualReviewEvidence'
 import { filterModelFinancialClaims } from './verifiedAgentFacts'
 import type { ToolExecutionEnv } from './assistantTools'
 import type { AgentExecutionMode, AgentThinkingMode, RichReviewAnswer } from './agentContracts'
@@ -310,6 +310,9 @@ export function useAssistantConversation(options: {
       let answer: ReviewAnswer
       let finalContext = attempt.context
       const askWithoutTools = async () => {
+        if (requestsAtlasOperation(attempt.question)) {
+          throw new Error('当前模型无法调用 Atlas 工具，本次没有执行修改。请在模型设置中核对工具调用支持。')
+        }
         const reply = await api.ask(attempt.request)
         if (!reply.ok) throw new Error(reply.error)
         return {
@@ -331,6 +334,7 @@ export function useAssistantConversation(options: {
             scopeLabel: attempt.scopeLabel,
             context: attempt.context,
             scope: attempt.plan.scope,
+            focus: attempt.plan,
             history: attempt.request.history,
             customPrompt: attempt.customPrompt,
             playbook: attempt.playbook,
@@ -549,7 +553,7 @@ export function useAssistantConversation(options: {
       playbook: extra?.playbook,
       visionImages: extra?.visionImages,
       thinkingMode: extra?.thinkingMode ?? thinkingMode,
-      executionMode: extra?.executionMode ?? executionMode,
+      executionMode: 'confirm',
     })
   }
 
@@ -563,7 +567,7 @@ export function useAssistantConversation(options: {
 
   const retry = () => {
     if (!status || status.kind === 'waiting' || status.attempt.scopeKey !== scopeKey) return
-    void run({ ...status.attempt, request: { ...status.attempt.request, id: crypto.randomUUID() } })
+    void run({ ...status.attempt, executionMode: 'confirm' })
   }
 
   const resetCurrent = () => {

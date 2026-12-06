@@ -29,6 +29,7 @@ function nextFrame(): Promise<void> {
 
 function DesktopFixture({ onSearch }: { onSearch: (button: HTMLElement) => void }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null)
+  const [panelOpen, setPanelOpen] = useState(false)
   const collapsed = useStore(state => state.display.sidebarCollapsed === true)
   const searchOpen = useShortcutStore(state => state.cmdkOpen)
   const setSearchOpen = useShortcutStore(state => state.setCmdkOpen)
@@ -41,9 +42,12 @@ function DesktopFixture({ onSearch }: { onSearch: (button: HTMLElement) => void 
       }} searchOpen={searchOpen} sidebarCollapsed={collapsed} />}
       sidebarCollapsed={collapsed}
       sidebar={<Sidebar showSearch={false} />}
+      panel={<>{panelOpen && <section data-window-panel style={{ width: 180 }}>右侧窗格</section>}</>}
     >
       <WindowToolbarHost.Provider value={host}>
-        <Toolbar title="测试页标题" context="当前范围" actions={<button data-test-action>页面操作</button>} />
+        <Toolbar title="测试页标题" context="当前范围" actions={
+          <button data-test-action onClick={() => setPanelOpen(open => !open)}>页面操作</button>
+        } />
       </WindowToolbarHost.Provider>
       <Link to="/review-cases/mistakes" data-window-case>错题</Link>
       <Link to="/settings/risk" data-window-settings>风险管理</Link>
@@ -155,6 +159,17 @@ async function run(): Promise<void> {
   assert(document.querySelectorAll('[data-command-palette-trigger]').length === 1, '桌面只保留一个搜索入口')
   assert(title.textContent?.includes('交易日志') && forward.disabled, '日志标题应稳定，前进状态应匹配真实历史')
   assert(!titlebar.querySelector('[data-workspace-page="log"]'), '数据范围属于日志工具栏')
+  const panelToggle = titlebar.querySelector<HTMLButtonElement>('[data-test-action]')!
+  panelToggle.click()
+  await nextFrame()
+  const panel = document.querySelector<HTMLElement>('[data-window-panel]')!
+  const withPanel = document.querySelector('main')!.getBoundingClientRect()
+  assert(withPanel.width === pane.width - 180 && withPanel.right <= panel.getBoundingClientRect().left,
+    '停靠窗格应占用独立列并给主内容留出边界')
+  panelToggle.click()
+  await nextFrame()
+  assert(document.querySelector('main')!.getBoundingClientRect().width === pane.width,
+    '关闭停靠窗格应归还全部内容宽度')
   async function verifySearchDialogAndDismiss() {
     await nextFrame()
     const input = document.querySelector<HTMLInputElement>('[role="dialog"][aria-label="搜索与命令"] [role="combobox"]')

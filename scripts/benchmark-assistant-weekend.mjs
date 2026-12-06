@@ -67,7 +67,7 @@ try {
   const undo = await measure(async () => {
     const { useStore } = store
     useStore.setState({ trades: [a, b], librarySession: 1, weeklyReviews: [], quickNotes: [], starredIds: [], tagPresets: [], mistakeTagPresets: [] })
-    const receipt = await actions.executeAgentActionPlan({ id: 'benchmark', librarySession: 1, items: [{
+    const receipt = await actions.executeAgentActionPlan({ id: 'benchmark-' + crypto.randomUUID(), librarySession: 1, items: [{
       id: 'add', risk: 'L1', title: '标记样例', summary: '', diffs: [],
       payload: { kind: 'update_trades', tradeRefs: [a.ref], tradeIds: [a.id], patch: { addTags: ['评测样例'] } },
     }] }, ['add'])

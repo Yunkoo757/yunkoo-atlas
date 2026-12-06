@@ -27,6 +27,7 @@ export interface RecordRepairRequest {
   librarySession: number
   rows: RepairRow[]
   intent?: RecordRepairIntent
+  trustedOpeningOnly?: boolean
 }
 
 export interface RepairChange {

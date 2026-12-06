@@ -146,8 +146,3 @@
 }
 
 .trade-settlement-note { margin: 0; }
-
-@media (max-width: 600px) {
-  .trade-settlement-table th,
-  .trade-settlement-table td { padding-inline: var(--sp-2); }
-}

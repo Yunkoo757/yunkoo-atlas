@@ -7,7 +7,17 @@ import type { ReviewAnswer, ReviewAnswerBlock, ReviewAnswerFact } from './contra
 import { tradePriceEvidence } from './priceEvidence'
 import { localReadinessAnswer, type ReadinessFilter } from './weeklyReviewQuestion'
 
+/** 独立的资料整理动作可和只读核对共存，写入约束仍由工具和执行层校验。 */
+export function requestsAtlasOperation(question: string): boolean {
+  return /(?:加上?|添加|打上|标记为|移除|合并|修改|删除|重命名).{0,14}(?:标签|星标)|标签.{0,5}(?:去掉|移除|删除)|(?:新建|写|记).{0,8}随记|(?:整理|更新|保存).{0,10}(?:下周行动|周行动|手册)|移入回收站|记住.{0,12}规则|(?:记入|加入|写进).{0,8}手册/.test(question)
+}
+
+export function requestsSeparateOperation(question: string): boolean {
+  return /[，,。；;、\n]|并|再|然后|同时/.test(question.trim().replace(/[。！？!?]+$/, '')) && requestsAtlasOperation(question)
+}
+
 export function requestedManualReview(plan: AssistantQuestionPlan): 'note' | 'screenshots' | undefined {
+  if (requestsSeparateOperation(plan.question)) return undefined
   if (plan.topic.kind === 'readiness' && (plan.topic.filter === 'note' || plan.topic.filter === 'screenshots')) {
     return plan.topic.filter
   }

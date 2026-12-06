@@ -1,3 +1,4 @@
+import { AGENT_MESSAGE_LIMIT, AGENT_STEP_TOOL_CALL_LIMIT } from '../../src/features/reviewAssistant/agentContracts'
 import { isCalendarDay } from '../../src/lib/calendarDay'
 import {
   CONSECUTIVE_LOSS_LIMIT, REENTRY_WINDOW_MINUTES, DIAGNOSIS_EXCERPT_LIMIT, REVIEW_GAP_KEYS, REVIEW_GAP_LABELS, questionRecordRefs,
@@ -369,7 +370,7 @@ async function readAgentStream(
 }
 
 export function sanitizeAgentMessages(input: unknown): AgentMessage[] {
-  if (!Array.isArray(input) || !input.length || input.length > 64) throw new Error('对话上下文格式无效。')
+  if (!Array.isArray(input) || !input.length || input.length > AGENT_MESSAGE_LIMIT) throw new Error('对话上下文格式无效。')
   let imageCount = 0
   return input.map(raw => {
     const msg = record(raw)
@@ -408,7 +409,7 @@ export function sanitizeAgentMessages(input: unknown): AgentMessage[] {
     }
     if (role === 'assistant') {
       const content = typeof msg.content === 'string' ? msg.content.slice(0, 16_000) : null
-      const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls.slice(0, 8).map(rawCall => {
+      const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls.slice(0, AGENT_STEP_TOOL_CALL_LIMIT).map(rawCall => {
         const c = record(rawCall)
         const fn = record(c.function)
         if (typeof c.id !== 'string' || typeof fn.name !== 'string' || typeof fn.arguments !== 'string') {

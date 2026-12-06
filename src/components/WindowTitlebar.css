@@ -26,7 +26,7 @@
 }
 
 .window-navigation .ui-btn,
-.window-titlebar .window-search {
+.window-utilities .ui-btn {
   app-region: no-drag;
   width: var(--control-height-sm);
   padding: 0;
@@ -101,8 +101,15 @@
   app-region: no-drag;
 }
 
-.window-search {
-  margin-inline-end: var(--sp-3);
+.window-utilities {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding-inline-end: var(--sp-3);
+}
+
+.window-assistant-trigger-host {
+  display: contents;
 }
 
 :root[data-desktop-platform] :is(.app-loading, .app-storage-error, .welcome-overlay)::before {

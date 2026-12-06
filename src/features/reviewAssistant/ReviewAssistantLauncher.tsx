@@ -1,5 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { IconButton } from '@/components/ui/IconButton'
+import { createPortal } from 'react-dom'
+import { Button } from '@/components/ui/Button'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { ShortcutTooltip } from '@/components/ShortcutTooltip'
 import { restoreFocusIfUnclaimed } from '@/lib/restoreFocus'
 import { registerShortcutHandlers } from '@/shortcuts/engine'
 import { useShortcutHint } from '@/shortcuts/useShortcutHint'
@@ -9,17 +12,17 @@ import './ReviewAssistant.css'
 
 const Workspace = lazy(() => import('./AssistantWorkspace').then(m => ({ default: m.AssistantWorkspace })))
 
-export function ReviewAssistantLauncher() {
-  return <Launcher key={useStore(s => s.librarySession)} />
+export function ReviewAssistantLauncher({ triggerHost }: { triggerHost: HTMLElement }) {
+  return <Launcher key={useStore(s => s.librarySession)} triggerHost={triggerHost} />
 }
 
-function Launcher() {
+function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
   const [state, setState] = useState<{ mounted: boolean; visible: boolean; prompt: string | null }>(
     { mounted: false, visible: false, prompt: null },
   )
   const [phase, setPhase] = useState<AssistantPhase>('idle')
   const opener = useRef<HTMLElement | null>(null)
-  const hint = useShortcutHint('global.toggleReviewAssistant')
+  const { hint } = useShortcutHint('global.toggleReviewAssistant')
 
   useLayoutEffect(() => {
     if (state.visible) {
@@ -56,14 +59,17 @@ function Launcher() {
     return () => { off(); window.removeEventListener('atlas:ai-open', onOpen) }
   }, [open, toggle])
 
+  const trigger = (
+    <Button aria-label="复盘助手" size="sm" className="review-assistant-trigger" aria-expanded={state.visible}
+      aria-controls={state.visible ? 'atlas-review-assistant-workspace' : undefined} onClick={toggle}>
+      <AssistantMark phase={phase} />
+    </Button>
+  )
+
   return <>
-    <div className="review-assistant-launcher">
-      <IconButton label="复盘助手" tooltip={hint ? `复盘助手 (${hint})` : '复盘助手'} size="lg"
-        className="review-assistant-trigger" aria-expanded={state.visible}
-        aria-controls={state.visible ? 'atlas-review-assistant-workspace' : undefined} onClick={toggle}>
-        <AssistantMark phase={phase} />
-      </IconButton>
-    </div>
+    {createPortal(hint
+      ? <ShortcutTooltip actionId="global.toggleReviewAssistant" label="复盘助手">{trigger}</ShortcutTooltip>
+      : <Tooltip asChild label="复盘助手" content="复盘助手">{trigger}</Tooltip>, triggerHost)}
     {state.mounted && (
       <Suspense fallback={null}>
         <Workspace visible={state.visible} onClose={close} onPhase={setPhase} pendingPrompt={state.prompt}

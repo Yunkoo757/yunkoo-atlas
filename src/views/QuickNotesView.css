@@ -1,8 +1,8 @@
 .quick-notes-page {
   height: 100%;
   min-height: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   background: var(--surface-pane);
   color: var(--text-primary);
   font-family: var(--font-ui);
@@ -10,6 +10,7 @@
 }
 
 .quick-notes-workspace {
+  flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: clamp(190px, 25%, 280px) minmax(0, 1fr);
@@ -22,7 +23,7 @@
   border-right: 1px solid var(--border-divider);
   background: var(--surface-pane);
 }
-.quick-notes-workspace.is-empty { grid-template-columns: minmax(0, 1fr); height: 100%; }
+.quick-notes-workspace.is-empty { grid-template-columns: minmax(0, 1fr); }
 
 .quick-notes-search { margin: var(--sp-3); }
 

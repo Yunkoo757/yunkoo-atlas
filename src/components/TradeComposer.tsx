@@ -342,7 +342,11 @@ export function TradeComposer() {
     if (isTradeQuickNew && invalid) {
       setShowMore(true)
       setInvalidNumber(invalid[0])
-      requestAnimationFrame(() => document.getElementById(`composer-number-${invalid[0]}`)?.focus())
+      requestAnimationFrame(() => {
+        const input = document.getElementById(`composer-number-${invalid[0]}`)
+        input?.closest('.composer-essential-field')?.scrollIntoView({ block: 'nearest' })
+        input?.focus({ preventScroll: true })
+      })
       return
     }
     if (activeKind === 'backtest') {

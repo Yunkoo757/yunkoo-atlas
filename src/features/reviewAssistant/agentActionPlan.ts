@@ -1,9 +1,8 @@
 import { createQuickNote, type QuickNote } from '@/data/quickNotes'
 import type { Conviction, MissReason, ReviewStatus, Trade, TradeSide } from '@/data/trades'
 import { createWeeklyReview, formatWeeklyReviewRange, weekEndFor, type WeeklyReview } from '@/data/weeklyReviews'
-import { commitTagLibraryChange } from '@/lib/commitTagLibraryChange'
 import { commitSnapshotBatch, DurableStorePublishError } from '@/lib/committedPublish'
-import { previewTagRename } from '@/lib/tagLibrary'
+import { applyTagRename, previewTagRename, renameTagsInUndoHistory } from '@/lib/tagLibrary'
 import type { TagKind } from '@/lib/tags'
 import { stageContainsWeeklyReviewPeriod } from '@/lib/weeklyReviewPeriod'
 import { flushStorageBeforeCutover } from '@/storage/cutover'
@@ -12,7 +11,10 @@ import { getStorage } from '@/storage/provider'
 import { getJournalBridge } from '@/storage/runtime'
 import { pickPersisted } from '@/storage/snapshotProjection'
 import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/store/persistedRevision'
-import { useStore } from '@/store/useStore'
+import { stageStoreChanges, useStore } from '@/store/useStore'
+import { PERSISTED_STATE_REFERENCE_KEYS } from '@/storage/persistedKeys'
+import { plainDataEqual } from '@/lib/plainData'
+import { PLAYBOOK_LIMIT } from './agentContracts'
 import { RECORD_ACTION_SAVED } from './contracts'
 import { agentUndoDelta, agentUndoState, applyAgentUndo, type AgentUndoDelta } from './agentUndo'
 
@@ -210,84 +212,101 @@ function mergeTags(existing: readonly string[] | undefined, add?: readonly strin
   return merged
 }
 
-/** 执行用户已选的 Agent 操作，并记录本批可撤销的变更。 */
-export async function executeAgentActionPlan(
+const completedPlans = new Map<string, AgentExecutionReceipt>()
+let executionQueue: Promise<unknown> = Promise.resolve()
+
+/** 同一计划串行执行。耐久提交之前，所有业务写入在独立 Store 中完成。 */
+export function executeAgentActionPlan(
   plan: AgentActionPlan,
   selectedIds: readonly string[],
   options: { autoExecuted?: boolean; currentPlaybook?: string } = {},
 ): Promise<AgentExecutionReceipt> {
-  const stateBefore = useStore.getState()
-  if (stateBefore.librarySession !== plan.librarySession) {
-    throw new Error('资料库已切换，请重新生成执行计划。')
-  }
+  const run = executionQueue.then(async () => {
+    const state = useStore.getState()
+    if (state.librarySession !== plan.librarySession) throw new Error('资料库已切换，请重新生成执行计划。')
+    const key = JSON.stringify([plan.librarySession, plan.id, [...new Set(selectedIds)].sort()])
+    const previous = completedPlans.get(key)
+    if (previous) return previous
+    const result = await commitAgentPlan(plan, selectedIds, options)
+    completedPlans.set(key, result)
+    if (completedPlans.size > 100) completedPlans.delete(completedPlans.keys().next().value!)
+    return result
+  })
+  executionQueue = run.catch(() => {})
+  return run
+}
+
+function prepareAgentPlan(
+  plan: AgentActionPlan,
+  selectedIds: readonly string[],
+  options: { autoExecuted?: boolean; currentPlaybook?: string },
+  stateBefore: ReturnType<typeof useStore.getState>,
+) {
+  if (stateBefore.librarySession !== plan.librarySession) throw new Error('资料库已切换，请重新生成执行计划。')
   const chosenSet = new Set(selectedIds)
   const items = plan.items.filter(item => chosenSet.has(item.id))
   if (!items.length) throw new Error('请至少勾选一项要执行的操作。')
-  // 旧对话可恢复原计划。任何受保护的选中项都必须在第一笔写入前拦截。
   if (items.some(item => agentReviewWriteBlocked(item.payload))) throw new Error(MANUAL_REVIEW_MESSAGE)
-
+  const staged = stageStoreChanges(stateBefore)
   const rollback: NonNullable<AgentExecutionReceipt['rollback']> = { deltas: [] }
-  let undoStart = agentUndoState(stateBefore)
-  const recordUndoSegment = () => {
-    const end = agentUndoState(useStore.getState())
-    rollback.deltas.push(agentUndoDelta(undoStart, end))
-    undoStart = end
-  }
-
   const summaryLines: string[] = []
   const createdTradeIds: string[] = []
   const createdQuickNoteIds: string[] = []
-  let storeMutated = false
+  const expectedPlaybook = options.currentPlaybook?.trim() ?? ''
+  let nextPlaybook = expectedPlaybook
 
   for (const item of items) {
-    const state = useStore.getState()
-    if (state.librarySession !== plan.librarySession) throw new Error('资料库已切换，请重新生成执行计划。')
+    const state = staged.getState()
     const payload = item.payload
+    const creationId = 'assistant:' + plan.id + ':' + item.id
 
     if (payload.kind === 'update_trades') {
-      let updatedCount = 0
-      for (const id of payload.tradeIds) {
-        const trade = state.trades.find(t => t.id === id && !t.deletedAt)
-        if (!trade) continue
-        const patch: Record<string, unknown> = {}
-        if (payload.patch.session !== undefined) patch.session = payload.patch.session
-        if (payload.patch.timeframe !== undefined) patch.timeframe = payload.patch.timeframe
-        if (payload.patch.strategyId !== undefined) patch.strategyId = payload.patch.strategyId
-        if (payload.patch.psychology !== undefined) patch.psychology = payload.patch.psychology
-        if (payload.patch.conviction !== undefined) patch.conviction = payload.patch.conviction
-        if (payload.patch.addTags?.length || payload.patch.removeTags?.length) {
-          patch.tags = mergeTags(trade.tags, payload.patch.addTags, payload.patch.removeTags)
+      const ids = new Set(payload.tradeIds)
+      const patches = new Map<string, Parameters<typeof state.updateTradeData>[1]>()
+      const starredIds = new Set(state.starredIds)
+      const { addTags, removeTags, addMistakeTags, removeMistakeTags, starred, focusCase, ...fields } = payload.patch
+      let unchanged = 0
+      let skipped = ids.size
+      let changed = 0
+      const focused = new Map<string, boolean>()
+      for (const trade of state.trades) {
+        if (!ids.has(trade.id) || trade.deletedAt) continue
+        skipped--
+        const patch = {
+          ...fields,
+          ...(addTags?.length || removeTags?.length ? { tags: mergeTags(trade.tags, addTags, removeTags) } : {}),
+          ...(addMistakeTags?.length || removeMistakeTags?.length
+            ? { mistakeTags: mergeTags(trade.mistakeTags, addMistakeTags, removeMistakeTags) } : {}),
         }
-        if (payload.patch.addMistakeTags?.length || payload.patch.removeMistakeTags?.length) {
-          patch.mistakeTags = mergeTags(trade.mistakeTags, payload.patch.addMistakeTags, payload.patch.removeMistakeTags)
+        const fieldsChanged = Object.entries(patch).some(([key, value]) => !plainDataEqual(value, trade[key as keyof Trade]))
+        const starChanged = starred !== undefined && trade.tradeKind !== 'case' && starredIds.has(trade.id) !== starred
+        const focusChanged = focusCase !== undefined && trade.tradeKind === 'case' && Boolean(trade.isFocusCase) !== focusCase
+        if (fieldsChanged) patches.set(trade.id, patch)
+        if (starChanged) {
+          if (starred) starredIds.add(trade.id)
+          else starredIds.delete(trade.id)
         }
-        if (Object.keys(patch).length > 0) {
-          state.updateTradeData(id, patch)
-          storeMutated = true
-        }
-        if (payload.patch.starred !== undefined && trade.tradeKind !== 'case') {
-          const isNow = useStore.getState().isStarred(id)
-          if (isNow !== payload.patch.starred) {
-            state.toggleStar(id)
-            storeMutated = true
-          }
-        }
-        if (payload.patch.focusCase !== undefined && trade.tradeKind === 'case') {
-          const isNow = useStore.getState().isCaseFocused(id)
-          if (isNow !== payload.patch.focusCase) {
-            state.toggleCaseFocus(id)
-            storeMutated = true
-          }
-        }
-        updatedCount++
+        if (focusChanged) focused.set(trade.id, focusCase)
+        if (fieldsChanged || starChanged || focusChanged) changed++
+        else unchanged++
       }
-      summaryLines.push(`${item.title}（已更新 ${updatedCount} 条）`)
+      if (patches.size) state.updateTradeFields(patches)
+      if (focused.size) staged.setState(current => ({ trades: current.trades.map(trade => focused.has(trade.id)
+        ? { ...trade, isFocusCase: focused.get(trade.id) } : trade) }))
+      if (!plainDataEqual([...starredIds], state.starredIds)) staged.setState({ starredIds: [...starredIds] })
+      summaryLines.push(`${item.title}（已修改 ${changed} 条 · 无需修改 ${unchanged} 条 · 已跳过 ${skipped} 条）`)
       continue
     }
 
     if (payload.kind === 'create_trade') {
       const nowIso = new Date().toISOString()
-      const newId = crypto.randomUUID()
+      const newId = creationId
+      if (state.trades.some(trade => trade.id === newId)) {
+        createdTradeIds.push(newId)
+        summaryLines.push('交易记录已保存，跳过重复创建。')
+        continue
+      }
+      if (payload.status !== 'planned' && payload.status !== 'missed') throw new Error('只能创建计划或错过机会。')
       const ref = nextLiveTradeRef(state.trades)
       const newTrade: Trade = {
         id: newId,
@@ -321,7 +340,6 @@ export async function executeAgentActionPlan(
       const res = state.upsertTrade(newTrade)
       if (res !== 'updated') throw new Error(`无法创建记录 ${ref}（受阶段或风控限制）。`)
       createdTradeIds.push(newId)
-      storeMutated = true
       summaryLines.push(`已创建 ${ref}（${newTrade.symbol} · ${payload.status === 'missed' ? '错过机会' : '计划中'}）`)
       continue
     }
@@ -343,13 +361,17 @@ export async function executeAgentActionPlan(
         updatedAt: new Date().toISOString(),
       }
       state.upsertWeeklyReview(updated)
-      storeMutated = true
       summaryLines.push(`已填充 ${formatWeeklyReviewRange(payload.weekStart)} 周复盘草稿`)
       continue
     }
 
     if (payload.kind === 'create_quick_note') {
-      const note = createQuickNote(new Date())
+      if (state.quickNotes.some(note => note.id === creationId)) {
+        createdQuickNoteIds.push(creationId)
+        summaryLines.push('随记已保存，跳过重复创建。')
+        continue
+      }
+      const note = { ...createQuickNote(new Date()), id: creationId }
       const fullNote: QuickNote = {
         ...note,
         title: payload.title.trim().slice(0, 80),
@@ -359,88 +381,67 @@ export async function executeAgentActionPlan(
       }
       state.upsertQuickNote(fullNote)
       createdQuickNoteIds.push(fullNote.id)
-      storeMutated = true
       summaryLines.push(`已新建随记「${fullNote.title}」`)
       continue
     }
 
     if (payload.kind === 'rename_tag') {
-      const preview = previewTagRename(useStore.getState(), payload.tagKind, payload.from, payload.to)
-      await commitTagLibraryChange({ type: 'rename', preview }, plan.librarySession)
+      const preview = previewTagRename(state, payload.tagKind, payload.from, payload.to)
+      staged.setState({
+        ...applyTagRename(state, preview, new Date().toISOString()),
+        undoStack: renameTagsInUndoHistory(state.undoStack, preview),
+        redoStack: renameTagsInUndoHistory(state.redoStack, preview),
+      })
       rollback.hasTagRename = true
-      undoStart = agentUndoState(useStore.getState())
       summaryLines.push(`已合并/重命名标签「${payload.from} → ${payload.to}」`)
       continue
     }
 
     if (payload.kind === 'delete_tag') {
       const targetName = payload.tag.trim()
-      let clearedTrades = 0
+      const field = payload.tagKind === 'mistake' ? 'mistakeTags' : 'tags'
+      const targets = new Set(payload.affectedTradeIds)
+      const patches = new Map<string, Parameters<typeof state.updateTradeData>[1]>()
       if (payload.removeFromTrades) {
-        const field = payload.tagKind === 'mistake' ? 'mistakeTags' : 'tags'
-        const targetSet = new Set(payload.affectedTradeIds)
-        for (const trade of useStore.getState().trades) {
-          if (trade.deletedAt) continue
-          if (targetSet.size > 0 && !targetSet.has(trade.id)) continue
-          const currentTags = trade[field] ?? []
-          if (!currentTags.some(t => t.trim() === targetName)) continue
-          const nextTags = currentTags.filter(t => t.trim() !== targetName)
-          useStore.getState().updateTradeData(trade.id, { [field]: nextTags })
-          clearedTrades++
-          storeMutated = true
+        for (const trade of state.trades) {
+          if (trade.deletedAt || !targets.has(trade.id) || !trade[field].some(tag => tag.trim() === targetName)) continue
+          patches.set(trade.id, { [field]: trade[field].filter(tag => tag.trim() !== targetName) })
         }
+        state.updateTradeFields(patches)
       }
       if (payload.removeFromPresets) {
-        if (payload.tagKind === 'mistake') {
-          useStore.getState().removeMistakeTagPreset(targetName)
-        } else {
-          useStore.getState().removeTagPreset(targetName)
-        }
-        storeMutated = true
+        if (payload.tagKind === 'mistake') state.removeMistakeTagPreset(targetName)
+        else state.removeTagPreset(targetName)
       }
-      const parts: string[] = []
-      if (payload.removeFromTrades) parts.push(`已从 ${clearedTrades} 条记录移除`)
-      if (payload.removeFromPresets) parts.push('已从标签库预设删除')
-      summaryLines.push(`标签「${targetName}」：${parts.join('，') || '已完成清理'}`)
+      summaryLines.push(`标签「${targetName}」已从 ${patches.size} 条记录移除${payload.removeFromPresets ? '，已清理标签预设' : ''}。`)
       continue
     }
 
     if (payload.kind === 'move_to_trash') {
-      state.removeTrades(payload.tradeIds)
-      storeMutated = true
-      summaryLines.push(`已将 ${payload.tradeRefs.join('、')} 移入回收站（可随时恢复）`)
+      const result = state.removeTrades(payload.tradeIds)
+      summaryLines.push(`已将 ${result?.trades.length ?? 0} 条记录移入回收站。`)
       continue
     }
 
     if (payload.kind === 'update_playbook') {
-      const api = getJournalBridge()?.reviewAssistant
-      if (!api?.savePlaybook) throw new Error('当前环境无法保存交易系统手册。')
-      recordUndoSegment()
-      const settings = await api.getSettings()
-      if (!settings.ok) throw new Error(settings.error)
-      const prev = settings.value.playbook?.trim() ?? ''
-      const expected = rollback.playbook?.after ?? options.currentPlaybook?.trim() ?? ''
-      if (prev !== expected || useStore.getState().librarySession !== plan.librarySession) {
-        throw new Error('交易系统手册或资料库已变化，请重新预览。')
+      const content = payload.content.trim()
+      if (payload.mode === 'replace') nextPlaybook = content
+      else if (!('\n' + nextPlaybook + '\n').includes('\n' + content + '\n')) {
+        nextPlaybook = nextPlaybook ? nextPlaybook + '\n' + content : content
       }
-      const nextText = payload.mode === 'replace'
-        ? payload.content.trim()
-        : (prev ? `${prev}\n${payload.content.trim()}` : payload.content.trim())
-      const reply = await api.savePlaybook(nextText)
-      if (!reply.ok) throw new Error(reply.error)
-      rollback.playbook = { before: rollback.playbook?.before ?? prev, after: nextText }
-      undoStart = agentUndoState(useStore.getState())
-      summaryLines.push(payload.mode === 'replace' ? '已更新交易系统手册（Playbook）' : '已将新规则记入交易系统手册（Playbook）')
-      continue
+      if (nextPlaybook.length > PLAYBOOK_LIMIT) throw new Error(`交易系统手册最多 ${PLAYBOOK_LIMIT} 字。`)
+      summaryLines.push('已更新交易系统手册。')
     }
   }
 
-  if (!rollback.hasTagRename) recordUndoSegment()
-  if (storeMutated) {
-    await flushPersistNow()
-  }
+  const next = staged.getState()
+  const changedKeys = [...PERSISTED_STATE_REFERENCE_KEYS, 'undoStack', 'redoStack'] as const
+  const patch = Object.fromEntries(changedKeys.filter(key => stateBefore[key] !== next[key]).map(key => [key, next[key]]))
+  const writesPlaybook = items.some(item => item.payload.kind === 'update_playbook')
+  if (!rollback.hasTagRename) rollback.deltas.push(agentUndoDelta(agentUndoState(stateBefore), agentUndoState(next)))
+  if (writesPlaybook && expectedPlaybook !== nextPlaybook) rollback.playbook = { before: expectedPlaybook, after: nextPlaybook }
 
-  return {
+  const receipt: AgentExecutionReceipt = {
     planId: plan.id,
     librarySession: plan.librarySession,
     executedIds: items.map(i => i.id),
@@ -451,6 +452,65 @@ export async function executeAgentActionPlan(
     createdTradeIds,
     createdQuickNoteIds,
     rollback,
+  }
+  return { patch, receipt, writesPlaybook, expectedPlaybook, nextPlaybook }
+}
+
+async function commitAgentPlan(
+  plan: AgentActionPlan, selectedIds: readonly string[], options: { autoExecuted?: boolean; currentPlaybook?: string },
+): Promise<AgentExecutionReceipt> {
+  const api = getJournalBridge()?.reviewAssistant
+  if (!getJournalBridge() && typeof indexedDB === 'undefined') {
+    const prepared = prepareAgentPlan(plan, selectedIds, options, useStore.getState())
+    if (prepared.writesPlaybook) throw new Error('当前环境无法保存交易系统手册。')
+    useStore.setState(prepared.patch)
+    return prepared.receipt
+  }
+  let writtenPlaybook: { before: string; after: string } | undefined
+  try {
+    const { receipt } = await commitSnapshotBatch({
+      source: 'ReviewAssistant', beforeCommit: flushStorageBeforeCutover, persist: snapshot => getStorage().saveSnapshot(snapshot),
+    }, async writer => {
+      const revision = capturePersistedStateRevision()
+      const { patch, receipt, writesPlaybook, expectedPlaybook, nextPlaybook } = prepareAgentPlan(plan, selectedIds, options, revision.state)
+      const verifyRevision = () => {
+        const latest = capturePersistedStateRevision()
+        return latest.state.librarySession === plan.librarySession && hasSamePersistedStateRevision(revision, latest)
+      }
+      if (writesPlaybook) {
+        if (!api?.savePlaybook) throw new Error('当前环境无法保存交易系统手册。')
+        const settings = await api.getSettings()
+        if (!settings.ok) throw new Error(settings.error)
+        const actual = settings.value.playbook?.trim() ?? ''
+        if (!verifyRevision() || (actual !== expectedPlaybook && actual !== nextPlaybook)) {
+          throw new Error('交易系统手册或资料库已变化，请重新预览。')
+        }
+        if (actual === nextPlaybook) delete receipt.rollback?.playbook
+        else {
+          const saved = await api.savePlaybook(nextPlaybook, actual)
+          if (!saved.ok) throw new Error(saved.error)
+          writtenPlaybook = { before: actual, after: nextPlaybook }
+        }
+      }
+      if (!verifyRevision()) throw new Error('资料已变化，请重新查看执行计划。')
+      if (Object.keys(patch).length) {
+        await writer.commit(pickPersisted({ ...revision.state, ...patch }, revision.shortcutBindings))
+        if (!verifyRevision()) {
+          const latest = capturePersistedStateRevision()
+          await writer.compensate(pickPersisted(latest.state, latest.shortcutBindings))
+          throw new Error('保存期间资料已变化，请重新查看执行计划。')
+        }
+        writer.publish(() => useStore.setState(patch))
+      }
+      return { result: { receipt } }
+    })
+    return receipt
+  } catch (error) {
+    if (writtenPlaybook && api?.savePlaybook && !(error instanceof DurableStorePublishError)) {
+      const restored = await api.savePlaybook(writtenPlaybook.before, writtenPlaybook.after)
+      if (!restored.ok) throw new Error('交易系统手册需要核对，请先查看设置中已保存的规则。')
+    }
+    throw error
   }
 }
 
@@ -489,7 +549,7 @@ export async function undoAgentActionPlan(receipt: AgentExecutionReceipt): Promi
         if (!settings.ok) throw new Error(settings.error)
         if ((settings.value.playbook?.trim() ?? '') !== playbook.after) throw new Error('交易系统手册后来有改动，请手动核对。')
         if (!hasSamePersistedStateRevision(revision, capturePersistedStateRevision())) throw new Error('资料已变化，请重新核对。')
-        const reply = await savePlaybook(playbook.before)
+        const reply = await savePlaybook(playbook.before, playbook.after)
         if (!reply.ok) throw new Error(reply.error)
         playbookReverted = true
       }
@@ -506,7 +566,7 @@ export async function undoAgentActionPlan(receipt: AgentExecutionReceipt): Promi
     if (playbook && api && savePlaybook && playbookReverted && !(error instanceof DurableStorePublishError)) {
       const currentSettings = await api.getSettings()
       if (currentSettings.ok && (currentSettings.value.playbook?.trim() ?? '') === playbook.before) {
-        const recovered = await savePlaybook(playbook.after)
+        const recovered = await savePlaybook(playbook.after, playbook.before)
         if (!recovered.ok) throw new Error('撤销未能完整保存，请在设置中核对交易系统手册。')
       }
     }

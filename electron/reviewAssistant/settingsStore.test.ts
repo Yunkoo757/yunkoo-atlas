@@ -107,6 +107,8 @@ export async function testCustomBaseUrlVisionAndPlaybookPersistSafely() {
 
     const withPlaybook = store.savePlaybook('只做结构确认后的顺势单，连亏 2 笔停做。')
     assert.equal(withPlaybook.playbook, '只做结构确认后的顺势单，连亏 2 笔停做。')
+    assert.throws(() => store.savePlaybook('此设置已过期', ''), /手册已变化/)
+    assert.equal(store.settings().playbook, withPlaybook.playbook)
 
     const reopened = createAssistantSettingsStore(file, noKeychain)
     const resolved = await reopened.resolveCredential()

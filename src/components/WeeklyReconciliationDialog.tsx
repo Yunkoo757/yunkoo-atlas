@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { FileSpreadsheet, FolderOpen } from 'lucide-react'
+import { Check, FileSpreadsheet, FolderOpen } from 'lucide-react'
 import { SymbolIcon } from '@/components/SymbolIcon'
 import { Button } from '@/components/ui/Button'
 import { InlineStatus } from '@/components/ui/InlineStatus'
@@ -9,7 +9,7 @@ import { STATUS_META, type Trade, type TradeSettlement } from '@/data/trades'
 import { DisclosureIcon } from '@/icons/StateIcons'
 import { ICON_2XL, ICON_SM } from '@/icons/iconSize'
 import {
-  hasCompleteBrokerOpening, previewBrokerCorrection, readBrokerReport, reconcileBrokerWeek,
+  hasCompleteBrokerOpening, previewBrokerCorrection, readBrokerReport, reconcileBrokerWeek, unverifiedLocalBrokerTrades,
   type BrokerCorrectionField, type BrokerExecutionField, type BrokerReport, type BrokerWeekScope,
 } from '@/lib/brokerReconciliation'
 import { formatTradeCashPnl } from '@/lib/cashCurrency'
@@ -19,11 +19,12 @@ import {
 } from '@/lib/brokerReconciliationPlan'
 import { fmtDateTime, fmtFullDateTime, fmtMoney, fmtPrice, fmtR } from '@/lib/format'
 import { toMoneyCents } from '@/lib/money'
-import { closedTradingDayKey } from '@/lib/riskBudget'
-import { isExecutedClosed } from '@/lib/tradeStatus'
 import { useStore } from '@/store/useStore'
 import './WeeklyReconciliationDialog.css'
-import type { WeeklyReconciliationSummary } from '@/data/weeklyReviews'
+import { buildWeeklyReviewTradeSelection, type WeeklyReconciliationSummary, type WeeklyReview } from '@/data/weeklyReviews'
+import { auditWeeklyReadiness } from '@/features/reviewAssistant/weeklyReadiness'
+import { weekendReviewAction } from '@/features/reviewAssistant/weekendReview'
+import { REVIEW_GAP_KEYS, REVIEW_GAP_LABELS } from '@/features/reviewAssistant/contracts'
 
 interface WeeklyReconciliationProps {
   scope: BrokerWeekScope
@@ -31,6 +32,7 @@ interface WeeklyReconciliationProps {
   readOnly: boolean
   opener: HTMLElement | null
   onClose: () => void
+  closeout?: { review?: WeeklyReview; currentTradingDayKey: string; onSaved: () => void }
   onPrepareSummary?: (report: WeeklyReconciliationSummary) => Promise<void>
 }
 
@@ -163,7 +165,7 @@ function OpeningPreview({ records, showNewRefs, masked, label }: {
   )
 }
 
-export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, opener, onClose, onPrepareSummary }: WeeklyReconciliationProps) {
+export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, opener, onClose, onPrepareSummary, closeout }: WeeklyReconciliationProps) {
   const trades = useStore(state => state.trades)
   const strategies = useStore(state => state.strategies)
   const currentStage = useStore(state => state.currentLiveStageId)
@@ -176,6 +178,15 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const [newStrategies, setNewStrategies] = useState<Record<string, string>>({})
   const [issue, setIssue] = useState('')
   const [receipt, setReceipt] = useState(0)
+  const [adoptAction, setAdoptAction] = useState(false)
+  const action = closeout && weekendReviewAction(closeout.review)
+  const readiness = useMemo(() => {
+    if (!closeout || !report) return undefined
+    const scoped = trades.filter(trade => trade.tradeKind === 'live' && trade.liveStageId === scope.stageId)
+    const currentTradingDayKey = closeout.currentTradingDayKey
+    const { trades: closed } = buildWeeklyReviewTradeSelection(scoped, scope.weekStart, scope.startHour, currentTradingDayKey)
+    return auditWeeklyReadiness(scoped, closed, [], { ...scope, currentTradingDayKey }, new Set())
+  }, [closeout, report, scope, trades])
   const [activity, setActivity] = useState<'reading' | 'saving' | 'summarizing' | null>(null)
   const working = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -222,13 +233,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const plan = prepareBrokerReconciliationPlan(selected, context)
   const pendingCount = pending.length + splits.length
   const selectedCount = plan.updateCount + plan.createCount
-  const linked = new Set(rows.map(row => row.trade?.id))
-  const localOnly = report ? trades.filter(trade => {
-    if (trade.tradeKind !== 'live' || trade.liveStageId !== scope.stageId || trade.deletedAt ||
-      !isExecutedClosed(trade.status) || trade.settlement?.source !== 'oanda' || linked.has(trade.id)) return false
-    const day = closedTradingDayKey(trade, scope.startHour)
-    return day !== null && day >= scope.weekStart && day <= scope.weekEnd
-  }) : []
+  const localOnly = report ? unverifiedLocalBrokerTrades(trades, rows, scope) : []
   const reportNet = rows.flatMap(row => row.state === 'split' ? row.parts : [row.evidence])
     .reduce((total, item) => total + toMoneyCents(item.settlement.net), 0) / 100
 
@@ -247,6 +252,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
       setSelection({})
       setNewStrategies({})
       setReceipt(0)
+      setAdoptAction(false)
     } catch (error) {
       setIssue(error instanceof Error ? error.message : '无法读取报表。')
     } finally { working.current = false; setActivity(null) }
@@ -259,15 +265,20 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
     setNewStrategies({})
     setIssue('')
     setReceipt(0)
+    setAdoptAction(false)
   }
 
+  const canSave = Boolean(report && !plan.issue && !busy && !readOnly && (closeout ? rows.length : selectedCount))
   const save = async () => {
-    if (readOnly || !report || !selectedCount || working.current || plan.issue) return
+    if (!canSave || !report || working.current) return
     working.current = true
     setActivity('saving')
     setIssue('')
     try {
-      const result = await commitBrokerReconciliation(plan, report.results, scope, librarySession)
+      const result = await commitBrokerReconciliation(plan, report.results, scope, librarySession, closeout && {
+        review: closeout.review, unmatchedSourceRows: report.unmatched.length, ...(adoptAction && action ? { action } : {}),
+      })
+      if (closeout) closeout.onSaved()
       setReceipt(count => count + result.count)
       if (result.trailingSaveFailed) setIssue('核对结果已保存，但仍有其他编辑待保存。')
     } catch (error) {
@@ -276,7 +287,6 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   }
 
   const chooseFiles = () => fileInput.current?.click()
-  const canSave = selectedCount > 0 && !plan.issue && !busy && !readOnly
   const canSummarize = !readOnly && Boolean(onPrepareSummary && report && rows.length && !selectedCount)
   const prepareSummary = async () => {
     if (!canSummarize || !onPrepareSummary || !report || working.current) return
@@ -290,7 +300,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
     } finally { working.current = false; setActivity(null) }
   }
   return (
-    <ModalShell title="核对券商账单" description={scope.weekStart + ' 至 ' + scope.weekEnd} size="wide"
+    <ModalShell title={closeout ? "本周收尾" : "核对券商账单"} description={scope.weekStart + ' 至 ' + scope.weekEnd} size="wide"
       busy={busy} dismissible={!busy} returnFocusTo={opener} onClose={onClose} onDropFiles={files => void load(files)} footer={(
         <>
           {canSave && <div className="weekly-reconcile-footer-info">
@@ -300,7 +310,9 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
             ].filter(Boolean).join(' · ')}
           </div>}
           <Button variant="bordered" size="lg" disabled={busy} onClick={onClose}>关闭</Button>
-          {canSummarize ? <Button variant="primary" size="lg" disabled={busy} busy={activity === 'summarizing'} onClick={() => void prepareSummary()}>
+          {closeout && report && !readOnly ? <Button variant="primary" size="lg" disabled={!canSave} busy={activity === 'saving'} onClick={() => void save()}>
+            保存本周收尾
+          </Button> : canSummarize ? <Button variant="primary" size="lg" disabled={busy} busy={activity === 'summarizing'} onClick={() => void prepareSummary()}>
             预览对账摘要
           </Button> : pendingCount > 0 && !readOnly
             ? <Button variant="primary" size="lg" disabled={!canSave} busy={activity === 'saving'} onClick={() => void save()}>
@@ -319,6 +331,8 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
       <div className="weekly-reconcile">
         {activity === 'reading' && <InlineStatus tone="progress" title="正在读取账单" />}
         {issue && <InlineStatus tone="error" title={issue} />}
+        {closeout && readOnly && <InlineStatus tone="info" title="本周复盘已完成。重新打开该周后可以保存收尾结果。" />}
+        {closeout && report && !rows.length && <InlineStatus tone="info" title="账单没有本周可核对的成交。请核对周次或更换报表。" />}
         {!report && !busy && <section className="weekly-reconcile-drop-guide" aria-labelledby="weekly-reconcile-upload-heading">
           <span className="weekly-reconcile-file-icon"><FileSpreadsheet size={ICON_2XL} aria-hidden /></span>
           <div>
@@ -339,6 +353,27 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
                 <Button size="sm" variant="ghost" disabled={busy} onClick={chooseFiles}><FolderOpen size={ICON_SM} aria-hidden />更换报表</Button>
               </div>
             </div>
+            {readiness && <ReportDisclosure label={`复盘资料已检查 ${readiness.checked} 笔，${readiness.affected} 笔有缺项`}>
+              {REVIEW_GAP_KEYS.some(key => readiness.counts[key] > 0) && (
+                <dl className="weekly-reconcile-totals">
+                  {REVIEW_GAP_KEYS.filter(key => readiness.counts[key] > 0).map(key => <div key={key}>
+                    <dt>{REVIEW_GAP_LABELS[key]}</dt><dd>{readiness.counts[key]} <small>笔</small></dd>
+                  </div>)}
+                </dl>
+              )}
+              <p className="weekly-reconcile-meta">待补复盘正文 · {readiness.rows.filter(row => row.gaps.includes('emptyNote') || row.gaps.includes('screenshotOnly'))
+                .map(row => row.trade.ref).join('、') || '无'}</p>
+            </ReportDisclosure>}
+            {closeout && rows.length > 0 && action && !readOnly && (
+              <div className="weekly-reconcile-summary">
+                <p className="weekly-reconcile-meta">{action.action}。验收标准为{action.criteria}。</p>
+                <Button size="sm" variant="bordered" aria-pressed={adoptAction} disabled={busy}
+                  onClick={() => setAdoptAction(value => !value)}>
+                  {adoptAction && <Check size={ICON_SM} aria-hidden />}
+                  {adoptAction ? '已选择采用下周行动建议' : '同时采用下周行动建议'}
+                </Button>
+              </div>
+            )}
             {report.assumedUsd && <InlineStatus compact tone="info" title="报表未填写币种，金额按 USD 预览。保存前请核对账户结算币种。" />}
             {!!rows.length && (
               <div className="weekly-reconcile-summary" aria-label="本周核对摘要">

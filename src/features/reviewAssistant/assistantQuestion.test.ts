@@ -114,3 +114,29 @@ export function testCombinedPerformanceKeepsEachDimensionAcrossMetricAndFilterFo
   assert.deepEqual(acrossSessions.facets, { strategyIds: ['fourth'], sessions: [] })
   assert.deepEqual(plan('本周净盈亏呢？', { strategies, previous: initial }).facets, { strategyIds: [], sessions: [] })
 }
+
+export function testPreviousWeekSessionFollowUpKeepsDateForWeeklyAndWorkbench() {
+  const historical = { ...selected, target: { ...currentWeek, stageId: 'previous-stage' } }
+  const workbench: AssistantScope = { kind: 'workbench', mode: 'journal', key: 'filtered', label: '筛选交易', visibleIds: ['t1', 't2'], librarySession: 1 }
+  for (const scope of [historical, workbench]) {
+    const first = plan('上周纽约盘的净盈亏是多少？', { scope })
+    const second = plan('那伦敦盘呢？', { scope, previous: first })
+    assert.deepEqual(second.facets.sessions, ['伦敦盘'])
+    assert.equal(second.topic.kind, 'performance')
+    assert.deepEqual(second.topic.kind === 'performance' && second.topic.request.metrics, ['netUsd'])
+    if (second.scope.kind === 'week') {
+      assert.equal(second.scope.target.stageId, 'previous-stage')
+      assert.equal(second.scope.target.weekStart, '2026-11-23')
+    } else {
+      assert.equal(second.workbenchWeek, '2026-11-23')
+      assert.deepEqual(second.scope.kind === 'workbench' && second.scope.visibleIds, ['t1', 't2'])
+    }
+  }
+}
+
+export function testStopInspectionHasNoRepairIntentAndDistinguishesPriceFromDistance() {
+  assert.deepEqual(plan('只看这几笔缺不缺止损点数').topic, { kind: 'stop-registration', field: 'pips' })
+  assert.deepEqual(plan('只看这几笔缺不缺初始止损价').topic, { kind: 'stop-registration', field: 'initial' })
+  const fill = plan('把这几笔缺的止损点数补上')
+  assert.equal(fill.topic.kind === 'repair' && fill.topic.intent.field, 'stopPips')
+}

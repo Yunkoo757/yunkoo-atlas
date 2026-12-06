@@ -16,6 +16,7 @@ import { PopoverSurface } from '@/components/ui/PopoverSurface'
 import { Check } from '@/icons/appIcons'
 import { useExitClone } from '@/components/ui/useExitClone'
 import { useModalPortalRoot } from '@/components/ui/ModalShell'
+import { useAnchoredPopupDismissal } from '@/components/ui/useAnchoredPopupDismissal'
 import { OverflowTooltip } from '@/components/ui/Tooltip'
 import './Menu.css'
 
@@ -181,6 +182,8 @@ export function Menu({
       if (triggerControlRef.current === control) triggerControlRef.current = null
     }
   }, [menuId, open, resolveTriggerControl, trigger])
+
+  useAnchoredPopupDismissal(open, triggerRef, popRef, () => setOpen(false))
 
   useLayoutEffect(() => {
     if (!open) return

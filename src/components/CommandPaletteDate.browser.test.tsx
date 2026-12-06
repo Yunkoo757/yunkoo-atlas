@@ -48,7 +48,12 @@ async function run() {
     tradeKind: (['case', 'paper', 'live', 'backtest'] as const)[i % 4]!,
     openedAt: '2024-05-18', recordedAt: '2026-09-13', closedAt: null, entry: 1, exit: 2, size: 1, pnl: 1, rMultiple: 1, note: '',
   }))
-  const note = { ...createQuickNote(), id: 'memo', title: '晨盘观察' }
+  const bodyPhrase = '破位+.反抽'
+  trades[4]!.note = `<p>${'用于对照的开盘与风险背景。'.repeat(12)}</p><p>${bodyPhrase}后等待确认。</p>`
+  const note = {
+    ...createQuickNote(), id: 'memo', title: '晨盘观察',
+    contentHtml: `<p>${'记录日常盘面，缓慢筛选。'.repeat(12)}</p><p>${bodyPhrase}留下截图。</p>`,
+  }
   useStore.setState({ trades, strategies: [], quickNotes: [note] })
   const root = createRoot(document.getElementById('root')!)
   root.render(<MemoryRouter initialEntries={['/list?view=active']}><Harness /></MemoryRouter>)
@@ -63,9 +68,29 @@ async function run() {
     assert(document.querySelector('.cmdk-result-note')?.textContent?.includes('137'), '总数应涵盖所有来源')
     assert(new Set([...document.querySelectorAll('.cmdk-item-source')].map((e) => e.textContent)).size === 4, '日志、模拟盘、回测和案例应各自标明来源')
     assert(document.querySelectorAll('.cmdk-item-date').length === 60, '每条结果须显示日期')
+    const input = document.querySelector<HTMLInputElement>('.cmdk-input')!
+    const labelWidths = () => [...document.querySelectorAll('.cmdk-item-label')].slice(0, 2).map(node => node.clientWidth)
+    const restingLabelWidths = labelWidths()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await waitFor(() => results()[1]?.getAttribute('aria-selected') === 'true', '方向键应选中下一项')
+    assert(labelWidths().every((width, index) => width === restingLabelWidths[index]), '移动选中项时结果列宽变化')
     click('.cmdk-result-note button')
     await waitFor(() => results().length === 120, '鼠标加载第二批失败')
     const list = document.querySelector<HTMLElement>('.cmdk-list')!
+    list.scrollTop = 510
+    const heading = list.querySelector<HTMLElement>('.cmdk-group')!
+    assert(Math.abs(heading.getBoundingClientRect().top - list.getBoundingClientRect().top) < 1,
+      '滚动时分组标题应贴住列表上沿，避免露出上一行')
+    const firstVisible = [...results()].findIndex(result => result.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom)
+    assert(firstVisible > 0, '验收样例应有可向上滚动的结果')
+    const initialScroll = list.scrollTop
+    results()[firstVisible]!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+    await waitFor(() => results()[firstVisible]?.getAttribute('aria-selected') === 'true', '鼠标没有选中划过的结果')
+    assert(list.scrollTop === initialScroll, '鼠标划过结果时列表不应跳动')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await waitFor(() => results()[firstVisible - 1]?.getAttribute('aria-selected') === 'true', '方向键无法向上选中')
+    assert(results()[firstVisible - 1]!.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom - 1,
+      `键盘选中的结果被分组标题遮挡：结果 ${results()[firstVisible - 1]!.getBoundingClientRect().top}、标题底部 ${heading.getBoundingClientRect().bottom}、滚动 ${list.scrollTop}、列表顶部 ${list.getBoundingClientRect().top}`)
     results()[119]!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
     await waitFor(() => results()[119]?.getAttribute('aria-selected') === 'true', '无法选中批次最后一项')
     document.querySelector('.cmdk-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
@@ -85,7 +110,11 @@ async function run() {
     await waitFor(() => !document.querySelector('.cmdk'), '再次打开详情失败')
     click('#history-back')
     await waitFor(() => results().length === 137, '历史返回未恢复搜索')
-    queryInput('202405 EURUSD')
+    const restoredList = document.querySelector<HTMLElement>('.cmdk-list')!
+    const restoredScroll = restoredList.scrollTop
+    assert(restoredScroll > 0, '历史返回丢失原滚动位置')
+    flushSync(() => queryInput('202405 EURUSD'))
+    assert(results().length === 137 && restoredList.scrollTop === restoredScroll, '计算新结果时上一批列表和滚动位置应留在原处')
     await waitFor(() => !!document.querySelector('.cmdk-empty'), '日期与关键词应同时匹配')
     queryInput('TRD-136')
     await waitFor(() => results().length === 1, '普通编号搜索被日期规则干扰')
@@ -104,6 +133,12 @@ async function run() {
       '从随记返回应恢复原搜索及所选项目')
     assert(document.querySelector<HTMLInputElement>('.cmdk-input')?.value === note.title, '从随记返回丢失关键词')
     assert(!document.querySelector('.cmdk-result-note'), '全部匹配项均已展示时无需显示加载栏')
+    queryInput(bodyPhrase)
+    await waitFor(() => results().length === 2 && document.querySelectorAll('.cmdk-item-excerpt mark').length === 2,
+      '交易和随记应显示正文实际命中的片段')
+    assert([...document.querySelectorAll('.cmdk-item-excerpt mark')].every(mark => mark.textContent === bodyPhrase), '正文命中词应按原文显示')
+    assert([...document.querySelectorAll('.cmdk-item-excerpt')].every(excerpt => excerpt.textContent?.startsWith('…')),
+      '匹配位于正文后段时，应显示匹配位置附近的文本')
     click('.cmdk-clear')
     await waitFor(() => document.querySelector<HTMLInputElement>('.cmdk-input')?.value === '' &&
       document.querySelector('.cmdk-list')?.getAttribute('aria-busy') === 'false', '清除失败')

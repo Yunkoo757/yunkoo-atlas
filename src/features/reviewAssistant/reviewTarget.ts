@@ -3,6 +3,8 @@ import type { WeeklyReview } from '@/data/weeklyReviews'
 import type { LiveStage } from '@/lib/liveStages'
 import { isWeeklyReviewStart } from '@/lib/weeklyReviewPeriod'
 
+export const WEEKLY_EVIDENCE_QUESTION = '结合本周实盘成交与历史周复盘承诺，验收上周承诺并对比本周各策略与时段表现，给出下周唯一重点行动和验收标准。'
+
 export interface ReviewAssistantTarget {
   librarySession: number
   stageId: string

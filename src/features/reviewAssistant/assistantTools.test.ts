@@ -3,6 +3,9 @@ import type { QuickNote } from '@/data/quickNotes'
 import type { Strategy } from '@/data/strategies'
 import type { Trade } from '@/data/trades'
 import type { WeeklyReview } from '@/data/weeklyReviews'
+import { sanitizeAgentMessages } from '../../../electron/reviewAssistant/deepseek'
+import { planAssistantQuestion } from './assistantQuestion'
+import { planMissingReviewTag, planNamedAssistantOperation } from './assistantBatchIntent'
 import { useStore } from '@/store/useStore'
 import { executeAssistantTool, type ToolExecutionEnv, type ToolExecutionSideEffects } from './assistantTools'
 import { executeAgentActionPlan, undoAgentActionPlan, type AgentActionItem, type AgentActionPayload } from './agentActionPlan'
@@ -520,4 +523,269 @@ export function testManualReviewOnlyRemindsForEmptyOrScreenshotRecordsAndKeepsSo
       assert.equal(result.context.tradesByAlias[result.answer.reviewRecord!.original].id, execute.id)
     }
   }
+}
+
+export async function testAssistantFullResultSetAndCompoundTag() {
+  const rows = Array.from({ length: 100 }, (_, index) => makeTrade(index + 2))
+  const scopedEnv = { ...env, trades: rows }
+  const effects: ToolExecutionSideEffects = { charts: [], actionItems: [], referencedTrades: [] }
+  const query = JSON.parse(executeAssistantTool('query_trades', '{"limit":40,"missingNoteOnly":true}', scopedEnv, effects))
+  assert.equal(query.totalMatched, 100)
+  assert.equal(query.returned, 40)
+  assert.equal(query.nextOffset, 40)
+  const bad = JSON.parse(executeAssistantTool('plan_update_trades',
+    JSON.stringify({ refs: [rows[0].ref, 'TRD-9999'], addTags: ['待补'] }), scopedEnv, effects))
+  assert(bad.error)
+  assert.equal(effects.actionItems.length, 0)
+  for (const targets of [{ resultSet: query.resultSet }, { refs: rows.map(row => row.ref) }]) {
+    const result = JSON.parse(executeAssistantTool('plan_update_trades',
+      JSON.stringify({ ...targets, addTags: ['待补'] }), scopedEnv, effects))
+    assert.equal(result.queuedCount, 100)
+  }
+  const target = { librarySession: env.librarySession, stageId: env.stageId, weekStart: '2026-11-30' }
+  const scope = { kind: 'week', target, mode: 'weekly-trades', symbol: '' } as const
+  const question = '帮我找出本周缺复盘正文的交易，给它们加上“待补”标签，正文我自己写。'
+  const plan = planAssistantQuestion({
+    question, scope, currentWeek: target, symbolCatalog: ['EURUSD', 'BTCUSDT'], symbolsFor: () => ['EURUSD', 'BTCUSDT'],
+    findRecord: ref => rows.find(row => row.ref === ref),
+  })
+  const context = buildAssistantContext(plan.scope, rows, env.currentTradingDayKey, env.startHour, null,
+    new Map(strategies.map(strategy => [strategy.id, strategy.name])), '', plan)!
+  assert.equal(requestedManualReview(plan), undefined)
+  const answer = planMissingReviewTag(plan, context, scopedEnv)
+  const batch = answer?.rich?.actionPlan
+  assert(batch)
+  const payload = batch.items[0].payload
+  assert(payload.kind === 'update_trades')
+  assert.deepEqual(new Set(payload.tradeIds), new Set(rows.map(row => row.id)))
+
+  const before = useStore.getState()
+  try {
+    useStore.setState({ librarySession: env.librarySession, trades: rows, starredIds: [] })
+    const receipt = await executeAgentActionPlan(batch, [batch.items[0].id])
+    assert.match(receipt.summaryLines.join(), /已修改 100 条/)
+    assert(useStore.getState().trades.every(trade => trade.tags.includes('待补') && !trade.note))
+    await undoAgentActionPlan(receipt)
+    assert(useStore.getState().trades.every(trade => !trade.tags.includes('待补')))
+  } finally {
+    useStore.setState(before)
+  }
+}
+
+export async function testAssistantFailedCompoundRetryDoesNotDuplicateWrites() {
+  const before = useStore.getState()
+  const completed = weeklyReviews[0]
+  const session = 701
+  const plan = {
+    id: 'test-' + crypto.randomUUID(), librarySession: session, items: [
+      { id: 'note', risk: 'L1', title: '记一条随记', summary: '', diffs: [],
+        payload: { kind: 'create_quick_note', title: '隔离随记', contentMarkdown: '仅用于回归' } },
+      { id: 'review', risk: 'L2', title: '更新周行动', summary: '', diffs: [],
+        payload: { kind: 'fill_weekly_review', weekStart: completed.weekStart, stageId: completed.liveStageId!, commitmentText: '下一周的行动' } },
+    ] satisfies AgentActionItem[],
+  }
+  try {
+    useStore.setState({ librarySession: session, quickNotes: [], weeklyReviews: [completed] })
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(executeAgentActionPlan(plan, ['note', 'review']), /周复盘已完成/)
+      assert.equal(useStore.getState().quickNotes.length, 0)
+    }
+    const draft: WeeklyReview = { ...completed, status: 'draft' }
+    useStore.setState({ weeklyReviews: [draft] })
+    const results = await Promise.all([
+      executeAgentActionPlan(plan, ['review', 'note']),
+      executeAgentActionPlan(plan, ['note', 'review']),
+    ])
+    assert.equal(results[0].createdQuickNoteIds[0], results[1].createdQuickNoteIds[0])
+    await executeAgentActionPlan(plan, ['note'])
+    assert.equal(useStore.getState().quickNotes.length, 1)
+    assert.equal(useStore.getState().weeklyReviews[0].commitmentText, '下一周的行动')
+  } finally {
+    useStore.setState(before)
+  }
+}
+
+export function testNamedTagActionsKeepSelectionAndGlobalScopeDistinct() {
+  const rows = [makeTrade(1, { tags: ['冲动'] }), makeTrade(2, { tags: ['冲动'] })]
+  const scopedEnv = { ...env, trades: rows, tagPresets: ['冲动'], selectedIds: [rows[0].id] }
+  const selected = planNamedAssistantOperation('把勾选记录上的“冲动”标签去掉', scopedEnv)?.rich?.actionPlan?.items[0]
+  assert(selected?.payload.kind === 'update_trades')
+  assert.equal(selected.risk, 'L1')
+  assert.deepEqual(selected.payload.tradeIds, [rows[0].id])
+  const global = planNamedAssistantOperation('从标签库删除“冲动”', scopedEnv)?.rich?.actionPlan?.items[0]
+  assert(global?.payload.kind === 'delete_tag')
+  assert.equal(global.risk, 'L2')
+  assert.deepEqual(global.payload.affectedTradeIds, rows.map(row => row.id))
+  assert.equal(global.payload.removeFromPresets, true)
+  const denied = executeAssistantTool('plan_delete_tag', '{"tag":"冲动"}', {
+    ...scopedEnv, writePolicy: { readOnly: false, globalTagChanges: false },
+  }, emptySideEffects())
+  assert.match(JSON.parse(denied).error, /全库操作/)
+  const noTargets = planNamedAssistantOperation('把勾选记录上的“冲动”标签去掉', { ...scopedEnv, selectedIds: [] })
+  assert.equal(noTargets?.rich?.actionPlan, undefined)
+}
+
+export function testNamedNoteAndPlaybookActionsAskWhenTheSourceIsAmbiguous() {
+  const question = '把这个想法记成随记'
+  const clarify = planNamedAssistantOperation(question, env)
+  assert.equal(clarify?.rich?.actionPlan, undefined)
+  assert.equal(planNamedAssistantOperation('本周净盈亏是多少', env, question, clarify?.blocks[0].text), undefined)
+  const note = planNamedAssistantOperation('伦敦盘后做复核', env, question, clarify?.blocks[0].text)
+  assert.equal(note?.rich?.actionPlan?.items[0].payload.kind, 'create_quick_note')
+  const reminder = '以后复盘都按这条规则提醒我'
+  assert.equal(planNamedAssistantOperation(reminder, env, '我的想法：伦敦盘做复核')?.rich?.actionPlan, undefined)
+  const ruleClarification = planNamedAssistantOperation(reminder, env)
+  assert.equal(planNamedAssistantOperation('那伦敦盘的净盈亏呢？', env, reminder, ruleClarification?.blocks[0].text), undefined)
+  const rule = planNamedAssistantOperation(reminder, env, '我的规则：只做结构确认后的顺势单')
+  assert.equal(rule?.rich?.actionPlan?.items[0].payload.kind, 'update_playbook')
+  assert.equal(rule?.rich?.actionPlan?.items[0].risk, 'L1')
+}
+
+export async function testAgentSelectionOfTenThousandSurvivesIpcAndUsesWholeResultSet() {
+  const rows = Array.from({ length: 10_001 }, (_, index) => makeTrade(10_000 + index))
+  const ids = rows.map(trade => trade.id)
+  const selectedIds = ids.slice(0, 10_000)
+  const scope = { kind: 'workbench' as const, mode: 'journal' as const, visibleIds: ids,
+    librarySession: env.librarySession, key: 'stress', label: '隔离批量' }
+  const context = buildAssistantContext(scope, rows, env.currentTradingDayKey, env.startHour, null, new Map())!
+  const toolCall = (name: string, args: object) => ({ id: name, type: 'function' as const,
+    function: { name, arguments: JSON.stringify(args) } })
+  let resultSet: string | undefined
+  let round = 0
+  const { answer } = await runReviewAgentLoop({
+    requestId: 'stress-selection', question: '给所有勾选记录加上隔离批量标签', scopeLabel: scope.label, scope, context,
+    history: [], env: { ...env, trades: rows, selectedIds }, onProgress: () => {}, isAborted: () => false,
+    callStep: async step => {
+      sanitizeAgentMessages(step.messages)
+      const system = step.messages[0].content
+      assert.equal(typeof system, 'string')
+      assert.match(String(system), /已勾选 10000 条/)
+      assert(!String(system).includes('TRD-19999'), '完整选择应留在本地')
+      if (round++ === 0) return { content: '', toolCalls: [
+        toolCall('plan_update_trades', { refs: [rows[0].ref], addTags: ['隔离批量'] }),
+        toolCall('query_trades', { selectedOnly: true, limit: 20 }),
+      ], finishReason: 'tool_calls' }
+      const outputs = step.messages.flatMap(message => message.role === 'tool' ? [JSON.parse(message.content)] : [])
+      assert.match(outputs[0].error, /完整结果集/)
+      assert.equal(outputs[1].totalMatched, 10_000)
+      assert.equal(outputs[1].returned, 20)
+      if (!resultSet) {
+        resultSet = outputs[1].resultSet
+        return { content: '', toolCalls: [toolCall('plan_update_trades', { resultSet, addTags: ['隔离批量'] })], finishReason: 'tool_calls' }
+      }
+      return { content: '请核对计划。', toolCalls: [], finishReason: 'stop' }
+    },
+  })
+  const item = (answer as RichReviewAnswer).rich?.actionPlan?.items[0]
+  assert(item?.payload.kind === 'update_trades')
+  assert.deepEqual(item.payload.tradeIds, selectedIds)
+  assert.equal(item.payload.tradeRefs.length, 14)
+}
+
+export function testToolRejectsInvalidFiltersBeforeIssuingResultSet() {
+  const effects = emptySideEffects()
+  for (const args of [
+    { missingNoteOnly: 'true' }, { selected_only: true }, { fromDay: '2026-02-30' },
+    { fromDay: '2026-12-05', toDay: '2026-12-04' }, { status: 'missing' },
+  ]) {
+    const result = JSON.parse(executeAssistantTool('query_trades', JSON.stringify(args), env, effects))
+    assert.equal(typeof result.error, 'string')
+    assert.equal(result.resultSet, undefined)
+  }
+  assert.equal(effects.resultSets, undefined)
+  assert.equal(effects.actionItems.length, 0)
+  const visibleCases = JSON.parse(executeAssistantTool('query_trades', '{}', {
+    ...env, readScope: { recordIds: ['c-1'] },
+  }, effects))
+  assert.equal(visibleCases.totalMatched, 1)
+  assert.equal(visibleCases.trades[0].ref, 'CAS-1')
+}
+
+export async function testAgentMetricsUseEligibleDatesAndMoneyAndExposeVerifiedFacts() {
+  const rows = [
+    makeTrade(1, { pnl: 8, rMultiple: 0.5 }),
+    makeTrade(2, { pnl: 9000, closedTradingDayKey: '2027-01-04' }),
+    makeTrade(4, { pnl: 8000, closedTradingDayKey: '2026-99-99' }),
+    makeTrade(5, { pnl: 7, cashCurrency: 'EUR', rMultiple: 1.5 }),
+    makeTrade(6, { pnl: null, rMultiple: null, resultSource: 'pnl' }),
+  ]
+  const local = { ...env, trades: rows }
+  const effects = emptySideEffects()
+  const result = JSON.parse(executeAssistantTool('compute_metrics', '{}', local, effects)).overall
+  assert.equal(result.netUsd, 8)
+  assert.equal(result.averageR, 1)
+  assert.equal(result.evaluated, 2)
+  assert.equal(result.usdCount, 1)
+  assert.equal(result.future, 1)
+  assert.equal(result.missingOrInvalidDay, 1)
+  assert.equal(result.pending, 1)
+  assert.equal(result.best.ref, rows[0].ref)
+
+  const target = { librarySession: env.librarySession, stageId: env.stageId, weekStart: '2026-11-30' }
+  const scope = { kind: 'week', target, mode: 'weekly-trades', symbol: '' } as const
+  const context = buildAssistantContext(scope, rows, env.currentTradingDayKey, env.startHour, null, new Map())!
+  let round = 0
+  const { answer } = await runReviewAgentLoop({
+    requestId: 'verified-metric-facts', question: '请分析绩效和执行差异', scopeLabel: '隔离样本', scope, context,
+    history: [], env: local, onProgress: () => {}, isAborted: () => false,
+    callStep: async () => round++ === 0 ? {
+      content: '', finishReason: 'tool_calls', toolCalls: [{
+        id: 'metrics', type: 'function', function: { name: 'compute_metrics', arguments: '{}' },
+      }],
+    } : { content: '净盈亏是 $99999。', finishReason: 'stop', toolCalls: [] },
+  })
+  assert(!JSON.stringify(answer.blocks).includes('99999'))
+  const facts = answer.blocks.find(block => block.title === 'Atlas 绩效核算')
+  assert(facts?.verified)
+  assert.deepEqual(facts.facts?.map(fact => fact.value), ['+$8（1 笔）', '100%（2 笔）', '+1.0R（2 笔）'])
+}
+
+export async function testAssistantCannotCreateOpenTradeOrPartiallyApplyForgedPlan() {
+  const effects = emptySideEffects()
+  const response = JSON.parse(executeAssistantTool('plan_create_trade', '{"symbol":"EURUSD","side":"short","status":"open"}', env, effects))
+  assert.match(response.error, /planned、missed/)
+  assert.equal(effects.actionItems.length, 0)
+  const before = useStore.getState()
+  const kind = { kind: 'create_trade', status: 'open', symbol: 'EURUSD', side: 'short', strategyId: 's1' } as unknown as AgentActionPayload
+  try {
+    useStore.setState({ librarySession: env.librarySession, quickNotes: [], trades: [] })
+    const plan = { id: 'guard-open-' + crypto.randomUUID(), librarySession: env.librarySession, items: [
+      { id: 'note', risk: 'L1' as const, title: '新建随记', summary: '', diffs: [],
+        payload: { kind: 'create_quick_note' as const, title: '隔离说明', contentMarkdown: '不应落盘' } },
+      { id: 'trade', risk: 'L2' as const, title: '试图创建持仓', summary: '', diffs: [], payload: kind },
+    ] }
+    await assert.rejects(executeAgentActionPlan(plan, ['note', 'trade']), /只能创建计划或错过机会/)
+    assert.equal(useStore.getState().quickNotes.length, 0)
+    assert.equal(useStore.getState().trades.length, 0)
+  } finally {
+    useStore.setState(before)
+  }
+}
+
+export async function testAgentFinishesWithPartialFeedbackBeforeIpcMessageLimit() {
+  const subject = { kind: 'record', tradeId: trades[0].id, librarySession: env.librarySession } as const
+  const context = buildAssistantContext(subject, trades, env.currentTradingDayKey, env.startHour, null, new Map())!
+  let round = 0
+  let maxMessages = 0
+  const { answer } = await runReviewAgentLoop({
+    requestId: 'tool-heavy-evaluation', question: '解释该记录的核对结果', scopeLabel: '隔离样本', scope: subject, context,
+    history: Array.from({ length: 5 }, (_, index) => ({ question: '先前查询 ' + index, answer: '核对完成。' })),
+    env, onProgress: () => {}, isAborted: () => false,
+    callStep: async step => {
+      sanitizeAgentMessages(step.messages)
+      maxMessages = Math.max(maxMessages, step.messages.length)
+      if (!step.tools?.length) return { content: '已核对部分记录。', finishReason: 'stop', toolCalls: [] }
+      const start = round++ * 8
+      return {
+        content: '', finishReason: 'tool_calls',
+        toolCalls: Array.from({ length: 8 }, (_, index) => ({
+          id: 'call-' + (start + index), type: 'function' as const,
+          function: { name: 'query_trades', arguments: JSON.stringify({ offset: start + index }) },
+        })),
+      }
+    },
+  })
+  assert.equal(round, 5)
+  assert.equal(maxMessages, 57)
+  assert(answer.blocks.some(block => block.verified && block.text.includes('本轮工具调用已到上限')))
 }

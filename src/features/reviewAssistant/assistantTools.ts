@@ -1,14 +1,18 @@
 import type { QuickNote } from '@/data/quickNotes'
+import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { textFromQuickNoteHtml } from '@/data/quickNotes'
 import { quickNoteMatches } from '@/lib/quickNoteSearch'
 import type { Strategy } from '@/data/strategies'
 import { MISS_REASON_META, type Conviction, type MissReason, type Trade } from '@/data/trades'
-import { formatWeeklyReviewRange, weekStartFor, type WeeklyReview } from '@/data/weeklyReviews'
+import { buildWeeklyReviewMetrics, formatWeeklyReviewRange, weekStartFor, type WeeklyReview } from '@/data/weeklyReviews'
 import type { BacktestProject } from '@/lib/backtestProjects'
 import { resolveTradeCashCurrencyFact } from '@/lib/cashCurrency'
-import { fmtPrice } from '@/lib/format'
+import { fmtMoney, fmtPrice, fmtR } from '@/lib/format'
+import { isCalendarDay } from '@/lib/calendarDay'
+import { buildPerformanceSelection } from '@/lib/performanceSelection'
+import type { ReviewAnswerBlock } from './contracts'
 import { listHistoricalTags, previewTagRename } from '@/lib/tagLibrary'
-import { getTradingDayKey } from '@/lib/periods'
+import { getTradingDayKey, parseLocalDate } from '@/lib/periods'
 import { closedTradingDayKey } from '@/lib/riskBudget'
 import { isExecutedClosed, isMissed } from '@/lib/tradeStatus'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
@@ -19,6 +23,7 @@ import type {
   AgentToolDef, AssistantMetricBarItem, AssistantMetricChart,
 } from './agentContracts'
 import { MANUAL_REVIEW_MESSAGE, type AgentActionDiffLine, type AgentActionItem } from './agentActionPlan'
+import { assistantSession, matchesAssistantFacets, readAssistantFacets, type AssistantFacets } from './assistantFacets'
 import { journalFacts } from './journalFacts'
 import { tradePositionEvidence } from './positionEvidence'
 import { tradePriceEvidence } from './priceEvidence'
@@ -36,12 +41,12 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'query_trades',
-      description: '查询交易日志或案例库记录（突破 36 条上限），支持按当前列表勾选项、日期区间、品种、策略、时段、状态、错因、是否缺正文过滤及排序。',
+      description: '查询当前范围的交易、模拟或案例。返回 totalMatched、分页样本、nextOffset 和完整 resultSet。筛选后批量执行用 resultSet；勾选记录用 selectedOnly。',
       parameters: {
         type: 'object',
         properties: {
           selectedOnly: { type: 'boolean', description: '仅查用户在列表页当前勾选中的记录' },
-          tradeKind: { type: 'string', enum: ['live', 'paper', 'case', 'all'], description: '记录类型，默认 live' },
+          tradeKind: { type: 'string', enum: ['live', 'paper', 'case', 'all'], description: '记录类型，列表或单笔范围内默认 all，其他范围默认 live' },
           fromDay: { type: 'string', description: '起始日期 YYYY-MM-DD' },
           toDay: { type: 'string', description: '截止日期 YYYY-MM-DD' },
           symbol: { type: 'string', description: '品种代码，如 EURUSD、BTCUSDT、XAUUSD' },
@@ -49,9 +54,11 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
           session: { type: 'string', description: '交易时段关键字，如 纽约、伦敦、亚盘' },
           status: { type: 'string', enum: ['win', 'loss', 'breakeven', 'missed', 'open', 'closed', 'all'] },
           mistakeTag: { type: 'string', description: '错因标签关键字' },
+          missingScreenshotOnly: { type: 'boolean', description: '仅筛选没有截图的记录' },
           missingNoteOnly: { type: 'boolean', description: '仅筛选缺少复盘文字正文的记录' },
           sortBy: { type: 'string', enum: ['date_desc', 'pnl_asc', 'pnl_desc', 'r_asc', 'r_desc'] },
           limit: { type: 'number', description: '最多返回条数，默认 20，上限 40' },
+          offset: { type: 'number', description: '查看下一页时使用上一页的 nextOffset。批量操作用 resultSet，无需逐页读。' },
         },
       },
     },
@@ -60,7 +67,7 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'compute_metrics',
-      description: '使用 Atlas 规范统计口径计算胜率、USD 净盈亏、平均 R；传入 groupBy 时自动生成可视化对比图卡片。',
+      description: '核算当前范围内的胜率、USD 净盈亏和平均 R。日期按平仓交易日，未核实结果及未来日期不计入。无必填参数。返回 overall 与可选 groups；指标为 null 表示无可核实数据。查单笔成交用 get_trade_detail。',
       parameters: {
         type: 'object',
         properties: {
@@ -147,6 +154,7 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
         properties: {
           label: { type: 'string', description: '筛选目标的简短名称，如「本周亏损单」' },
           target: { type: 'string', enum: ASSISTANT_MODULES },
+          page: { type: 'string', description: '兼容旧导航目标；优先使用 target' },
           reference: { type: 'string', description: '本轮工具结果提供的引用编号，如 REF1' },
           keyword: { type: 'string', description: '在随记中筛选的关键词；单条匹配时直达原文' },
           status: { type: 'string', enum: ['win', 'loss', 'breakeven', 'missed', 'open'] },
@@ -162,11 +170,12 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'plan_update_trades',
-      description: '【L1 轻量可逆操作】批量修改 1~N 笔交易/案例的属性：交易时段、周期、策略、心理、信心等级、增删标签/错因、加星标或设重点案例。',
+      description: '【L1】修改指定记录的属性或标签。用 refs 或 query_trades 的 resultSet 二选一。返回排入计划的条数；无效编号或歧义应核对后重试。',
       parameters: {
         type: 'object',
         properties: {
-          refs: { type: 'array', items: { type: 'string' }, description: '目标编号数组，如 ["TRD-368","TRD-369"]' },
+          refs: { type: 'array', items: { type: 'string' }, description: '用户明确点名的目标编号' },
+          resultSet: { type: 'string', description: '用 query_trades 返回的 resultSet 操作全体匹配记录。与 refs 二选一。' },
           session: { type: 'string', description: '如 亚盘 / 伦敦盘 / 纽约盘 / New York / London / Asia' },
           timeframe: { type: 'string', description: '如 15M / 1H / 4H / 1D' },
           strategyName: { type: 'string', description: '已有策略名称' },
@@ -180,7 +189,6 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
           focusCase: { type: 'boolean' },
           reason: { type: 'string', description: '简述修改依据（供用户在执行计划卡核对）' },
         },
-        required: ['refs'],
       },
     },
   },
@@ -257,12 +265,12 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
     type: 'function',
     function: {
       name: 'plan_delete_tag',
-      description: '【L2 需确认】将某个标签从所有相关交易/案例记录中批量移除，并可同时从标签库预设中删除（执行后支持一键整批撤销）。适合「去掉某标签」「删掉无意义标签」等指令。',
+      description: '【L2】用户明确指定标签库或全库时使用。按 tag 及标签类型预览全库影响，确认后移除。仅从勾选记录移除请用 plan_update_trades。',
       parameters: {
         type: 'object',
         properties: {
           tag: { type: 'string', description: '要移除或删除的标签名' },
-          tagKind: { type: 'string', enum: ['general', 'mistake'], description: '普通标签 general 或错因标签 mistake；不确定可省略自动检测' },
+          tagKind: { type: 'string', enum: ['general', 'normal', 'mistake'], description: '普通标签 general 或错因标签 mistake。两者同名时须请用户指定' },
           removeFromTrades: { type: 'boolean', description: '是否从全部带有该标签的记录中移除，默认 true' },
           removeFromPresets: { type: 'boolean', description: '是否同时从标签库预设候选删除，默认 true' },
           reason: { type: 'string', description: '清理说明' },
@@ -279,10 +287,11 @@ export const ASSISTANT_AGENT_TOOLS: AgentToolDef[] = [
       parameters: {
         type: 'object',
         properties: {
+          resultSet: { type: 'string', description: '本轮查询返回的完整结果集，和 refs 二选一。' },
           refs: { type: 'array', items: { type: 'string' } },
           reason: { type: 'string' },
         },
-        required: ['refs'],
+
       },
     },
   },
@@ -334,9 +343,10 @@ export interface ToolExecutionEnv {
   tagPresets: readonly string[]
   mistakeTagPresets: readonly string[]
   selectedIds?: readonly string[]
+  writePolicy?: { readOnly: boolean; globalTagChanges: boolean; selectedOnly?: boolean; requiresResultSet?: boolean }
   librarySession: number
   stageId: string
-  readScope?: { stageId?: string; fromDay?: string; toDay?: string; symbol?: string; recordIds?: readonly string[] }
+  readScope?: { stageId?: string; fromDay?: string; toDay?: string; symbol?: string; symbols?: readonly string[]; facets?: AssistantFacets; recordIds?: readonly string[] }
   currentTradingDayKey: string
   startHour: number
   legacyCurrency: LegacyCashCurrencyAssumption | null
@@ -344,16 +354,14 @@ export interface ToolExecutionEnv {
 
 export interface ToolExecutionSideEffects {
   charts: AssistantMetricChart[]
+  metricBlocks?: ReviewAnswerBlock[]
   navigation?: AssistantNavigationReference[]
   actionItems: AgentActionItem[]
   referencedTrades: Trade[]
+  resultSets?: Map<string, Trade[]>
 }
 
-function tradeDayKey(trade: Trade): string {
-  return trade.closedTradingDayKey ?? trade.closedAt?.slice(0, 10) ?? trade.openedAt.slice(0, 10)
-}
-
-function summarizeTradeRow(trade: Trade, strategyNames: Map<string, string>) {
+function summarizeTradeRow(trade: Trade, strategyNames: Map<string, string>, day: string | null) {
   const truth = resolveTradeTruth(trade)
   const usdEligible = truth.isResultComplete && !truth.hasConflict && resolveTradeCashCurrencyFact(trade).isUsdEligible
   const prices = tradePriceEvidence(trade)
@@ -366,7 +374,7 @@ function summarizeTradeRow(trade: Trade, strategyNames: Map<string, string>) {
     side: trade.side,
     status: trade.status,
     reviewStatus: trade.reviewStatus,
-    day: tradeDayKey(trade),
+    day,
     strategy: strategyNames.get(trade.strategyId) ?? null,
     session,
     timeframe: trade.timeframe ?? null,
@@ -388,20 +396,56 @@ function cleanStringArray(input: unknown, max = 8): string[] | undefined {
   return out.length ? out : undefined
 }
 
+type ToolProperty = { type: string; enum?: readonly string[]; items?: { type: string } }
+
+function toolArgumentError(name: string, args: Record<string, unknown>): string | undefined {
+  const params = ASSISTANT_AGENT_TOOLS.find(tool => tool.function.name === name)?.function.parameters
+  if (!params) return undefined
+  const fields = params.properties as Record<string, ToolProperty>
+  for (const field of (params.required as string[] | undefined) ?? []) {
+    if (!Object.prototype.hasOwnProperty.call(args, field)) return `缺少必填参数 ${field}。`
+  }
+  for (const [key, value] of Object.entries(args)) {
+    const field = Object.prototype.hasOwnProperty.call(fields, key) ? fields[key] : undefined
+    if (!field) return `未识别的参数 ${key}。请核对工具字段名和筛选条件。`
+    const valid = field.type === 'array'
+      ? Array.isArray(value) && value.every(item => typeof item === field.items?.type)
+      : typeof value === field.type && (field.type !== 'number' || Number.isFinite(value))
+    if (!valid) return `参数 ${key} 的类型应为 ${field.type}。`
+    if (field.enum && !field.enum.includes(value as string)) {
+      return `参数 ${key} 请使用以下候选之一：${field.enum.join('、')}。`
+    }
+    if (['fromDay', 'toDay', 'weekStart'].includes(key) && (typeof value !== 'string' || !isCalendarDay(value))) {
+      return `参数 ${key} 请使用有效日期 YYYY-MM-DD。`
+    }
+  }
+  if (typeof args.fromDay === 'string' && typeof args.toDay === 'string' && args.fromDay > args.toDay) {
+    return '查询起始日期晚于截止日期。'
+  }
+  return undefined
+}
+
 export function executeAssistantTool(
   name: string,
   rawArgs: string,
   env: ToolExecutionEnv,
   sideEffects: ToolExecutionSideEffects,
 ): string {
-  let args: Record<string, unknown> = {}
+  let args: Record<string, unknown>
   try {
     const parsed = JSON.parse(rawArgs || '{}')
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return JSON.stringify({ error: '工具参数应为 JSON 对象。' })
+    }
+    args = parsed as Record<string, unknown>
   } catch {
     return JSON.stringify({ error: '工具参数不是有效 JSON，请修正后重试。' })
   }
 
+  if (name.startsWith('plan_') && env.writePolicy?.readOnly) return JSON.stringify({ error: '本次请求只核对资料。' })
+  if (['plan_rename_tag', 'plan_delete_tag'].includes(name) && env.writePolicy && !env.writePolicy.globalTagChanges) {
+    return JSON.stringify({ error: '修改记录上的标签请用 plan_update_trades。全库操作需要用户明确指定标签库或全库范围。' })
+  }
   if (['plan_append_trade_note', 'propose_note_draft', 'plan_create_case'].includes(name) ||
       (name === 'plan_update_trades' && 'reviewStatus' in args) ||
       (name === 'plan_create_trade' && 'noteMarkdown' in args) ||
@@ -410,6 +454,8 @@ export function executeAssistantTool(
     return JSON.stringify({ error: MANUAL_REVIEW_MESSAGE })
   }
 
+  const validationError = toolArgumentError(name, args)
+  if (validationError) return JSON.stringify({ error: validationError })
   const registerReference = (destination: AssistantDestination, label: string, requested = false) =>
     registerAssistantReference(sideEffects.navigation ??= [], destination, label, requested)
   const strategyNames = new Map(env.strategies.map(s => [s.id, s.name]))
@@ -418,21 +464,30 @@ export function executeAssistantTool(
   const readScope = env.readScope
   const visibleIds = readScope?.recordIds ? new Set(readScope.recordIds) : undefined
   const stageId = readScope?.stageId ?? env.stageId
-  const readTradingDay = (trade: Trade) => closedTradingDayKey(trade, env.startHour) ??
-    getTradingDayKey(new Date(trade.openedAt), env.startHour)
+  const readTradingDay = (trade: Trade) => {
+    if (isExecutedClosed(trade.status)) return closedTradingDayKey(trade, env.startHour)
+    if (isCalendarDay(trade.openedAt)) return trade.openedAt
+    const opened = new Date(trade.openedAt)
+    return Number.isFinite(opened.getTime()) ? getTradingDayKey(opened, env.startHour) : null
+  }
+  const dayInBounds = (day: string | null, start?: string, end?: string) =>
+    (!start && !end) || (day !== null && (!start || day >= start) && (!end || day <= end))
   const inReadScope = (trade: Trade) => (
     (!visibleIds || visibleIds.has(trade.id)) &&
     (!readScope?.stageId || (trade.tradeKind === 'live' && trade.liveStageId === readScope.stageId)) &&
-    (!readScope?.fromDay || readTradingDay(trade) >= readScope.fromDay) &&
-    (!readScope?.toDay || readTradingDay(trade) <= readScope.toDay) &&
-    (!readScope?.symbol || trade.symbol.toUpperCase() === readScope.symbol.toUpperCase())
+    dayInBounds(readTradingDay(trade), readScope?.fromDay, readScope?.toDay) &&
+    (!readScope?.symbol || trade.symbol.toUpperCase() === readScope.symbol.toUpperCase()) &&
+    (!readScope?.symbols?.length || readScope.symbols.includes(trade.symbol)) &&
+    (!readScope?.facets || matchesAssistantFacets(trade, readScope.facets))
   )
 
   const findStrategyByName = (keyword?: string) => {
     if (!keyword?.trim()) return undefined
     const needle = keyword.trim().toLowerCase()
-    return env.strategies.find(s => s.name.toLowerCase() === needle)
-      ?? env.strategies.find(s => s.name.toLowerCase().includes(needle))
+    const exact = env.strategies.filter(s => s.name.toLowerCase() === needle)
+    if (exact.length === 1) return exact[0]
+    const matches = env.strategies.filter(s => s.name.toLowerCase().includes(needle))
+    return matches.length === 1 ? matches[0] : undefined
   }
   const matchStrategy = (trade: Trade, keyword?: string) => {
     if (!keyword) return true
@@ -441,8 +496,10 @@ export function executeAssistantTool(
   }
   const matchSession = (trade: Trade, keyword?: string) => {
     if (!keyword) return true
-    const label = (getTradeSessionMeta(trade)?.label ?? '').toLowerCase()
-    return label.includes(keyword.trim().toLowerCase())
+    const recognized = readAssistantFacets(keyword, []).sessions
+    if (recognized.length) return matchesAssistantFacets(trade, { strategyIds: [], sessions: recognized })
+    const session = assistantSession(trade)
+    return [session?.specific, session?.broad].some(label => label?.toLowerCase().includes(keyword.trim().toLowerCase()))
   }
   const matchSymbol = (trade: Trade, keyword?: string) => {
     if (!keyword) return true
@@ -455,7 +512,7 @@ export function executeAssistantTool(
   if (name === 'query_trades') {
     const selectedOnly = Boolean(args.selectedOnly)
     const selectedSet = new Set(env.selectedIds ?? [])
-    const kind = typeof args.tradeKind === 'string' ? args.tradeKind : (selectedOnly ? 'all' : 'live')
+    const kind = typeof args.tradeKind === 'string' ? args.tradeKind : (selectedOnly || visibleIds ? 'all' : 'live')
     const fromDay = typeof args.fromDay === 'string' ? args.fromDay : undefined
     const toDay = typeof args.toDay === 'string' ? args.toDay : undefined
     const symbol = typeof args.symbol === 'string' ? args.symbol : undefined
@@ -463,7 +520,9 @@ export function executeAssistantTool(
     const session = typeof args.session === 'string' ? args.session : undefined
     const status = typeof args.status === 'string' ? args.status : 'all'
     const mistakeTag = typeof args.mistakeTag === 'string' ? args.mistakeTag.trim().toLowerCase() : undefined
-    const missingNoteOnly = Boolean(args.missingNoteOnly)
+    const missingNoteOnly = args.missingNoteOnly === true
+    const missingScreenshotOnly = args.missingScreenshotOnly === true
+    const offset = typeof args.offset === 'number' ? Math.max(0, Math.floor(args.offset)) : 0
     const sortBy = typeof args.sortBy === 'string' ? args.sortBy : 'date_desc'
     const limit = Math.min(40, Math.max(1, typeof args.limit === 'number' ? Math.round(args.limit) : 20))
 
@@ -475,17 +534,17 @@ export function executeAssistantTool(
       if (selectedOnly && !selectedSet.has(trade.id)) return false
       if (kind !== 'all' && trade.tradeKind !== kind) return false
       if (!visibleIds && trade.tradeKind === 'live' && kind === 'live' && trade.liveStageId !== stageId) return false
-      const day = tradeDayKey(trade)
+      const day = readTradingDay(trade)
       if (!inReadScope(trade)) return false
-      if (fromDay && day < fromDay) return false
-      if (toDay && day > toDay) return false
+      if (!dayInBounds(day, fromDay, toDay)) return false
       if (!matchSymbol(trade, symbol)) return false
       if (!matchStrategy(trade, strategyName)) return false
       if (!matchSession(trade, session)) return false
       if (status === 'closed' && !isExecutedClosed(trade.status)) return false
       else if (status !== 'all' && status !== 'closed' && trade.status !== status) return false
       if (mistakeTag && !(trade.mistakeTags ?? []).some(t => t.toLowerCase().includes(mistakeTag))) return false
-      if (missingNoteOnly && stripNoteToPlainText(trade.note).trim().length > 0) return false
+      if (missingNoteOnly && reviewNoteContent(trade.note).hasText) return false
+      if (missingScreenshotOnly && extractTradeAssetIds(trade.note).length) return false
       return true
     })
 
@@ -494,15 +553,30 @@ export function executeAssistantTool(
       if (sortBy === 'pnl_desc') return (b.pnl ?? 0) - (a.pnl ?? 0)
       if (sortBy === 'r_asc') return (a.rMultiple ?? 0) - (b.rMultiple ?? 0)
       if (sortBy === 'r_desc') return (b.rMultiple ?? 0) - (a.rMultiple ?? 0)
-      return tradeDayKey(b).localeCompare(tradeDayKey(a))
+      return (readTradingDay(b) ?? '').localeCompare(readTradingDay(a) ?? '') || a.id.localeCompare(b.id)
     })
 
-    const sliced = matched.slice(0, limit)
+    const resultSets = sideEffects.resultSets ??= new Map()
+    const resultSet = 'SET-' + (resultSets.size + 1)
+    resultSets.set(resultSet, matched)
+    // 从记录边界控制大小，IPC 不会把 JSON 截成半句。
+    const rows: ReturnType<typeof summarizeTradeRow>[] = []
+    const sliced: Trade[] = []
+    let size = 0
+    for (const trade of matched.slice(offset, offset + limit)) {
+      const row = summarizeTradeRow(trade, strategyNames, readTradingDay(trade))
+      size += JSON.stringify(row).length + 1
+      if (size > 22_000) break
+      rows.push(row)
+      sliced.push(trade)
+    }
     for (const item of sliced) sideEffects.referencedTrades.push(item)
     return JSON.stringify({
       totalMatched: matched.length,
-      returned: sliced.length,
-      trades: sliced.map(item => summarizeTradeRow(item, strategyNames)),
+      returned: rows.length,
+      resultSet,
+      nextOffset: rows.length && offset + rows.length < matched.length ? offset + rows.length : null,
+      trades: rows,
     })
   }
 
@@ -517,60 +591,83 @@ export function executeAssistantTool(
     const pool = activeTrades.filter(trade => {
       if (visibleIds ? (trade.tradeKind !== 'live' && trade.tradeKind !== 'paper')
         : trade.tradeKind !== 'live' || trade.liveStageId !== stageId) return false
-      const day = tradeDayKey(trade)
+      const day = readTradingDay(trade)
       if (!inReadScope(trade)) return false
-      if (fromDay && day < fromDay) return false
-      if (toDay && day > toDay) return false
+      if (!dayInBounds(day, fromDay, toDay)) return false
       if (!matchSymbol(trade, symbol)) return false
       if (!matchStrategy(trade, strategyName)) return false
       if (!matchSession(trade, session)) return false
       return true
     })
 
+    const anchor = { now: parseLocalDate(env.currentTradingDayKey), currentTradingDayKey: env.currentTradingDayKey, tradingDayStartHour: env.startHour }
     const calc = (rows: Trade[]) => {
-      const closed = rows.filter(t => isExecutedClosed(t.status))
-      const missed = rows.filter(t => isMissed(t.status)).length
-      let wins = 0; let losses = 0; let breakeven = 0
-      let usdSum = 0; let usdCount = 0
-      let rSum = 0; let rCount = 0
+      const selection = buildPerformanceSelection(rows, {
+        scope: { kind: 'all', range: 'all' }, anchor, legacyCashCurrencyAssumption: env.legacyCurrency,
+      })
+      const metrics = buildWeeklyReviewMetrics(rows, rows.filter(trade => isMissed(trade.status)), selection.pnlIds, selection)
+      const usdIds = new Set(selection.pnlIds)
       let best: { ref: string; pnl: number } | null = null
       let worst: { ref: string; pnl: number } | null = null
-      for (const trade of closed) {
-        if (trade.status === 'win') wins++
-        else if (trade.status === 'loss') losses++
-        else if (trade.status === 'breakeven') breakeven++
-        const truth = resolveTradeTruth(trade)
-        if (truth.isResultComplete && !truth.hasConflict) {
-          if (typeof trade.rMultiple === 'number' && Number.isFinite(trade.rMultiple)) {
-            rSum += trade.rMultiple
-            rCount++
-          }
-          if (resolveTradeCashCurrencyFact(trade).isUsdEligible && typeof trade.pnl === 'number' && Number.isFinite(trade.pnl)) {
-            usdSum += trade.pnl
-            usdCount++
-            if (!best || trade.pnl > best.pnl) best = { ref: trade.ref, pnl: trade.pnl }
-            if (!worst || trade.pnl < worst.pnl) worst = { ref: trade.ref, pnl: trade.pnl }
-          }
-        }
+      for (const trade of rows) {
+        if (!usdIds.has(trade.id) || trade.pnl === null) continue
+        if (!best || trade.pnl > best.pnl) best = { ref: trade.ref, pnl: trade.pnl }
+        if (!worst || trade.pnl < worst.pnl) worst = { ref: trade.ref, pnl: trade.pnl }
       }
-      const outcomeCount = wins + losses + breakeven
-      const winRate = outcomeCount ? Number(((wins / outcomeCount) * 100).toFixed(2)) : null
-      const netUsd = usdCount ? Number(usdSum.toFixed(2)) : null
-      const averageR = rCount ? Number((rSum / rCount).toFixed(2)) : null
-      return { total: rows.length, closed: closed.length, missed, wins, losses, breakeven, winRate, netUsd, usdCount, averageR, rCount, best, worst }
+      const pending = metrics.pendingResultCount + metrics.conflictCount
+      return {
+        total: rows.length, closed: metrics.tradeCount + pending, missed: metrics.missedCount,
+        wins: metrics.winCount, losses: metrics.lossCount, breakeven: metrics.breakevenCount,
+        winRate: metrics.winRate === null ? null : Number(metrics.winRate.toFixed(2)),
+        netUsd: metrics.pnlCount ? Number(metrics.totalPnl.toFixed(2)) : null,
+        usdCount: metrics.pnlCount, averageR: metrics.averageR, rCount: metrics.rCount, best, worst,
+        evaluated: metrics.evaluatedCount, pending,
+        missingOrInvalidDay: selection.missingCloseDayIds.length + selection.invalidCloseDayIds.length,
+        future: selection.futureCloseDayIds.length,
+      }
     }
 
     const overall = calc(pool)
+    const qualifier = [
+      fromDay || toDay ? `${fromDay ?? '不限起日'} 至 ${toDay ?? '不限止日'}` : '',
+      symbol, strategyName, session,
+    ].filter(Boolean).join(' · ')
+    const exclusions = [
+      overall.pending ? `${overall.pending} 笔结果待核实` : '',
+      overall.missingOrInvalidDay ? `${overall.missingOrInvalidDay} 笔平仓日期待核实` : '',
+      overall.future ? `${overall.future} 笔归属未来交易日` : '',
+    ].filter(Boolean).join('，')
+    const block: ReviewAnswerBlock = {
+      title: qualifier ? `Atlas 绩效核算 · ${qualifier}` : 'Atlas 绩效核算',
+      text: pool.length ? `当前筛选匹配 ${overall.total} 条记录。${exclusions ? exclusions + '。' : ''}` : '当前筛选没有匹配的记录。',
+      verified: true,
+      evidence: [],
+      facts: [
+        { label: 'USD 净盈亏', value: overall.netUsd === null ? '暂无可核实数据' : `${fmtMoney(overall.netUsd, 'USD')}（${overall.usdCount} 笔）`, private: true },
+        { label: '胜率', value: overall.winRate === null ? '暂无可核实数据' : `${overall.winRate}%（${overall.evaluated} 笔）` },
+        { label: '平均 R', value: overall.averageR === null ? '暂无可核实数据' : `${fmtR(overall.averageR, 4)}（${overall.rCount} 笔）` },
+      ],
+    }
+    const metricBlocks = sideEffects.metricBlocks ??= []
+    if (!metricBlocks.some(existing => JSON.stringify(existing) === JSON.stringify(block))) metricBlocks.push(block)
+    const registerMetricTrades = (metrics: ReturnType<typeof calc>) => {
+      for (const result of [metrics.best, metrics.worst]) {
+        const trade = result && tradeByRef.get(result.ref.toUpperCase())
+        if (trade) sideEffects.referencedTrades.push(trade)
+      }
+    }
+    registerMetricTrades(overall)
     if (groupBy === 'strategy' || groupBy === 'session' || groupBy === 'symbol' || groupBy === 'week') {
       const buckets = new Map<string, Trade[]>()
       for (const trade of pool) {
+        const day = readTradingDay(trade)
         const key = groupBy === 'strategy'
           ? (strategyNames.get(trade.strategyId) ?? '未分类')
           : groupBy === 'session'
             ? (getTradeSessionMeta(trade)?.label ?? '未登记时段')
             : groupBy === 'symbol'
               ? (trade.symbol || '未标记品种')
-              : formatWeeklyReviewRange(weekStartFor(tradeDayKey(trade)))
+              : day ? formatWeeklyReviewRange(weekStartFor(day)) : '交易日期待核实'
         const arr = buckets.get(key) ?? []
         arr.push(trade)
         buckets.set(key, arr)
@@ -581,7 +678,8 @@ export function executeAssistantTool(
         .sort((a, b) => (b.netUsd ?? -Infinity) - (a.netUsd ?? -Infinity) || b.closed - a.closed)
         .slice(0, 10)
 
-      if (groups.length >= 2) {
+      groups.forEach(registerMetricTrades)
+      if (groups.length) {
         const dimTitles = { strategy: '按策略绩效对比', session: '按交易时段绩效对比', symbol: '按品种绩效对比', week: '按周次绩效对比' }
         const items: AssistantMetricBarItem[] = groups.map(g => ({
           label: g.label, winRate: g.winRate, netUsd: g.netUsd, averageR: g.averageR, count: g.closed,
@@ -596,7 +694,7 @@ export function executeAssistantTool(
   if (name === 'get_trade_detail') {
     const ref = typeof args.ref === 'string' ? args.ref.trim().toUpperCase() : ''
     const trade = tradeByRef.get(ref)
-    if (!trade) {
+    if (!trade || !inReadScope(trade)) {
       return JSON.stringify({ error: `未找到编号 ${ref}`, hint: '请先调用 query_trades 获取准确编号。' })
     }
     sideEffects.referencedTrades.push(trade)
@@ -645,13 +743,14 @@ export function executeAssistantTool(
 
   if (name === 'get_weekly_reviews') {
     const limit = Math.min(8, Math.max(1, typeof args.limit === 'number' ? Math.round(args.limit) : 4))
-    const reviews = env.weeklyReviews
+    const allowedWeeklyReviews = env.weeklyReviews.filter(review => !readScope?.fromDay || review.weekStart <= readScope.fromDay)
+    const reviews = allowedWeeklyReviews
       .filter(r => r.liveStageId === stageId && !r.legacyPeriodQuarantine)
       .sort((a, b) => b.weekStart.localeCompare(a.weekStart))
       .slice(0, limit)
     const verifications = verifyRecentCommitments({
       trades: env.trades,
-      weeklyReviews: env.weeklyReviews,
+      weeklyReviews: allowedWeeklyReviews,
       stageId,
       currentTradingDayKey: env.currentTradingDayKey,
       startHour: env.startHour,
@@ -794,19 +893,41 @@ export function executeAssistantTool(
     return JSON.stringify({ ok: true, ...registerReference({ kind: 'module', id: target, query: params.toString() }, label, true) })
   }
 
+  const writeTargets = () => {
+    const selectedIds = env.writePolicy?.selectedOnly ? new Set(env.selectedIds ?? []) : undefined
+    const outsideSelection = '操作范围包含未勾选记录，请用 selectedOnly 查询后传入完整结果集。'
+    if (selectedIds && !selectedIds.size) return { error: '当前范围没有勾选记录。' }
+    if (typeof args.resultSet === 'string') {
+      if (args.refs !== undefined) return { error: '请选择完整结果集或明确编号，两者只用一个。' }
+      const rows = sideEffects.resultSets?.get(args.resultSet)
+      if (selectedIds && rows?.some(trade => !selectedIds.has(trade.id))) return { error: outsideSelection }
+      return rows?.length ? { rows } : { error: '当前结果集中没有匹配记录。请先核对筛选条件。' }
+    }
+    if (env.writePolicy?.requiresResultSet) return { error: '操作勾选记录应使用 selectedOnly 查询返回的完整结果集。' }
+    if (!Array.isArray(args.refs) || args.refs.some(ref => typeof ref !== 'string' || !ref.trim())) {
+      return { error: '请传入有效记录编号，或使用本轮查询返回的完整结果集。' }
+    }
+    const refs = [...new Set<string>(args.refs.map((ref: string) => ref.trim().toUpperCase()))]
+    const rows = refs.flatMap(ref => {
+      const trade = tradeByRef.get(ref)
+      return trade && inReadScope(trade) ? [trade] : []
+    })
+    if (selectedIds && rows.some(trade => !selectedIds.has(trade.id))) return { error: outsideSelection }
+    if (refs.length !== rows.length) return { error: '有编号无效或超出当前范围，本项没有加入执行计划。' }
+    return rows.length ? { rows } : { error: '未找到有效目标记录。' }
+  }
+
   // ===== 实操执行工具（聚合进统一 Action Plan）=====
   if (name === 'plan_update_trades') {
-    const rawRefs = cleanStringArray(args.refs, 25)?.map(r => r.toUpperCase()) ?? []
-    const matchedTrades = rawRefs.flatMap(ref => tradeByRef.has(ref) ? [tradeByRef.get(ref)!] : [])
-    if (!matchedTrades.length) {
-      return JSON.stringify({ error: '未找到任何有效目标记录', hint: '请先调用 query_trades 获取准确的 TRD/CAS 编号。' })
-    }
+    const targets = writeTargets()
+    if (!targets.rows) return JSON.stringify({ error: targets.error })
+    const matchedTrades = targets.rows
     let strategyId: string | undefined
     if (typeof args.strategyName === 'string' && args.strategyName.trim()) {
       const matchedStrategy = findStrategyByName(args.strategyName)
       if (!matchedStrategy) {
         return JSON.stringify({
-          error: `未找到名为「${args.strategyName}」的策略`,
+          error: `未找到名为「${args.strategyName}」的唯一策略。请使用候选中的确切名称。`,
           availableStrategies: env.strategies.map(s => s.name),
           hint: '请从 availableStrategies 中挑选准确策略名重试。',
         })
@@ -843,7 +964,7 @@ export function executeAssistantTool(
 
     if (!diffs.length) return JSON.stringify({ error: '未指定任何可修改字段。' })
 
-    for (const t of matchedTrades) sideEffects.referencedTrades.push(t)
+    for (const t of matchedTrades.slice(0, 14)) sideEffects.referencedTrades.push(t)
     const refsList = matchedTrades.map(t => t.ref)
     const refPreview = refsList.slice(0, 3).join('、') + (refsList.length > 3 ? ` 等 ${refsList.length} 条` : '')
     sideEffects.actionItems.push({
@@ -855,7 +976,7 @@ export function executeAssistantTool(
       payload: {
         kind: 'update_trades',
         tradeIds: matchedTrades.map(t => t.id),
-        tradeRefs: refsList,
+        tradeRefs: refsList.slice(0, 14),
         patch: {
           ...(session ? { session } : {}),
           ...(timeframe ? { timeframe } : {}),
@@ -871,7 +992,7 @@ export function executeAssistantTool(
         },
       },
     })
-    return JSON.stringify({ ok: true, queuedCount: matchedTrades.length, refs: refsList })
+    return JSON.stringify({ ok: true, queuedCount: matchedTrades.length, sampleRefs: refsList.slice(0, 14) })
   }
 
   if (name === 'plan_create_trade') {
@@ -882,6 +1003,9 @@ export function executeAssistantTool(
       return JSON.stringify({ error: '缺少必填字段 symbol / side(long|short) / status(planned|missed)。' })
     }
     const matchedStrategy = typeof args.strategyName === 'string' ? findStrategyByName(args.strategyName) : undefined
+    if (typeof args.strategyName === 'string' && args.strategyName.trim() && !matchedStrategy) {
+      return JSON.stringify({ error: '无法唯一匹配指定策略。', availableStrategies: env.strategies.map(strategy => strategy.name) })
+    }
     const strategyId = matchedStrategy?.id ?? env.strategies[0]?.id ?? 'uncategorized'
     const session = typeof args.session === 'string' && args.session.trim()
       ? (normalizeSession(args.session.trim()) ?? args.session.trim()) : undefined
@@ -911,7 +1035,10 @@ export function executeAssistantTool(
   if (name === 'plan_fill_weekly_review') {
     const weekStart = typeof args.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.weekStart)
       ? weekStartFor(args.weekStart)
-      : weekStartFor(env.currentTradingDayKey)
+      : readScope?.fromDay ?? weekStartFor(env.currentTradingDayKey)
+    if (readScope?.fromDay && weekStart !== readScope.fromDay) {
+      return JSON.stringify({ error: '目标周次不在本次复盘范围内。' })
+    }
     const commitmentText = typeof args.commitmentText === 'string' && args.commitmentText.trim() ? args.commitmentText.trim().slice(0, 500) : undefined
     const commitmentCriteria = typeof args.commitmentCriteria === 'string' && args.commitmentCriteria.trim() ? args.commitmentCriteria.trim().slice(0, 500) : undefined
 
@@ -1007,16 +1134,12 @@ export function executeAssistantTool(
     const inNormalPreset = env.tagPresets.includes(tag)
     const inMistakePreset = env.mistakeTagPresets.includes(tag)
 
-    let resolvedKind: 'normal' | 'mistake'
-    if (args.tagKind === 'mistake') {
-      resolvedKind = (mistakeTrades.length || inMistakePreset) ? 'mistake' : (normalTrades.length || inNormalPreset) ? 'normal' : 'mistake'
-    } else if (args.tagKind === 'general' || args.tagKind === 'normal') {
-      resolvedKind = (normalTrades.length || inNormalPreset) ? 'normal' : (mistakeTrades.length || inMistakePreset) ? 'mistake' : 'normal'
-    } else {
-      resolvedKind = (mistakeTrades.length > normalTrades.length || (inMistakePreset && !inNormalPreset && !normalTrades.length))
-        ? 'mistake'
-        : 'normal'
+    const hasNormal = normalTrades.length > 0 || inNormalPreset
+    const hasMistake = mistakeTrades.length > 0 || inMistakePreset
+    if (!args.tagKind && hasNormal && hasMistake) {
+      return JSON.stringify({ error: `普通标签和错因标签里都有「${tag}」，请指定要移除哪一种。`, candidates: ['normal', 'mistake'] })
     }
+    const resolvedKind = args.tagKind === 'mistake' || (!args.tagKind && hasMistake) ? 'mistake' : 'normal'
 
     const affected = resolvedKind === 'mistake' ? mistakeTrades : normalTrades
     const inPreset = resolvedKind === 'mistake' ? inMistakePreset : inNormalPreset
@@ -1043,6 +1166,7 @@ export function executeAssistantTool(
     const summaryParts: string[] = []
     if (removeFromTrades && affected.length > 0) summaryParts.push(`从 ${affected.length} 条记录移除`)
     if (removeFromPresets && inPreset) summaryParts.push('从标签库预设删除')
+    if (!diffs.length) return JSON.stringify({ error: '指定范围里没有可移除的标签。' })
     sideEffects.actionItems.push({
       id: nextActionId(),
       risk: 'L2',
@@ -1070,20 +1194,20 @@ export function executeAssistantTool(
   }
 
   if (name === 'plan_move_to_trash') {
-    const rawRefs = cleanStringArray(args.refs, 15)?.map(r => r.toUpperCase()) ?? []
-    const matchedTrades = rawRefs.flatMap(ref => tradeByRef.has(ref) ? [tradeByRef.get(ref)!] : [])
-    if (!matchedTrades.length) return JSON.stringify({ error: '未找到要移入回收站的记录。' })
-    for (const t of matchedTrades) sideEffects.referencedTrades.push(t)
+    const targets = writeTargets()
+    if (!targets.rows) return JSON.stringify({ error: targets.error })
+    const matchedTrades = targets.rows
+    for (const t of matchedTrades.slice(0, 14)) sideEffects.referencedTrades.push(t)
     const refsList = matchedTrades.map(t => t.ref)
     sideEffects.actionItems.push({
       id: nextActionId(),
       risk: 'L2',
-      title: `将 ${refsList.join('、')} 移入回收站`,
+      title: `将 ${refsList.length} 条记录移入回收站`,
       summary: typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : '软删除，可在回收站或撤销栏恢复',
-      diffs: [{ label: '移入回收站', after: refsList.join('、') }],
-      payload: { kind: 'move_to_trash', tradeIds: matchedTrades.map(t => t.id), tradeRefs: refsList },
+      diffs: [{ label: '移入回收站', after: refsList.slice(0, 5).join('、') + (refsList.length > 5 ? ` 等 ${refsList.length} 条` : '') }],
+      payload: { kind: 'move_to_trash', tradeIds: matchedTrades.map(t => t.id), tradeRefs: refsList.slice(0, 14) },
     })
-    return JSON.stringify({ ok: true, queued: 'move_to_trash', refs: refsList })
+    return JSON.stringify({ ok: true, queued: 'move_to_trash', count: refsList.length, sampleRefs: refsList.slice(0, 14) })
   }
 
   if (name === 'plan_update_playbook') {

@@ -88,3 +88,37 @@ export function testBottomChromeLockSuppressesToastOverlap(): void {
   assert.equal(store.getVisible().at(-1)?.message, '可以显示了')
   store.dismiss()
 }
+
+export function testDialogToastsPreserveQueuedActionsAndIsolateNestedFeedback(): void {
+  const store = createToastStore()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const undo = store.push('已恢复', { actionLabel: '撤销', onAction: () => {} })
+    const parent = {} as HTMLElement
+    const child = {} as HTMLElement
+    const closeParent = store.registerDialog(parent)
+    assert.equal(store.getDialog(), parent)
+    assert.deepEqual(store.getVisible(), [])
+    const parentError = store.push('保存失败', { tone: 'error', dedupeKey: 'save' })
+    const closeChild = store.registerDialog(child)
+    assert.equal(store.getDialog(), child)
+    assert.deepEqual(store.getVisible(), [])
+    const childError = store.push('保存失败', { tone: 'error', dedupeKey: 'save' })
+    assert.notEqual(childError, parentError)
+    mock.timers.tick(10_000)
+
+    closeChild()
+    assert.equal(store.getDialog(), parent)
+    assert.deepEqual(store.getVisible().map(item => item.id), [parentError])
+    store.dismiss(parentError!)
+    closeParent()
+    assert.equal(store.getDialog(), null)
+    mock.timers.tick(4_999)
+    assert.deepEqual(store.getVisible().map(item => item.id), [undo, childError])
+    mock.timers.tick(1)
+    assert.deepEqual(store.getVisible().map(item => item.id), [childError])
+  } finally {
+    store.dismiss()
+    mock.timers.reset()
+  }
+}

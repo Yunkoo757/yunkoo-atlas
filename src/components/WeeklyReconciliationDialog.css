@@ -295,8 +295,3 @@
 .weekly-reconcile-evidence li + li { border-top: 1px solid var(--border-subtle); }
 .weekly-reconcile-evidence strong { color: var(--text-primary); font-weight: var(--font-weight-medium); }
 .weekly-reconcile-footer-info { margin-inline-end: auto; }
-
-@media (max-width: 640px) {
-  .weekly-reconcile-comparison th,
-  .weekly-reconcile-comparison td { padding-inline: var(--sp-2); }
-}

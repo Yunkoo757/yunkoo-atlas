@@ -113,10 +113,20 @@
   overscroll-behavior: contain;
   padding: var(--modal-body-padding);
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .modal-shell-body > :first-child { margin-block-start: 0; }
 .modal-shell-body > :last-child { margin-block-end: 0; }
+
+.modal-shell-notifications {
+  flex: none;
+  max-height: 30vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.modal-shell-notifications:empty { display: none; }
 
 .modal-shell-footer {
   display: flex;

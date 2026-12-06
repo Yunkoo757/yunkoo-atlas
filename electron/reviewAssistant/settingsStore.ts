@@ -132,11 +132,12 @@ export function createAssistantSettingsStore(file: string, readLegacyKey: (ciphe
     })
   }
 
-  const savePlaybook = (input: unknown) => {
+  const savePlaybook = (input: unknown, expected?: unknown) => {
     if (typeof input !== 'string' || input.length > PLAYBOOK_LIMIT) {
       throw new Error(`交易系统手册最多 ${PLAYBOOK_LIMIT} 字。`)
     }
     const current = read()
+    if (expected !== undefined && expected !== (current.playbook ?? '')) throw new Error('交易系统手册已变化，请重新预览。')
     const trimmed = input.trim()
     const next: StoredConfig = { ...current }
     if (trimmed) next.playbook = trimmed

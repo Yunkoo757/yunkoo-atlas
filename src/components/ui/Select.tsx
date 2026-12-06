@@ -19,6 +19,7 @@ import { Check } from '@/icons/appIcons'
 import { FieldTrigger } from '@/components/ui/FieldTrigger'
 import { PopoverSurface } from '@/components/ui/PopoverSurface'
 import { useModalPortalRoot } from '@/components/ui/ModalShell'
+import { useAnchoredPopupDismissal } from '@/components/ui/useAnchoredPopupDismissal'
 import { useExitClone } from '@/components/ui/useExitClone'
 import './Select.css'
 
@@ -205,6 +206,8 @@ export const Select = forwardRef<
       if (match >= 0) setActiveIndex(match)
     }
   }
+
+  useAnchoredPopupDismissal(open, triggerRef, menuRef, () => setOpen(false))
 
   useLayoutEffect(() => {
     if (open) updatePosition()

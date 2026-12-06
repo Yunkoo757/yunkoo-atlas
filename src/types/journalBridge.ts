@@ -146,7 +146,7 @@ export interface JournalBridge {
     getSettings(): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     configure(update: ReviewAssistantSettingsUpdate): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     savePrompts(prompts: ReviewAssistantPrompts): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
-    savePlaybook?(playbook: string): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
+    savePlaybook?(playbook: string, expected?: string): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     test(draft?: ReviewAssistantTestInput): Promise<ReviewAssistantResponse<{ model: string }>>
     generate(evidence: ReviewDiagnosisEvidence): Promise<ReviewAssistantResponse<ModelReviewActionDraft>>
     ask(question: ReviewQuestion): Promise<ReviewAssistantResponse<ReviewAnswer>>

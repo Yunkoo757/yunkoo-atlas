@@ -483,6 +483,7 @@ function Shell() {
   const desktop = getDesktopPlatform()
   const [pageToolbarHost, setPageToolbarHost] = useState<HTMLDivElement | null>(null)
   const [detailToolbarHost, setDetailToolbarHost] = useState<HTMLDivElement | null>(null)
+  const [assistantTriggerHost, setAssistantTriggerHost] = useState<HTMLDivElement | null>(null)
   const sidebarCollapsed = useStore(state => state.display.sidebarCollapsed === true) && Boolean(desktop)
   const [commandPalette, setCommandPalette] = useState<'unloaded' | 'open' | 'closed'>('unloaded')
   const cmdkOpen = commandPalette === 'open'
@@ -513,9 +514,11 @@ function Shell() {
   return (
     <>
       <AppFrame
-        titlebar={desktop && <WindowTitlebar pageToolbarRef={setPageToolbarHost} detailToolbarRef={setDetailToolbarHost} onOpenSearch={openCmdk} searchOpen={cmdkOpen} sidebarCollapsed={sidebarCollapsed} />}
+        titlebar={desktop && <WindowTitlebar pageToolbarRef={setPageToolbarHost} detailToolbarRef={setDetailToolbarHost}
+          assistantTriggerRef={setAssistantTriggerHost} onOpenSearch={openCmdk} searchOpen={cmdkOpen} sidebarCollapsed={sidebarCollapsed} />}
         sidebarCollapsed={sidebarCollapsed}
         sidebar={<Sidebar showSearch={!desktop} onOpenSearch={() => openCmdk()} />}
+        panel={desktop && assistantTriggerHost && <Suspense fallback={null}><ReviewAssistantLauncher triggerHost={assistantTriggerHost} /></Suspense>}
       >
         <WindowToolbarHost.Provider value={pageToolbarHost}>
         <StageRolloverBanner />
@@ -609,7 +612,6 @@ function Shell() {
         </Suspense>
       )}
       <DeferredTradeOverlays />
-      {desktop && <Suspense fallback={null}><ReviewAssistantLauncher /></Suspense>}
       <ImageActions />
       <ToastHost />
     </>

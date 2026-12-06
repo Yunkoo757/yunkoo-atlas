@@ -1,4 +1,5 @@
 import { requestedRecordRefs, type ReviewAnswer, type ReviewAnswerBlock, type ReviewProposedAction } from './contracts'
+import { AGENT_MESSAGE_LIMIT, AGENT_STEP_TOOL_CALL_LIMIT } from './agentContracts'
 import type {
   AgentContentPart, AgentExecutionMode, AgentMessage, AgentStepRequest, AgentStepResponse, AgentThinkingMode, RichReviewAnswer,
 } from './agentContracts'
@@ -11,10 +12,16 @@ import { executeAgentActionPlan, type AgentActionPlan, type AgentExecutionReceip
 import { buildTraderMemorySummary } from './traderMemory'
 import { hasStopLineEvidence, stopLineDraft } from './stopLinePolicy'
 import { answerDirectAgentMetric, filterModelFinancialClaims } from './verifiedAgentFacts'
+import { isReadOnlyAssistantRequest } from './assistantBatchIntent'
+import type { AssistantQuestionFocus } from './assistantQuestion'
+import { requestsAtlasOperation, requestsSeparateOperation } from './manualReviewEvidence'
+import { DurableStorePublishError } from '@/lib/committedPublish'
 import { assistantMarkdownSections } from './assistantMarkdown'
 import { weekEndFor } from '@/data/weeklyReviews'
 
 const MAX_TOOL_ROUNDS = 10
+const SAMPLE_RECORDS_MAX_CHARS = 9000
+const SELECTED_REF_SAMPLE_SIZE = 8
 
 export interface AgentLoopParams {
   requestId: string
@@ -22,6 +29,7 @@ export interface AgentLoopParams {
   scopeLabel: string
   context: AssistantContext
   scope?: AssistantScope
+  focus?: Pick<AssistantQuestionFocus, 'facets' | 'symbols'>
   history: { question: string; answer: string }[]
   customPrompt?: string
   playbook?: string
@@ -76,9 +84,9 @@ function tryParseStructuredReply(raw: string): {
   }
 }
 
-function parsePlainMarkdownToBlocks(raw: string): ReviewAnswerBlock[] {
+function parsePlainMarkdownToBlocks(raw: string, hasPlan: boolean): ReviewAnswerBlock[] {
   const cleaned = raw.trim()
-  if (!cleaned) return [{ text: '已完成操作规划，请在下方执行计划卡核对并确认。', evidence: [] }]
+  if (!cleaned) return [{ text: hasPlan ? '已核对本次操作范围。' : '这次没有返回可核对的结论，可以重新提问。', evidence: [] }]
   if (/^(?:```(?:json)?\s*)?\{\s*"(?:blocks|actions|followUps)"/i.test(cleaned)) {
     return [{ text: '回复未完整返回，可以重新生成。', evidence: [] }]
   }
@@ -99,31 +107,53 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   const exact = !visionImages?.length ? answerDirectAgentMetric(question, context) : undefined
   if (exact) return { answer: { blocks: [exact], actions: [] }, mergedContext: context }
 
-  const offeredRecords = context.records.slice(0, 14)
+  const offeredRecords: AssistantContext['records'] = []
+  let sampleChars = 2
+  for (const record of context.records.slice(0, 14)) {
+    const chars = JSON.stringify(record).length + 1
+    if (sampleChars + chars > SAMPLE_RECORDS_MAX_CHARS) continue
+    offeredRecords.push(record)
+    sampleChars += chars
+  }
   const scopedEnv: ToolExecutionEnv = scope?.kind === 'week'
     ? { ...env, readScope: { stageId: scope.target.stageId, fromDay: scope.target.weekStart,
-        toDay: weekEndFor(scope.target.weekStart), symbol: scope.symbol || undefined } }
+        toDay: weekEndFor(scope.target.weekStart), symbol: scope.symbol || undefined, facets: params.focus?.facets, symbols: params.focus?.symbols } }
     : scope?.kind === 'workbench' && scope.visibleIds
       ? { ...env, readScope: { recordIds: (context.auditedTrades?.map(trade => trade.id) ?? scope.visibleIds) } }
-      : env
+      : scope?.kind === 'record' ? { ...env, readScope: { recordIds: [scope.tradeId] } } : { ...env }
+  const selectedOnly = /(?:勾选|选中)/.test(question) && scope?.kind === 'workbench'
+  scopedEnv.writePolicy = {
+    readOnly: isReadOnlyAssistantRequest(question),
+    selectedOnly,
+    requiresResultSet: selectedOnly && !requestedRecordRefs(question).length,
+    globalTagChanges: /标签库|全库|全局|(?:全部|所有)记录.{0,8}标签/.test(question),
+  }
 
   const memorySummary = buildTraderMemorySummary({
     trades: env.trades,
     strategies: env.strategies,
     weeklyReviews: env.weeklyReviews,
-    stageId: env.stageId,
+    stageId: scopedEnv.readScope?.stageId ?? env.stageId,
     currentTradingDayKey: env.currentTradingDayKey,
     startHour: env.startHour,
     playbook,
   })
 
-  const selectedRefs = env.selectedIds?.length
-    ? env.trades.filter(t => !t.deletedAt && env.selectedIds!.includes(t.id)).map(t => t.ref)
-    : []
+  const selectedIds = new Set(env.selectedIds ?? [])
+  const visibleIds = scopedEnv.readScope?.recordIds && new Set(scopedEnv.readScope.recordIds)
+  const selectedRefs: string[] = []
+  let selectedCount = 0
+  if (selectedIds.size) {
+    for (const trade of env.trades) {
+      if (trade.deletedAt || !selectedIds.has(trade.id) || (visibleIds && !visibleIds.has(trade.id))) continue
+      selectedCount++
+      if (selectedRefs.length < SELECTED_REF_SAMPLE_SIZE && trade.ref.length <= 80) selectedRefs.push(trade.ref)
+    }
+  }
 
   const systemParts = [
     '你是 Trader Atlas 桌面交易日志的自主 AI Agent（交易副驾）。你不仅能查全库数据和深度复盘，还能通过调用 `plan_*` 实操工具真正替用户完成跨模块操作。',
-    'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、核对证据、整理下周行动、记随记、去掉无意义标签、记住规则”），先用只读工具调查核实准确数据与编号，再按需连续调用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 严守安全红线：不给实时买卖点建议，不绕过开仓风控门禁创建持仓单，不永久删除回收站，不编造新的风控等待分钟数。\n5. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；整理下周行动建议调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
+    'Agent 行为规范：\n1. 遇到复合需求（如“整理本周记录、补错因、核对证据、整理下周行动、记随记、去掉无意义标签、记住规则”），逐项完成查证与操作规划。给筛选出的全体记录改属性时，用 query_trades 的 resultSet 交给 plan_update_trades，无需枚举样本编号。单独报告本次未能规划的步骤。用一个或多个 `plan_*` 工具生成统一「执行计划卡」，所有数字与编号必须来自真实查库结果，绝不编造。\n2. 提及记录时直接写编号（如 TRD-368、CAS-12），界面会自动渲染为可悬停预览、点击直达的交互胶囊。\n3. 遇到参数报错（如策略名或标签名不匹配），依据工具返回的候选列表自行修正重调，不要把报错直接甩给用户。\n4. 严守安全红线：不给实时买卖点建议，不绕过开仓风控门禁创建持仓单，不永久删除回收站，不编造新的风控等待分钟数。\n5. 工具分工：记住规则调用 `plan_update_playbook`；记想法调用 `plan_create_quick_note`；批量改单条属性/增删部分记录标签调用 `plan_update_trades`；彻底去掉/删除某个标签（同时清理所有记录及标签库预设）调用 `plan_delete_tag`；合并/改名标签调用 `plan_rename_tag`；整理下周行动建议调用 `plan_fill_weekly_review`；筛出记录在列表查看调用 `control_workspace`。',
     '随记、回测项目、策略、周复盘与模块使用工具发出的引用编号，例如把 [[REF1]] 放在提及来源或入口的句子中。对已检索到的具体记录直接引用编号。回复中用实际入口的名称，避免声称已生成额外按钮或编造路径。',
     '回复先直接给结论。长回复用简短的小标题分开依据与待办，每段讲一个要点。需要逐条对照时用带列名和完整数据行的 Markdown 表格，列名简短，引用放在对应条目里。避免重复列出正文、工具过程和已核验数值。',
     '复盘正文、复盘状态、周自评与模式归因由用户亲自填写。核对复盘时引用真实来源；正文空白或只有截图时提醒用户打开原记录，避免代写或推断当时的判断。',
@@ -131,10 +161,11 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     visionImages?.length
       ? `本次用户附带了 ${visionImages.length} 张真实盘面截图，请结合图表结构、流动性与成交执行做有图有据的复盘。`
       : '本次未附带盘面截图，不要宣称已经看图。',
-    memorySummary ? `交易员长期档案：\n${memorySummary}` : '',
+    memorySummary ? `交易员长期档案：\n${memorySummary.slice(0, 4500)}` : '',
     [
       `当前页面提问范围：${scopeLabel}（当前交易日：${env.currentTradingDayKey}）`,
-      selectedRefs.length ? `用户在列表页当前勾选中的记录（共 ${selectedRefs.length} 条）：${selectedRefs.join('、')}` : '',
+      selectedCount > 0 ? `当前范围已勾选 ${selectedCount} 条。以下为样本：${selectedRefs.join('、')}。操作勾选记录时先用 query_trades 的 selectedOnly 获取完整 resultSet。`
+        : scopedEnv.writePolicy.selectedOnly ? '当前范围没有已勾选记录，请提醒用户先勾选。' : '',
       `当前权限模式：${executionMode === 'auto-light' ? '高效模式（L1 轻量可逆操作自动执行并附带撤销回执；L2 操作需确认）' : '确认模式（所有写操作均汇总至执行计划卡待确认）'}`,
       `默认上下文摘要：${JSON.stringify(context.summary)}`,
       `范围内代表性样本（共 ${context.eligibleCount} 条，当前列出 ${offeredRecords.length} 条）：${JSON.stringify(offeredRecords)}`,
@@ -163,30 +194,39 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   const toolSteps: string[] = []
   const seenSignatures = new Set<string>()
   let finalText = ''
+  const unresolvedFailures = new Map<string, { label: string; reason: string; round: number }>()
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     if (isAborted()) throw new Error('已取消本次提问。')
+    const allowTools = round < MAX_TOOL_ROUNDS - 1 && messages.length + AGENT_STEP_TOOL_CALL_LIMIT + 1 <= AGENT_MESSAGE_LIMIT
     const step = await callStep({
       id: requestId,
       messages,
-      tools: round < MAX_TOOL_ROUNDS - 1 ? ASSISTANT_AGENT_TOOLS : undefined,
+      tools: allowTools ? ASSISTANT_AGENT_TOOLS : undefined,
       maxTokens: thinkingMode === 'deep' ? 3600 : 2800,
       thinkingMode,
     })
     if (isAborted()) throw new Error('已取消本次提问。')
 
-    if (!step.toolCalls.length) {
+    if (!step.toolCalls.length || !allowTools) {
       finalText = step.content
+      if (step.toolCalls.length || !allowTools) unresolvedFailures.set('tool_limit', {
+        label: '本轮工具调用已到上限', reason: '请核对已生成的计划，剩余步骤可以分开继续。', round,
+      })
       break
     }
 
+    const toolCalls = step.toolCalls.slice(0, AGENT_STEP_TOOL_CALL_LIMIT)
+    if (toolCalls.length < step.toolCalls.length) unresolvedFailures.set('parallel_limit', {
+      label: '部分并行调用尚未完成', reason: '请核对已生成的计划，再补充剩余操作。', round,
+    })
     messages.push({
       role: 'assistant',
       content: step.content || null,
-      tool_calls: step.toolCalls,
+      tool_calls: toolCalls,
     })
 
-    for (const call of step.toolCalls) {
+    for (const call of toolCalls) {
       const signature = `${call.function.name}:${call.function.arguments}`
       const label = TOOL_STEP_LABELS[call.function.name] ?? call.function.name
       toolSteps.push(label)
@@ -196,7 +236,18 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
         output = JSON.stringify({ error: '重复调用了相同参数的工具，请基于已有结果继续下一步或直接总结回复。' })
       } else {
         seenSignatures.add(signature)
-        output = executeAssistantTool(call.function.name, call.function.arguments, scopedEnv, sideEffects)
+        try {
+          output = executeAssistantTool(call.function.name, call.function.arguments, scopedEnv, sideEffects)
+        } catch {
+          output = JSON.stringify({ error: '当前步骤无法读取对应资料，请核对范围和记录后重试。' })
+        }
+      }
+      if (output.startsWith('{"error":')) {
+        const failure = JSON.parse(output) as { error: string }
+        unresolvedFailures.set(call.function.name, { label, reason: failure.error, round })
+      } else {
+        const previousFailure = unresolvedFailures.get(call.function.name)
+        if (previousFailure && previousFailure.round < round) unresolvedFailures.delete(call.function.name)
       }
       messages.push({
         role: 'tool',
@@ -255,7 +306,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
     }))
     followUps = parsed.followUps
   } else {
-    blocks = parsePlainMarkdownToBlocks(finalText).map(b => ({
+    blocks = parsePlainMarkdownToBlocks(finalText, sideEffects.actionItems.length > 0).map(b => ({
       ...b,
       evidence: resolveRefs([], `${b.title ?? ''} ${b.text}`),
     }))
@@ -277,7 +328,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       items: sideEffects.actionItems,
     }
     const allLight = actionPlan.items.every(item => item.risk === 'L1')
-    if (executionMode === 'auto-light' && allLight) {
+    if (executionMode === 'auto-light' && allLight && !unresolvedFailures.size && !(requestsSeparateOperation(question) && /核对|复盘正文|找出|筛出|筛选|随记|下周行动|手册/.test(question))) {
       try {
         onProgress(`正在自动执行 ${actionPlan.items.length} 项轻量操作…`)
         executionReceipt = await executeAgentActionPlan(
@@ -285,11 +336,31 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
           actionPlan.items.map(i => i.id),
           { autoExecuted: true, currentPlaybook: playbook },
         )
-      } catch {
-        // 自动执行失败时退回手动确认卡，保证稳健
+      } catch (error) {
+        if (error instanceof DurableStorePublishError) throw error
+        blocks.push({ text: error instanceof Error ? error.message : '自动执行未完成，请检查计划后重试。', evidence: [] })
       }
     }
   }
+
+  if (!executionReceipt && requestsAtlasOperation(question)) {
+    const reportsWrite = /(?:已(?:经)?(?:为.*)?(?:保存|写入|修改|删除|新建|添加|补录|打上)|执行成功)/
+    blocks = blocks.map(block => ({
+      ...block, title: block.title && !reportsWrite.test(block.title) ? block.title : undefined,
+      text: block.text.split(/(?<=[。！？])|\n/).filter(line => !reportsWrite.test(line)).join('').trim(),
+    })).filter(block => block.text || block.facts?.length)
+    if (!actionPlan) blocks.push({ text: '本轮没有生成可执行的修改。', verified: true, evidence: [] })
+    else if (!blocks.length) blocks.push({ text: '已核对本次操作范围。', verified: true, evidence: [] })
+  }
+
+  const failures = [...unresolvedFailures.values()]
+  if (failures.length) blocks.push({
+    title: actionPlan ? '部分步骤尚未完成' : '本轮有步骤未完成',
+    text: failures.slice(0, 4).map(failure => `${failure.label}。 ${failure.reason}`).join('\n'),
+    evidence: [],
+    verified: true,
+  })
+  if (sideEffects.metricBlocks?.length) blocks.push(...sideEffects.metricBlocks.slice(-4))
 
   const answer: RichReviewAnswer = {
     blocks,

@@ -29,10 +29,10 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
     const window = getMainWindow()
     return Boolean(window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame)
   }
-  const handle = <T>(name: string, op: (input: unknown) => T | Promise<T>) => {
-    ipcMain.handle(name, async (event, input): Promise<ReviewAssistantResponse<T>> => {
+  const handle = <T>(name: string, op: (input: unknown, expected?: unknown) => T | Promise<T>) => {
+    ipcMain.handle(name, async (event, input, expected): Promise<ReviewAssistantResponse<T>> => {
       if (!allowed(event)) return { ok: false, error: '当前窗口不能访问复盘助手。' }
-      try { return { ok: true, value: await op(input) } }
+      try { return { ok: true, value: await op(input, expected) } }
       catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : '复盘助手暂时不可用。' }
       }

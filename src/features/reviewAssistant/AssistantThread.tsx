@@ -23,6 +23,7 @@ import {
 import type { AgentExecutionReceipt } from './agentActionPlan'
 import { assistantLinksForAnswer, legacyAssistantReference, type AssistantNavigationData, type ResolvedAssistantLink } from './assistantNavigation'
 import { AssistantMarkdown, AssistantTable, renderAssistantInline, type AssistantInlineText } from './AssistantMarkdownView'
+import { isReadOnlyAssistantRequest } from './assistantBatchIntent'
 import { filterFinancialText } from './verifiedAgentFacts'
 import type { ReviewAnswerBlock } from './contracts'
 
@@ -231,7 +232,7 @@ export function AssistantThread({
         : turn.readinessFilter || topic.kind === 'repair' || stopRepair
           ? repairRows(turn.context, stopRepair && !requested.length ? missingStopRefs : requested,
             topic.kind === 'repair', turn.readinessFilter) : []
-      const repair = !reviewRecord && !['note', 'screenshots'].includes(turn.readinessFilter ?? '') &&
+      const repair = !reviewRecord && !isReadOnlyAssistantRequest(turn.plan.question) && !['note', 'screenshots'].includes(turn.readinessFilter ?? '') &&
         !(topic.kind === 'repair' && topic.intent.field === 'note') && rows.length && !(topic.kind === 'repair' && turn.autofill) && !turn.pendingAutofill?.length ? {
         rows,
         librarySession: scope.kind === 'week' ? scope.target.librarySession : scope.librarySession,
@@ -356,6 +357,7 @@ export function AssistantThread({
                         librarySession: scope.kind === 'week' ? scope.target.librarySession : scope.librarySession,
                         rows: turn.pendingAutofill!.map(item => ({ id: item.before.id, gaps: [] })),
                         intent: { field: 'stopPips', targetText: turn.question },
+                        trustedOpeningOnly: true,
                       }, event.currentTarget)}>
                       预览明细
                     </Button>
