@@ -37,6 +37,7 @@ type Evidence = {
   id: string
   label: string
   text?: string
+  recordId?: string
   assetId?: string
 }
 

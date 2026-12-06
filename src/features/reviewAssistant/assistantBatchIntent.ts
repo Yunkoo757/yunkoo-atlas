@@ -1,3 +1,4 @@
+import { countInQuestion } from './cohortReview'
 import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import type { Trade } from '@/data/trades'
@@ -43,6 +44,22 @@ export function planMissingReviewTag(question: AssistantQuestionPlan, context: A
     actions: [],
     ...localPlan(effects, env),
   }
+}
+
+export function planTimingMarks(question: string, conflictIds: string[], env: ToolExecutionEnv): RichReviewAnswer | undefined {
+  const match = /^(?:请|帮我)?(?:把|给)?(?:刚才|上面|刚刚)(?:的)?(?:那|这)?([两一二三四五六七八九十\d]+|几|些)?笔(?:挂早的|记录|交易)?(?:都)?(?:标出来|做个标记|加上[「“"]([^」”"]{1,32})[」”"]标签)[。！!]?$/u.exec(question)
+  if (!match) return
+  const rows = env.trades.filter(t => !t.deletedAt && conflictIds.includes(t.id))
+  const count = match[1] && countInQuestion(match[1])
+  const answer = (text: string): RichReviewAnswer => ({blocks:[{text,evidence:[],verified:true}],actions:[]})
+  if (!rows.length || rows.length !== conflictIds.length || (typeof count === 'number' && count !== rows.length))
+    return answer('上次调查中可标记的时序冲突共有 '+rows.length+' 笔，请核对数量和原记录。')
+  const tag = match[2] ?? '挂单提前'
+  const targets = rows.filter(t=>!t.tags.includes(tag))
+  if (!targets.length) return answer('这些记录已经有「'+tag+'」标签。')
+  const effects = localEffects(targets)
+  const result = JSON.parse(executeAssistantTool('plan_update_trades',JSON.stringify({resultSet:'LOCAL',addTags:[tag]}),env,effects))
+  return {...answer(result.error ?? '准备为 '+targets.map(t=>t.ref).join('、')+' 添加「'+tag+'」标签。'),...localPlan(effects,env)}
 }
 
 function localEffects(rows: Trade[] = []): ToolExecutionSideEffects {

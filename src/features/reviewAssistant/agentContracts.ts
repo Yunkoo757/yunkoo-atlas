@@ -101,8 +101,8 @@ export const AI_PROVIDER_PRESETS = [
     id: 'deepseek',
     label: 'DeepSeek 官方',
     baseUrl: 'https://api.deepseek.com',
-    models: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-flash'],
-    visionDefault: false,
+    models: ['deepseek-flash', 'deepseek-v4-pro'],
+    visionDefault: true,
   },
   {
     id: 'gemini',
@@ -150,6 +150,7 @@ export function normalizeAiBaseUrl(input: unknown): string | undefined {
 
 export function inferVisionSupport(model: string, baseUrl?: string): boolean {
   const lower = model.toLowerCase()
-  if (/deepseek/.test(lower) && (!baseUrl || baseUrl.includes('deepseek.com'))) return false
+  if (/deepseek/.test(lower) && (!baseUrl || /^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(baseUrl)))
+    return ['deepseek-flash','deepseek-v4-flash','deepseek-v4-flash-vision-exp'].includes(lower)
   return /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|gemini|claude-3|claude-4|claude-sonnet|claude-opus|qwen.*vl|vl|vision|pixtral)/i.test(lower)
 }

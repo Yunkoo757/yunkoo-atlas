@@ -1,3 +1,4 @@
+import { needsCohortInterpretation, timingPreview, asksCohortTiming, recentReviewRows, selectCohort, COHORT_IMAGE_CONSENT } from './cohortReview'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
@@ -52,7 +53,7 @@ import { describeVerifiedStopFill, verifiedAutofill } from './verifiedAutofill'
 import { localWeeklyEvidence } from './weeklyEvidence'
 import { previewReviewAction, type ReviewActionPreview } from './commitReviewAction'
 import { assistantNavigationRequestName, directAssistantNavigation } from './assistantNavigation'
-import { isReadOnlyAssistantRequest, planMissingReviewTag, planNamedAssistantOperation, planRecordOperations } from './assistantBatchIntent'
+import { isReadOnlyAssistantRequest, planTimingMarks, planMissingReviewTag, planNamedAssistantOperation, planRecordOperations } from './assistantBatchIntent'
 import { buildManualReviewAnswer, requestedManualReview, requestsAtlasOperation, requestsSeparateOperation } from './manualReviewEvidence'
 import {
   DIAGNOSIS_EXCERPT_LIMIT, REVIEW_ACTION_LIMIT, REVIEW_ASSISTANT_SETTINGS_PATH, REVIEW_QUESTION_LIMIT,
@@ -78,6 +79,7 @@ import {
   type AssistantAgentPref, type AssistantLayoutPref,
 } from './conversationStorage'
 import { extractTradeAssetIds, loadTradeVisionImages } from './tradeImageEvidence'
+import { COMPARE_NOTE_REASONING, noteComparisonSample, needsPatternClarification, reviewPatternQuestion, reviewPatternAnswer } from './reviewPatterns'
 import { asksAboutReviewContent } from './reviewNoteAssessment'
 import { caseImageConsentKey, isSystemReviewQuestion, requestedSystemNavigation, CASE_IMAGE_CONSENT, SYSTEM_IMAGE_CONSENT } from './systemReview'
 import { caseCorrection, draftCase, findSimilarCase } from './confirmedCase'
@@ -435,7 +437,95 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const sentFrom = window.location.hash
     const lastReview = conversation.turns.at(-1)?.answer.systemReview
     const recordScope = pageScope.kind === 'record' && scope.kind === 'record' && pageScope.tradeId === scope.tradeId
-    const judgingNote = recordScope && asksAboutReviewContent(rawQuestion)
+    const previous = conversation.turns.at(-1)
+    if (previous?.answer.timingConflicts) {
+      const markPlan = planTimingMarks(rawQuestion,previous.answer.timingConflicts,agentEnv)
+      if (markPlan) {
+        submit({...previous.plan,question:rawQuestion},previous.context,{...markPlan,timingConflicts:previous.answer.timingConflicts},{questionText:rawQuestion})
+        return
+      }
+    }
+    const model = settings?.configured ? {name:settings.model,baseUrl:settings.baseUrl ?? DEFAULT_AI_BASE_URL} : undefined
+    if (rawQuestion === COMPARE_NOTE_REASONING && previous?.answer.noteComparison) {
+      const sample = previous.answer.noteComparison
+      if (model?.name !== sample.model.name || model.baseUrl !== sample.model.baseUrl) {
+        setSendError('模型已变化，请重新选择要比较的样本。')
+        return
+      }
+      submit(previous.plan,previous.context,undefined,{noteComparison:sample,questionText:rawQuestion,scopeHint:previous.scopeHint})
+      return
+    }
+    if (rawQuestion === COHORT_IMAGE_CONSENT && previous?.answer.cohortSelection) {
+      const selection = previous.answer.cohortSelection
+      if (!visionSupported || model?.name !== selection.model.name || model.baseUrl !== selection.model.baseUrl) {
+        setSendError('模型已变化，请重新发起调查并确认发送范围。')
+        return
+      }
+      submit(previous.plan,previous.context,undefined,{questionText:rawQuestion,cohort:selection,scopeHint:previous.scopeHint})
+      return
+    }
+    const correctionQuestion = /^(?:我是说|我问的是)(?:实际)?执行(?:规律|习惯)?[。！？?]?$/.test(rawQuestion) && previous?.plan.reviewTask?.kind === 'patterns'
+    if (correctionQuestion) {
+      submit(previous.plan,previous.context,{blocks:[{text:'沿用刚才的样本。你想核对挂单时机、止损执行，还是分批退出？',evidence:[]}],actions:[],
+        followUps:['按刚才的样本核对挂单时机']},{questionText:rawQuestion,scopeHint:previous.scopeHint})
+      return
+    }
+    if (previous?.plan.reviewTask?.kind === 'patterns' && /^(?:按刚才的样本核对)?挂单时机[。！？?]?$/.test(rawQuestion)) {
+      const {rows} = recentReviewRows(previous.context,previous.plan.question)
+      const selection = model && visionSupported ? selectCohort(rows,rawQuestion,model) : undefined
+      submit(previous.plan,previous.context,timingPreview(selection,rows.length,previous.scopeHint ?? '上轮范围'),
+        {questionText:rawQuestion,scopeHint:previous.scopeHint})
+      return
+    }
+    const question = rawQuestion
+    const timing = asksCohortTiming(question) && !requestsAtlasOperation(rawQuestion)
+    const notesQuestion = reviewPatternQuestion(rawQuestion, previous?.plan.question)
+    const interpret = !timing && !notesQuestion && model && needsCohortInterpretation(question)
+    const patternQuestion = timing || interpret ? question : notesQuestion
+    if (patternQuestion && !requestsAtlasOperation(rawQuestion) && !requestsAtlasOperation(patternQuestion)) {
+      const broaden = scope.kind === 'record' && !/这(?:一)?笔|这单|当前记录|(?:TRD|CAS)-\d+/i.test(patternQuestion)
+      const label = scopeTrade?.tradeKind === 'case' ? '本库案例' : scopeTrade?.tradeKind === 'paper' ? '本库模拟盘' : scopeTrade?.tradeKind === 'backtest' ? '本库回测' : '本库实盘'
+      const target: AssistantScope = broaden ? {kind:'workbench',key:'review-patterns',mode:scopeTrade?.tradeKind === 'case'?'cases':'journal',
+        label,librarySession:sessionId,visibleIds:trades.filter(t=>!t.deletedAt && t.tradeKind === scopeTrade?.tradeKind).map(t=>t.id)} : scope
+      const selected = /勾选|选中的/.test(patternQuestion)
+      const reviewScope = selected ? {kind:'workbench' as const,key:'review-selection',mode:'journal' as const,label:'当前勾选',
+        librarySession:sessionId,visibleIds:selectedVisibleIds ?? []} : target
+      const plan = planAssistantQuestion({question:patternQuestion,scope:reviewScope,currentWeek:week,symbolCatalog,symbolsFor,strategies,
+        findRecord:ref=>trades.find(t=>!t.deletedAt && t.ref===ref)})
+      const evidence = buildAssistantContext(plan.scope,trades,currentTradingDayKey,tradingDayStartHour,currency,strategyNames,'',plan)
+      if (!evidence) return
+      const range = plan.scope.kind === 'workbench' ? plan.scope.label : plan.scope.kind === 'week' ? '本次所选周' : '指定记录'
+      const rangeHint = [range, plan.workbenchWeek, ...plan.symbols, ...plan.facets.strategyIds.map(id=>strategyNames.get(id) ?? id), ...plan.facets.sessions].filter(Boolean).join(' · ')
+      if (interpret && model) {
+        submit(plan,evidence,undefined,{interpret:{model,vision:visionSupported},questionText:rawQuestion,scopeHint:rangeHint})
+        return
+      }
+      if (timing) {
+        const {rows} = recentReviewRows(evidence,patternQuestion,10)
+        const selection = model && visionSupported ? selectCohort(rows,patternQuestion,model) : undefined
+        submit(plan,evidence,timingPreview(selection,rows.length,rangeHint),{questionText:rawQuestion,scopeHint:rangeHint})
+        return
+      }
+      const result = reviewPatternAnswer(evidence,rangeHint,patternQuestion)
+      if (model) {
+        const sample = noteComparisonSample(evidence,patternQuestion,model)
+        if (sample.excerpts.length >= 2) {
+          result.answer.noteComparison = sample
+          result.answer.followUps = [COMPARE_NOTE_REASONING]
+          result.answer.blocks.push({text:'可继续用 '+model.name+' 对照最近 '+sample.excerpts.length+' 篇有正文的样本，每篇取前 900 字，找出共同的判断依据和例外。',evidence:[]})
+        }
+      }
+      submit({ ...plan, reviewTask: { kind: 'patterns' } },result.context,result.answer,{questionText:rawQuestion,scopeHint:rangeHint})
+      return
+    }
+    if (needsPatternClarification(rawQuestion) && !patternQuestion) {
+      const plan = planAssistantQuestion({ question: rawQuestion, scope, currentWeek: week,
+        symbolCatalog, symbolsFor, findRecord: () => undefined })
+      submit(plan, context, { blocks: [{ text: '你想比较多笔复盘的写法，还是想看交易执行或盈亏的规律？', evidence: [] }], actions: [] },
+        { questionText: rawQuestion })
+      return
+    }
+    const judgingNote = recordScope && !requestsSeparateOperation(rawQuestion) && asksAboutReviewContent(rawQuestion)
     const correction = !judgingNote && currentTrade && recordScope && caseCorrection(rawQuestion, /导航\s*4/.test(strategyNames.get(currentTrade.strategyId) ?? '') ||
       Boolean(lastReview?.recordId === currentTrade.id && lastReview.rules?.some(rule => rule.navigation === 4)))
     let proposal: ReturnType<typeof draftCase>
@@ -479,7 +569,7 @@ ${proposal.rule.text}`, evidence: [], verified: true }
     }
     const candidate = !lookup && currentTrade && recordScope ? findSimilarCase(memories ?? [], currentTrade, trades,
       strategyNames.get(currentTrade.strategyId) ?? '', caseQuestion) : undefined
-    if (judgingNote || isSystemReviewQuestion(rawQuestion) || (singleReview && candidate) || lookup || consent || recheck || supplement) {
+    if (judgingNote || isSystemReviewQuestion(rawQuestion) || (singleReview && recordScope) || lookup || consent || recheck || supplement) {
       const targetScope = lookup ? scope : pageScope
       const plan = planAssistantQuestion({
         question: lookup ? rawQuestion : '按我的交易系统核对这笔', scope: targetScope, currentWeek: week,
@@ -492,13 +582,17 @@ ${proposal.rule.text}`, evidence: [], verified: true }
       if (!lookup && override) setOverride(null)
       if (consent && !lastReview?.caseConsent) update({ includeImages: true })
       const reviewModel = settings?.configured ? { name: settings.model, baseUrl: settings.baseUrl ?? DEFAULT_AI_BASE_URL } : undefined
-      submit(plan, requestContext, undefined, {
+      const assessNote = judgingNote || Boolean(recordScope && (
+        singleReview || ((consent || supplement || recheck) && lastReview?.kind === 'noteAssessment')))
+      const reviewTask = { kind: assessNote ? 'assessment' as const : 'rules' as const,
+        question: caseQuestion, lookup, followUp: supplement, caseOnly: Boolean(singleReview && candidate) }
+      submit({ ...plan, question: caseQuestion, reviewTask }, requestContext, undefined, {
         questionText: rawQuestion,
         systemReview: {
           candidate,
-          assessNote: recordScope && asksAboutReviewContent(caseQuestion),
+          assessNote,
           strategyName: currentTrade && strategyNames.get(currentTrade.strategyId),
-          caseOnly: singleReview,
+          caseOnly: reviewTask.caseOnly,
           compareImages: !!(consent && candidate && currentTrade && lastReview?.caseConsent === caseImageConsentKey(candidate, currentTrade, reviewModel)),
           trade: lookup ? undefined : currentTrade && recordScope ? { ...currentTrade, note: latestNoteRaw } : currentTrade,
           question: caseQuestion,
@@ -875,10 +969,40 @@ ${proposal.rule.text}`, evidence: [], verified: true }
       ? effectiveExcerpt : ''
     const latestContext = buildAssistantContext(turn.plan.scope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, excerpt, turn.plan)
       ?? turn.context
-    const visionImages = scopeTrade && conversation.includeImages && scopeTradeImageCount > 0 && visionSupported
+    const task = turn.plan.reviewTask
+    const prior = turn.answer.systemReview
+    const review = task && task.kind !== 'patterns' ? task : prior ? {
+      kind: prior.kind === 'noteAssessment' ? 'assessment' : 'rules',
+      question: prior.reviewQuestion ?? turn.question, lookup: requestedSystemNavigation(turn.question),
+      followUp: undefined, caseOnly: false,
+    } : undefined
+    const recordId = turn.plan.scope.kind === 'record' ? turn.plan.scope.tradeId : undefined
+    const original = trades.find(t => t.id === recordId && !t.deletedAt)
+    if (review && !review.lookup && !original) {
+      setSendError('请重新选择要核对的原记录。')
+      return
+    }
+    const trade = original && original.id === scopeTrade?.id ? { ...original, note: latestNoteRaw } : original
+    const name = trade && strategyNames.get(trade.strategyId)
+    const visionImages = !task && !prior && recordId === scopeTrade?.id && scopeTrade && conversation.includeImages && scopeTradeImageCount > 0 && visionSupported
       ? await loadTradeVisionImages(latestNoteRaw) : undefined
     const promptId = turn.plan.scope.kind === 'week' ? turn.plan.scope.mode : latestContext.summary.type
+    const comparison = turn.answer.noteComparison
+    if (comparison && (settings?.model !== comparison.model.name || (settings.baseUrl ?? DEFAULT_AI_BASE_URL) !== comparison.model.baseUrl)) {
+      setSendError('模型已变化，请重新确认要发送的样本。')
+      return
+    }
     regenerate(turn.id, latestContext, {
+      noteComparison: comparison,
+      systemReview: review ? {
+        trade, strategyName: name, question: review.question, assessNote: review.kind === 'assessment',
+        lookup: review.lookup, caseOnly: review.caseOnly, followUp: review.followUp, versionId: prior?.versionId,
+        candidate: trade && !review.lookup ? findSimilarCase(feedbackMemory.list?.items ?? [], trade, trades, name ?? '', review.question) : undefined,
+        supportsVision: visionSupported, seeImages: false,
+        model: settings?.configured ? { name: settings.model, baseUrl: settings.baseUrl ?? DEFAULT_AI_BASE_URL } : undefined,
+        customPrompt: settings?.prompts?.[promptId],
+        feedback: feedbackForQuestion(feedbackMemory.list?.items, turn.plan, latestContext),
+      } : undefined,
       customPrompt: settings?.prompts?.[promptId],
       playbook: settings?.playbook,
       feedback: feedbackForQuestion(feedbackMemory.list?.items, turn.plan, latestContext),

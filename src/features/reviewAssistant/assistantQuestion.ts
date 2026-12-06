@@ -35,6 +35,13 @@ export interface AssistantQuestionFocus {
 
 export interface AssistantQuestionPlan extends AssistantQuestionFocus {
   question: string
+  reviewTask?: { kind: 'patterns' } | {
+    kind: 'assessment' | 'rules'
+    question: string
+    lookup?: import('./systemRules').SystemNavigation
+    caseOnly?: boolean
+    followUp?: string
+  }
   followUpRef?: string
 }
 

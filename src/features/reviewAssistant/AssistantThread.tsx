@@ -281,7 +281,7 @@ export function AssistantThread({
                     {turn.scopeHint && <span>{turn.scopeHint}</span>}
                   </p>
                   <div className="assistant-answer-tools">
-                    {!feedbackEntry && !systemReview && !reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' &&
+                    {!feedbackEntry && !systemReview && !turn.plan.reviewTask && !reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' &&
                       !(topic.kind === 'repair' && topic.intent.field === 'initialStop') && turn.source === 'atlas' && canAskAi && !waitingStatus && (
                       <IconButton size="sm" label="改用 AI Agent 处理此问题" tooltip="改用 AI 处理"
                         onClick={() => onPromoteToAi(turn)}>
@@ -293,7 +293,7 @@ export function AssistantThread({
                       onClick={() => copyTurn(turn)}>
                       {copiedId === turn.id ? <Check size={ICON_SM} aria-hidden /> : <Copy size={ICON_SM} aria-hidden />}
                     </IconButton>
-                    {!systemReview && isLast && turn.source === 'deepseek' && !waitingStatus && (
+                    {isLast && !waitingStatus && ((!systemReview && turn.source === 'deepseek') || (canAskAi && turn.plan.reviewTask?.kind === 'assessment')) && (
                       <IconButton size="sm" label="重新生成回答" tooltip="重新生成"
                         onClick={() => onRegenerate(turn)}>
                         <RotateCw size={ICON_SM} aria-hidden />

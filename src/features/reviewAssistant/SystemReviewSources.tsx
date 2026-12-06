@@ -72,7 +72,7 @@ export function SystemReviewSources({ review, internalLink }: { review: SystemRe
       <ul className="assistant-record-list">
         {review.evidence.map(item => <li key={item.id} className="assistant-system-rule">
           {item.assetId ? <Button variant="ghost" size="sm" disabled={opening}
-            onClick={() => void showOriginal(item.assetId!)}>打开{item.label}</Button> : <strong>{item.label}</strong>}
+            onClick={() => void showOriginal(item.assetId!, item.recordId)}>打开{item.label}</Button> : <strong>{item.label}</strong>}
           {item.text && <p>{item.text}</p>}
           {item.observation && <p>模型观察 · {item.observation}</p>}
           {review.rules?.filter(rule => item.ruleIds?.includes(rule.id)).map(rule =>

@@ -502,7 +502,8 @@ export function testManualReviewOnlyRemindsForEmptyOrScreenshotRecordsAndKeepsSo
   const question = '帮我复盘 TRD-20。'
   const plan = { question, scope, topic: { kind: 'general' as const, question }, refs: [execute.ref],
     symbols: [], facets: { strategyIds: [], sessions: [] } }
-  assert.equal(requestedManualReview(plan), 'note')
+  assert.equal(requestedManualReview(plan), undefined)
+  assert.equal(requestedManualReview({ ...plan, question: '补充这笔复盘证据' }), 'note')
   assert.equal(requestedManualReview({ ...plan, question: '对照相似案例' }), undefined)
   for (const [note, state] of [['', 'missing'], ['<img src="journal-asset://chart">', 'screenshots'],
     ['<p>HTF 背景：</p><p>复盘结论：</p>', 'missing'], [execute.note, 'supplement']] as const) {
@@ -603,6 +604,28 @@ export async function testAssistantFailedCompoundRetryDoesNotDuplicateWrites() {
   } finally {
     useStore.setState(before)
   }
+}
+
+export async function testTimingMarkPlanRejectsWrongScopeAndConcurrentReplayIsIdempotent() {
+  const {planTimingMarks} = await import('./assistantBatchIntent')
+  const initial=useStore.getState()
+  const rows=[1,2,3].map(i=>makeTrade(i,{tags:[]}))
+  const ids=[rows[2].id,rows[0].id]
+  const fixture={...env,trades:rows,librarySession:807}
+  const question='把刚才那两笔标出来'
+  const plan=planTimingMarks(question,ids,fixture)?.rich?.actionPlan
+  assert(plan)
+  assert(!planTimingMarks('把刚才那三笔标出来',ids,fixture)?.rich?.actionPlan)
+  assert(!planTimingMarks(question,ids,{...fixture,trades:rows.slice(0,2)})?.rich?.actionPlan)
+  const itemIds=plan.items.map(item=>item.id)
+  try {
+    useStore.setState({librarySession:808,trades:rows})
+    await assert.rejects(executeAgentActionPlan(plan,itemIds))
+    assert.deepEqual(useStore.getState().trades.map(t=>t.tags),[[],[],[]])
+    useStore.setState({librarySession:807})
+    await Promise.all([executeAgentActionPlan(plan,itemIds),executeAgentActionPlan(plan,itemIds)])
+    assert.deepEqual(useStore.getState().trades.map(t=>t.tags),[['挂单提前'],[],['挂单提前']])
+  } finally {useStore.setState(initial)}
 }
 
 export function testNamedTagActionsKeepSelectionAndGlobalScopeDistinct() {

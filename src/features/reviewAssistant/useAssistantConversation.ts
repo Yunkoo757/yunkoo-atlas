@@ -1,3 +1,4 @@
+import { interpretCohortQuestion, recentReviewRows, selectCohort, timingPreview, investigateTiming, type CohortSelection } from './cohortReview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getJournalBridge } from '@/storage/runtime'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
@@ -22,10 +23,11 @@ import type { AgentExecutionReceipt } from './agentActionPlan'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
 import { indexSystemRules } from './systemRules'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
+import { compareNoteReasoning, type NoteComparison, reviewPatternAnswer } from './reviewPatterns'
 import { assessReviewNote } from './reviewNoteAssessment'
 import { compareCase, compareCaseImages } from './confirmedCase'
 import { planRecordOperations } from './assistantBatchIntent'
-import { runSystemReview, systemReviewAssetIds, systemReviewAnswer, type SystemReviewRequest } from './systemReview'
+import { caseImageConsentKey, CASE_IMAGE_CONSENT, runSystemReview, systemReviewAssetIds, systemReviewAnswer, type SystemReviewRequest } from './systemReview'
 import type { FeedbackCitation } from './feedbackMemory'
 
 export interface AssistantTurn {
@@ -87,6 +89,9 @@ interface QuestionAttempt {
   playbook?: string
   thinkingMode?: AgentThinkingMode
   executionMode?: AgentExecutionMode
+  noteComparison?: NoteComparison
+  interpret?: {model:CohortSelection['model'];vision:boolean}
+  cohort?: CohortSelection
   systemReview?: SystemReviewRequest
   feedback?: readonly FeedbackCitation[]
 }
@@ -347,33 +352,65 @@ export function useAssistantConversation(options: {
         }
       }
 
+      const callModel = async (step: import('./agentContracts').AgentStepRequest) => {
+        if (!isCurrent()) throw new Error('已取消本次核对。')
+        if (!api.agentStep) throw new Error('当前客户端无法连接核对模型。')
+        const reply = await api.agentStep(step)
+        if (!reply.ok) throw new Error(reply.error)
+        return reply.value
+      }
       const manualReview = requestedManualReview(attempt.plan)
-      if (attempt.systemReview) {
+      const interpretation = attempt.interpret && await interpretCohortQuestion(attempt.question,attempt.request.id,attempt.interpret.model,callModel)
+      if (attempt.noteComparison) {
+        answer = await compareNoteReasoning(attempt.noteComparison,agentEnvRef.current.trades,attempt.request.id,callModel)
+        answer.noteComparison = attempt.noteComparison
+        const ids = new Set(attempt.noteComparison.excerpts.map(row=>row.id))
+        finalContext = {...attempt.context,tradesByAlias:{...attempt.context.tradesByAlias,
+          ...Object.fromEntries(agentEnvRef.current.trades.filter(t=>ids.has(t.id)).map(t=>[t.ref,t]))}}
+      } else if (interpretation === 'timing' && attempt.interpret) {
+        const {rows} = recentReviewRows(attempt.context,attempt.question,10)
+        const selection = attempt.interpret.vision ? selectCohort(rows,attempt.question,attempt.interpret.model) : undefined
+        answer = timingPreview(selection,rows.length,attempt.scopeHint ?? '所选范围')
+      } else if (attempt.cohort) {
+        const env = agentEnvRef.current
+        const version = await api.readSystemRules?.()
+        if (version && !version.ok) throw new Error(version.error)
+        const names = new Map(env.strategies.map(s=>[s.id,s.name]))
+        const result = await investigateTiming(attempt.cohort,version?.value ?? undefined,env.trades,id=>names.get(id),attempt.request.id,callModel,isCurrent)
+        answer = result.answer
+        finalContext = {...attempt.context,tradesByAlias:{...attempt.context.tradesByAlias,...result.tradesByAlias}}
+      } else if (attempt.plan.reviewTask?.kind === 'patterns' || interpretation === 'notes') {
+        const result = reviewPatternAnswer(attempt.context,attempt.scopeHint ?? '所选范围',attempt.plan.question)
+        answer = result.answer
+        finalContext = result.context
+      } else if (attempt.systemReview) {
         const review = attempt.systemReview
         const loaded = await api.readSystemRules?.(review.versionId)
         if (loaded && !loaded.ok) throw new Error(loaded.error)
-        const callModel = async (step: import('./agentContracts').AgentStepRequest) => {
-          if (!isCurrent()) throw new Error('已取消本次核对。')
-          if (!api.agentStep) throw new Error('当前客户端无法连接核对模型。')
-          const reply = await api.agentStep(step)
-          if (!reply.ok) throw new Error(reply.error)
-          return reply.value
-        }
         if (review.assessNote && review.trade) {
           const candidate = review.candidate
           if (candidate) {
             const memory = await api.listFeedbackMemories?.()
             if (!memory?.ok || !memory.value.items.some(item => item.active && item.id === candidate.id && item.revision === candidate.revision)) review.candidate = undefined
           }
-          answer = await assessReviewNote(review, loaded?.value ?? undefined, attempt.request.id, callModel, isCurrent)
+          if (review.caseOnly && review.candidate && review.model && review.supportsVision && !review.compareImages && systemReviewAssetIds(review.trade).length) {
+            answer = systemReviewAnswer('核对复盘正文与案例',
+              '发现同导航的已确认案例 '+review.candidate.sourceRef+'。允许后会向 '+review.model.name+' 发送本笔复盘、双方各最多两张原图及对应规则。',
+              {kind:'noteAssessment',recordId:review.trade.id,reviewQuestion:review.question,versionId:loaded?.value?.id,
+                confirmImages:true,caseConsent:caseImageConsentKey(review.candidate,review.trade,review.model)},CASE_IMAGE_CONSENT)
+          } else {
+            answer = await assessReviewNote(review,loaded?.value ?? undefined,attempt.request.id,callModel,isCurrent)
+          }
         } else if (!loaded?.value) {
           answer = systemReviewAnswer('选择交易系统手册', review.versionId ? '本次核对的手册版本无法读取。' : '首次使用请导入您的 Markdown 手册。',
             { recordId: review.trade?.id, openSettings: true })
         } else {
           review.versionId = loaded.value.id
           answer = await runSystemReview(attempt.request.id, review, loaded.value, callModel, isCurrent)
+        }
+        if (loaded?.value) {
           const candidate = review.candidate
-          if (candidate && review.trade && review.model && !answer.systemReview?.confirmImages && isCurrent()) {
+          if (candidate && review.trade && review.model && (!review.assessNote || review.caseOnly) && !answer.systemReview?.confirmImages && isCurrent()) {
             const liveMemory = await api.listFeedbackMemories?.()
             const stillActive = liveMemory?.ok && liveMemory.value.items.some(item =>
               item.id === candidate.id && item.revision === candidate.revision && item.active)
@@ -395,12 +432,12 @@ export function useAssistantConversation(options: {
                   : await compareCase(candidate, rule, version.label, current, callModel, attempt.request.id, review.model)
                 if (comparison.rows.length) {
                   answer.systemReview = { ...answer.systemReview, comparison }
-                  if (pair && review.caseOnly) answer.blocks = [{ title: '导航 4 · 原图对照', text: '展开每项依据，可以核对两笔观察并打开对应原图。', evidence: [] }]
-                  if (!review.supportsVision) answer.blocks = [{ title: '导航 4 · 记录对照', text: '本次依据登记文字与已确认纠正比较条件。原图可在下方查看，图上结构仍待核对。', evidence: [] }]
+                  if (pair && review.caseOnly && !review.assessNote) answer.blocks = [{ title: '导航 4 · 原图对照', text: '展开每项依据，可以核对两笔观察并打开对应原图。', evidence: [] }]
+                  if (!review.supportsVision && !review.assessNote) answer.blocks = [{ title: '导航 4 · 记录对照', text: '本次依据登记文字与已确认纠正比较条件。原图可在下方查看，图上结构仍待核对。', evidence: [] }]
                 }
                 else if (pair) {
                   answer.systemReview = { ...answer.systemReview, comparison, needsEvidence: true }
-                  if (review.caseOnly) answer.blocks = []
+                  if (review.caseOnly && !review.assessNote) answer.blocks = []
                   answer.blocks.push({ title: '案例对照 · 证据不足', text: '两张原图不足以核实所引条件。请补一张能看清关键结构和决策时点的截图。', evidence: [] })
                 } else answer.blocks.push({ text: '已查到同导航的案例，但现有记录不足以核实可引用的相同或不同条件。', evidence: [] })
                 if (version.id !== loaded.value.id && comparison.rows.length) answer.blocks.push({
@@ -483,7 +520,7 @@ export function useAssistantConversation(options: {
         answer,
         context: finalContext,
         source: answer.blocks.every(block => block.verified) ? 'atlas' : 'deepseek',
-        plan: attempt.plan,
+        plan: interpretation === 'notes' ? {...attempt.plan,reviewTask:{kind:'patterns'}} : attempt.plan,
         scopeHint: attempt.scopeHint,
         readinessFilter: attempt.readinessFilter,
       }, attempt.replaceTurnId, attempt.plan.scope, attempt.scopeLabel)
@@ -514,6 +551,9 @@ export function useAssistantConversation(options: {
       playbook?: string
       thinkingMode?: AgentThinkingMode
       executionMode?: AgentExecutionMode
+      noteComparison?: NoteComparison
+      interpret?: {model:CohortSelection['model'];vision:boolean}
+      cohort?: CohortSelection
       systemReview?: SystemReviewRequest
       feedback?: readonly FeedbackCitation[]
     },
@@ -564,6 +604,9 @@ export function useAssistantConversation(options: {
         playbook: submitOptions.playbook,
         thinkingMode: submitOptions.thinkingMode ?? thinkingMode,
         executionMode: submitOptions.executionMode ?? executionMode,
+        noteComparison: submitOptions.noteComparison,
+        interpret: submitOptions.interpret,
+        cohort: submitOptions.cohort,
         systemReview: submitOptions.systemReview,
         feedback: submitOptions.feedback,
       })
@@ -625,6 +668,8 @@ export function useAssistantConversation(options: {
   }, [scopeKey])
 
   const regenerate = (turnId: string, latestContext: AssistantContext, extra?: {
+    noteComparison?: NoteComparison
+    systemReview?: SystemReviewRequest
     customPrompt?: string
     playbook?: string
     visionImages?: string[]
@@ -657,6 +702,8 @@ export function useAssistantConversation(options: {
       scopeHint: turn.scopeHint,
       readinessFilter: turn.readinessFilter,
       replaceTurnId: turnId,
+      noteComparison: extra?.noteComparison,
+      systemReview: extra?.systemReview,
       customPrompt: extra?.customPrompt,
       playbook: extra?.playbook,
       visionImages: extra?.visionImages,

@@ -21,7 +21,7 @@ export async function assessReviewNote(request: SystemReviewRequest, version: Sy
   const details = { kind:'noteAssessment' as const, recordId:trade.id, reviewQuestion:request.question, versionId:version?.id, versionLabel:version?.label }
   if (!reviewNoteContent(trade.note).hasText) return systemReviewAnswer('缺少复盘正文','这笔记录还没有可评的正文。请先写下当时的判断或执行理由。',details)
   if (!request.model) return systemReviewAnswer('复盘正文待核对','请先连接模型，再核对这笔复盘的推理和证据。',{...details,openSettings:true})
-  const ids = systemReviewAssetIds(trade)
+  const ids = systemReviewAssetIds(trade).slice(0, request.compareImages ? 2 : 4)
   const images = request.seeImages && request.supportsVision ? await loadTradeVisionAssets(ids,isCurrent) : []
   const nav = request.strategyName?.match(/导航\s*([1-5])/u)?.[1]
   const rules = version ? indexSystemRules(version.markdown).excerpts.filter(r => nav && r.navigation === Number(nav)) : []

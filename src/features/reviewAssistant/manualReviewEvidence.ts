@@ -22,10 +22,7 @@ export function requestedManualReview(plan: AssistantQuestionPlan): 'note' | 'sc
     return plan.topic.filter
   }
   if ((plan.topic.kind === 'repair' && plan.topic.intent.field === 'note') ||
-      /复盘正文|起草.{0,8}复盘|复盘证据|(?:补写|代写|生成).{0,8}(?:复盘|案例正文)|复盘.{0,4}(?:写|填)/.test(plan.question)) return 'note'
-  if (plan.scope.kind === 'record' && plan.topic.kind === 'general' &&
-      /复盘|回看|分析|诊断|总结|当时.{0,8}(?:判断|怎么做)|哪里.{0,5}(?:出错|做错)/.test(plan.question) &&
-      !/相似案例|同类案例|对比(?:其他|历史)|跨记录|(?:加|移除|删除|修改|重命名).{0,6}(?:标签|星标)/.test(plan.question)) return 'note'
+      /起草.{0,8}复盘|复盘证据|(?:补写|代写|生成|补充).{0,8}(?:复盘|案例正文)/.test(plan.question)) return 'note'
   return undefined
 }
 

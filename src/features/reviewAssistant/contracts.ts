@@ -219,6 +219,9 @@ export interface ReviewAnswer {
   feedbackDraft?: import('./feedbackMemory').FeedbackDraft
   savedFeedback?: import('./feedbackMemory').FeedbackCitation
   appliedFeedback?: import('./feedbackMemory').FeedbackCitation[]
+  noteComparison?: import('./reviewPatterns').NoteComparison
+  cohortSelection?: import('./cohortReview').CohortSelection
+  timingConflicts?: string[]
   feedbackContext?: true
   relatedEvidence?: string[]
   followUps?: string[]

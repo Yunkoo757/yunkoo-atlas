@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -8,13 +8,18 @@ import { _electron as electron } from 'playwright'
 import developmentElectron from 'electron'
 import { createDesktopVisualSnapshot } from './fixtures/desktop-visual-seed.mjs'
 
-// The endpoint must run a real OpenAI-compatible local vision model.
-const upstream = new URL(process.env.ATLAS_QA_VISION_URL || 'http://127.0.0.1:19872/v1/')
-assert.equal(upstream.hostname, '127.0.0.1')
-const model = process.env.ATLAS_QA_VISION_MODEL || 'nav4-vision'
-const advertised = await (await fetch(new URL('models', upstream))).json()
+const settingsFile = process.env.ATLAS_QA_MODEL_SETTINGS_FILE
+const config = settingsFile ? JSON.parse(await readFile(settingsFile,'utf8')) : undefined
+const upstream = config ? new URL('https://api.deepseek.com/') : new URL(process.env.ATLAS_QA_VISION_URL || 'http://127.0.0.1:19872/v1/')
+if (config) {
+  assert.equal(new URL(config.baseUrl || upstream).origin, upstream.origin)
+  assert(config.localKey)
+} else assert.equal(upstream.hostname, '127.0.0.1')
+const headers = config ? {Authorization:'Bearer '+config.localKey} : {}
+const model = config ? 'deepseek-flash' : process.env.ATLAS_QA_VISION_MODEL || 'nav4-vision'
+const advertised = await (await fetch(new URL('models', upstream),{headers,redirect:'error'})).json()
 const modelInfo = advertised.data.find(entry => entry.id === model)
-assert(modelInfo?.architecture?.input_modalities?.includes('image'), '请选择声明支持图片输入的本地视觉模型')
+assert(modelInfo && (config || modelInfo.architecture?.input_modalities?.includes('image')), '模型未提供图片输入')
 const root = await mkdtemp(join(await realpath(tmpdir()), 'atlas-confirmed-case-'))
 const library = join(root, 'library')
 const profile = join(root, 'profile')
@@ -34,15 +39,17 @@ const server = createServer(async (req,res) => {
     assert(!body.tools?.length)
     const parts = body.messages.at(-1).content
     assert([1,2].includes(body.messages.length))
-    const prompt = parts.at(-1).text
-    if (body.messages.length === 2) assert(prompt.includes(rule) && prompt.includes('O1、C1'))
+    const assessment = body.messages[0].role==='system' && body.messages[0].content.includes('点评用户已经写好的')
+    const prompt = assessment ? parts[0].text : parts.at(-1).text
+    if (assessment) assert(JSON.parse(prompt).rules.some(r=>r.text===rule))
+    else if (body.messages.length === 2) assert(prompt.includes(rule) && prompt.includes('O1、C1'))
     else assert(prompt.includes('chart independently'))
     assert(!/1\.09|1\.10|941[123]/.test(prompt))
     const images = parts.filter(p => p.type === 'image_url')
-    assert.equal(images.length, body.messages.length)
+    assert.equal(images.length, assessment ? 1 : body.messages.length)
     const response = await fetch(new URL('chat/completions', upstream), {
-      method:'POST', redirect:'error', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(body), signal:AbortSignal.timeout(85000),
+      method:'POST', redirect:'error', headers:{...headers,'Content-Type':'application/json'},
+      body:JSON.stringify(config ? {...body,thinking:{type:'disabled'}} : body), signal:AbortSignal.timeout(85000),
     })
     calls.push({model, status:response.status, images:images.map(p => hash(p.image_url.url.split(',')[1]))})
     res.writeHead(response.status, {'Content-Type':response.headers.get('content-type')})
@@ -82,6 +89,10 @@ async function go(ref) {
   await page.evaluate(ref => { location.hash = '/trade/' + ref }, ref)
   await page.locator('[aria-label="复盘正文"][contenteditable]').waitFor()
   if (!await area().isVisible()) await page.getByRole('button', { name: '复盘助手', exact: true }).click()
+  // Workspace restoration can finish after the editor is already visible.
+  await page.evaluate(ref => { location.hash = '/trade/' + ref }, ref)
+  await area().getByText(new RegExp('^'+ref+' · ')).first().waitFor()
+
 }
 async function ask(question) {
   await area().getByRole('textbox', { name: '输入复盘问题' }).fill(question)
@@ -169,7 +180,7 @@ try {
     const comparison = area().getByRole('region',{name:'已确认案例对照'}).last()
     await comparison.waitFor({timeout:100000})
     const sent = calls.slice(prior)
-    assert.deepEqual(sent.map(c=>c.images), index === 1 ? [[jpeg[0]],[jpeg[index]],[jpeg[0],jpeg[index]]] : [[jpeg[0]],[jpeg[index]]])
+    assert.deepEqual(sent.map(c=>c.images), index === 1 ? [[jpeg[index]],[jpeg[0]],[jpeg[index]],[jpeg[0],jpeg[index]]] : [[jpeg[index]],[jpeg[0]],[jpeg[index]]])
     assert(sent.every(c=>c.status===200))
     return comparison
   }

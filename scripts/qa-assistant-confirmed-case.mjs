@@ -30,10 +30,18 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks))
     assert(!body.tools?.length)
-    const data = JSON.parse(body.messages.at(-1).content)
-    assert.deepEqual(Object.values(data.original),[correction,...original.split('。')].map(s=>s.replace(/。$/, '')).filter(Boolean))
-    assert.deepEqual(Object.values(data.current),current.split('。').filter(Boolean))
-    assert(rules.includes(data.rule))
+    const content = body.messages.at(-1).content
+    if (Array.isArray(content)) {
+      assert.equal(content.length,1)
+      const assessment = JSON.parse(content[0].text)
+      assert.equal(assessment.note,current)
+      assert.deepEqual(assessment.imageIds,[])
+    } else {
+      const data=JSON.parse(content)
+      assert.deepEqual(Object.values(data.original),[correction,...original.split('。')].map(s=>s.replace(/。$/, '')).filter(Boolean))
+      assert.deepEqual(Object.values(data.current),current.split('。').filter(Boolean))
+      assert(rules.includes(data.rule))
+    }
     const response = await fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.localKey },
       redirect: 'error', signal: AbortSignal.timeout(90000), body: JSON.stringify({ ...body, thinking: { type: 'disabled' } }),
@@ -62,6 +70,10 @@ async function go(ref) {
   await page.evaluate(ref => { location.hash = '/trade/' + ref }, ref)
   await page.locator('[aria-label="复盘正文"][contenteditable]').waitFor()
   if (!await area().isVisible()) await page.getByRole('button', { name: '复盘助手', exact: true }).click()
+  // Workspace restoration can finish after the editor is already visible.
+  await page.evaluate(ref => { location.hash = '/trade/' + ref }, ref)
+  await area().getByText(new RegExp('^'+ref+' · ')).first().waitFor()
+
 }
 async function ask(question) {
   await area().getByRole('textbox', { name: '输入复盘问题' }).fill(question)
