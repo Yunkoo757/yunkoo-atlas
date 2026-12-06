@@ -53,16 +53,21 @@ async function compressImageBytesToDataUrl(bytes: Uint8Array, mime: string): Pro
 
 /** 读取并压缩当前交易/案例正文中的盘面截图（最多 3 张），用于多模态模型看图复盘 */
 export async function loadTradeVisionImages(noteHtml: string | null | undefined, maxCount = MAX_VISION_IMAGES): Promise<string[]> {
+  const images = await loadTradeVisionAssets(extractTradeAssetIds(noteHtml).slice(0, maxCount))
+  return images.map(image => image.dataUrl)
+}
+
+export async function loadTradeVisionAssets(ids: readonly string[], isCurrent = () => true): Promise<Array<{ id: string; dataUrl: string }>> {
   const bridge = getJournalBridge()
   if (!bridge?.getAssetBytes) return []
-  const ids = extractTradeAssetIds(noteHtml).slice(0, maxCount)
-  const results: string[] = []
+  const results: Array<{ id: string; dataUrl: string }> = []
   for (const id of ids) {
+    if (!isCurrent()) break
     try {
       const asset = await bridge.getAssetBytes(id)
       if (!asset?.bytes?.byteLength) continue
       const dataUrl = await compressImageBytesToDataUrl(asset.bytes, asset.mime)
-      if (dataUrl) results.push(dataUrl)
+      if (dataUrl && dataUrl.length <= 2_200_000) results.push({ id, dataUrl })
     } catch {
       // 单张读取失败跳过，不阻断整体复盘
     }

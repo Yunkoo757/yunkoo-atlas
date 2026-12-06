@@ -646,6 +646,18 @@ body:has(.batch-action-bar.is-floating) .review-assistant-layout[data-launcher-p
   color: var(--text-content-metadata);
 }
 
+.assistant-system-rule {
+  padding-block: var(--space-row-gap);
+  overflow-wrap: anywhere;
+}
+
+.assistant-system-rule p {
+  margin-block: var(--sp-1) 0;
+  color: var(--text-content-supporting);
+  font-size: var(--type-row-size);
+  line-height: var(--type-row-line-height);
+}
+
 .assistant-record-list,
 .assistant-follow-ups ul {
   list-style: none;

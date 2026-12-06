@@ -214,6 +214,7 @@ export interface ReviewProposedAction extends ReviewActionDraft {
 export interface ReviewAnswer {
   blocks: ReviewAnswerBlock[]
   actions: ReviewProposedAction[]
+  systemReview?: import('./systemReview').SystemReviewDetails
   relatedEvidence?: string[]
   followUps?: string[]
   reviewRecord?: { alias: string; original: string; state: 'missing' | 'screenshots' | 'supplement' }

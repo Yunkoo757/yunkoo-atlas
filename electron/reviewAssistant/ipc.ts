@@ -7,6 +7,8 @@ import { AGENT_CHANNELS, DEFAULT_AI_BASE_URL, normalizeAiBaseUrl } from '../../s
 import { createDeepSeekProvider, readDiagnosisEvidence, sanitizeAgentMessages, sanitizeAgentTools } from './deepseek'
 import { createAssistantSettingsStore } from './settingsStore'
 import { readReviewQuestion, record, reviewRequestId } from './questionWire'
+import { SYSTEM_RULE_CHANNELS } from '../../src/features/reviewAssistant/systemRules'
+import { createSystemRuleStore } from './systemRuleStore'
 
 const validModel = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/\-]{0,119}$/.test(value)
 const validKey = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{8,256}$/.test(value)
@@ -14,6 +16,7 @@ const validKey = (value: unknown): value is string => typeof value === 'string' 
 export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | null): void {
   const file = path.join(app.getPath('userData'), 'review-assistant.json')
   const provider = createDeepSeekProvider()
+  const rules = createSystemRuleStore(path.join(app.getPath('userData'), 'review-assistant-system-rules.json'))
   const store = createAssistantSettingsStore(file, async ciphertext => {
     try {
       if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error()
@@ -58,6 +61,8 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
   handle(channel.configure, store.configure)
   handle(channel.prompts, store.savePrompts)
   handle(AGENT_CHANNELS.playbook, store.savePlaybook)
+  handle(SYSTEM_RULE_CHANNELS.read, rules.read)
+  handle(SYSTEM_RULE_CHANNELS.save, rules.save)
   handle(channel.test, input => {
     const draft = record(input)
     const draftModel = typeof draft.model === 'string' && draft.model.trim() ? draft.model.trim() : undefined
@@ -119,6 +124,7 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
     const tools = sanitizeAgentTools(raw.tools)
     const maxTokens = typeof raw.maxTokens === 'number' && Number.isFinite(raw.maxTokens) ? raw.maxTokens : undefined
     const thinkingMode = raw.thinkingMode === 'deep' ? 'deep' as const : raw.thinkingMode === 'fast' ? 'fast' as const : undefined
+    const expectedEndpoint = raw.expectedEndpoint === undefined ? null : record(raw.expectedEndpoint)
     if (inFlight) throw new Error('模型正在处理上一条请求。')
     const operation = { id: raw.id, controller: new AbortController() }
     activeQuestion = operation
@@ -130,9 +136,13 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
       }
     }
     try {
-      return await useCredential(({ model, key, baseUrl }) => provider.agentStep(
-        model, key, { id: raw.id as string, messages, tools, maxTokens, thinkingMode }, operation.controller.signal, emit, baseUrl,
-      ), operation, operation.controller.signal)
+      return await useCredential(({ model, key, baseUrl }) => {
+        if (expectedEndpoint && (expectedEndpoint.name !== model || expectedEndpoint.baseUrl !== baseUrl)) {
+          throw new Error('模型设置已变化，请重新确认本次核对。')
+        }
+        return provider.agentStep(model, key, { id: raw.id as string, messages, tools, maxTokens, thinkingMode },
+          operation.controller.signal, expectedEndpoint ? undefined : emit, baseUrl)
+      }, operation, operation.controller.signal)
     } finally {
       if (activeQuestion === operation) activeQuestion = null
     }

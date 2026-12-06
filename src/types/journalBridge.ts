@@ -4,6 +4,7 @@ import type {
   ReviewAssistantSettings, ReviewAssistantSettingsUpdate, ReviewAssistantStreamEvent, ReviewAssistantTestInput,
 } from '@/features/reviewAssistant/contracts'
 import type { AgentStepRequest, AgentStepResponse } from '@/features/reviewAssistant/agentContracts'
+import type { SystemRuleVersion } from '@/features/reviewAssistant/systemRules'
 import type { ReviewAssistantPrompts } from '@/features/reviewAssistant/diagnosisPrompts'
 import type { WindowHotkeyState, WindowHotkeyUpdateResult } from '@/lib/windowHotkeyBinding'
 import type { KeyChord } from '@/shortcuts/types'
@@ -147,6 +148,8 @@ export interface JournalBridge {
     configure(update: ReviewAssistantSettingsUpdate): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     savePrompts(prompts: ReviewAssistantPrompts): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     savePlaybook?(playbook: string, expected?: string): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
+    readSystemRules?(id?: string): Promise<ReviewAssistantResponse<SystemRuleVersion | null>>
+    saveSystemRules?(input: Pick<SystemRuleVersion, 'fileName' | 'markdown'>): Promise<ReviewAssistantResponse<SystemRuleVersion>>
     test(draft?: ReviewAssistantTestInput): Promise<ReviewAssistantResponse<{ model: string }>>
     generate(evidence: ReviewDiagnosisEvidence): Promise<ReviewAssistantResponse<ModelReviewActionDraft>>
     ask(question: ReviewQuestion): Promise<ReviewAssistantResponse<ReviewAnswer>>

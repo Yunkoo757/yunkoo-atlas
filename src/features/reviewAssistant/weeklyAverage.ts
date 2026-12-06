@@ -1,12 +1,13 @@
 import type { Trade } from '@/data/trades'
 import { resolveTradeCashCurrencyFact } from '@/lib/cashCurrency'
 import { fmtMoney, fmtR } from '@/lib/format'
+import { ticksToStopPips } from '@/lib/stopDistance'
 import { brokerSymbolKey } from '@/lib/tradeSettlement'
 import { resolveTradeTruth } from '@/lib/tradeTruth'
 import type { LegacyCashCurrencyAssumption } from '@/storage/types'
 import type { ReviewAnswer } from './contracts'
 import type { AssistantContext } from './conversationEvidence'
-import { plannedStopDistance, tradePriceEvidence } from './priceEvidence'
+import { plannedStopDistance, tradePriceEvidence, tradingViewStopEvidence } from './priceEvidence'
 import { formatPositionQuantity, positionMetric, tradePositionEvidence, type PositionMetric } from './positionEvidence'
 
 const quotePattern = /(USDT|USDC|USD|JPY|EUR|GBP|CAD|AUD|NZD|CHF)$/
@@ -43,7 +44,7 @@ export function questionSymbols(question: string, symbols: readonly string[], pr
 
 export type WeeklyAverageMetric = 'stop' | 'plannedStop' | 'netUsd' | 'r' | 'commission' | 'riskUsd' | PositionMetric
 const averageCue = /平均|均值|均下来|(?:一笔|每笔|逐笔).{0,8}(?:平均|通常|一般)|(?:大概|通常|一般).{0,8}(?:几|多少)/
-const stopMetric = /止损.*(?:点|价差|距离|幅度|多远|宽)|(?:多少|几(?:个)?).{0,4}(?:点|pips?)|(?:平均|均值)(?:的)?(?:实际|计划|初始)?止损\s*(?:是多少|多少|多大|[？?]|$)/i
+const stopMetric = /止损.*(?:点|价差|距离|幅度|多远|宽|ticks?)|(?:多少|几(?:个)?).{0,4}(?:点|pips?|ticks?)|(?:平均|均值)(?:的)?(?:实际|计划|初始)?止损\s*(?:是多少|多少|多大|[？?]|$)/i
 
 export function weeklyAverageMetric(question: string): WeeklyAverageMetric | undefined {
   if (!averageCue.test(question) || /为什么|为何|多少合适|应该|建议|怎么设|如何设|这笔|该笔|这单/.test(question)) return undefined
@@ -84,6 +85,8 @@ const titles: Record<WeeklyAverageMetric, string> = {
 function measured(trade: Trade, metric: WeeklyAverageMetric, legacyCurrency: LegacyCashCurrencyAssumption | null | undefined) {
   if (metric === 'stop' || metric === 'plannedStop') {
     const prices = tradePriceEvidence(trade)
+    const ticks = tradingViewStopEvidence(trade.symbol, prices, trade.side)
+    if (ticks) return { unit: 'ticks', value: metric === 'stop' ? ticks.actual : ticks.planned }
     const symbol = brokerSymbolKey(trade.settlement?.symbol ?? trade.symbol)
     const quote = symbol.match(quotePattern)?.[0]
     const unit = quote ? `${quote} 报价价差` : '报价价差'
@@ -136,7 +139,7 @@ export function summarizeWeeklyAverage(
   return { metric, groups: [...groups.values()] }
 }
 
-export function weeklyAverageAnswer(context: AssistantContext): ReviewAnswer | undefined {
+export function weeklyAverageAnswer(context: AssistantContext, question = ''): ReviewAnswer | undefined {
   const summary = context.weeklyAverage
   if (!summary) return undefined
   const { metric, groups } = summary
@@ -155,6 +158,10 @@ export function weeklyAverageAnswer(context: AssistantContext): ReviewAnswer | u
         if (metric === 'netUsd') return fmtMoney(value, 'USD')
         if (metric === 'commission' || metric === 'riskUsd') return fmtMoney(value, 'USD').replace(/^\+/, '')
         if (!unit) return formatPositionQuantity(value)
+        if (unit === 'ticks' && /pips?\b/i.test(question) && !/trading\s*view|ticks?\b/i.test(question)) {
+          const pips = ticksToStopPips(label, value)
+          if (pips !== null) return `${pips.toLocaleString('en-US', { maximumFractionDigits: 8 })} pips`
+        }
         return `${value.toLocaleString('en-US', { maximumFractionDigits: /报价(?:价差|点)$/.test(unit) && value >= 1 ? 2 : 8 })} ${unit}`
       }
       const basis = metric === 'stop' ? '按券商标记的止损平仓与开仓成交价之差计算，每笔等权。'

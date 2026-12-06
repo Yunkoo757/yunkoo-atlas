@@ -1,9 +1,10 @@
 import { fmtMoney, fmtPrice, fmtR } from '@/lib/format'
+import { distanceInPips } from '@/lib/stopDistance'
 import type { AssistantContext } from './conversationEvidence'
 import type { AssistantQuestionPlan } from './assistantQuestion'
 import { REVIEW_GAP_LABELS, type ReviewAnswer, type ReviewAnswerFact, type ReviewEvidenceItem } from './contracts'
 import { DRAFT_REQUEST, stopLineDraft } from './stopLinePolicy'
-import { plannedStopDistance } from './priceEvidence'
+import { plannedStopDistance, tradingViewStopEvidence } from './priceEvidence'
 import { formatPositionQuantity } from './positionEvidence'
 import { hasRequestedStop, type StopRegistrationField } from './stopRegistration'
 import { weeklyAverageAnswer } from './weeklyAverage'
@@ -39,6 +40,7 @@ function priceOrUnknown(value: number | null | undefined) {
 
 function stopAnswer(record: ReviewEvidenceItem, question: string): ReviewAnswer {
   const p = record.prices
+  const ticks = p && !/pips?\b/i.test(question) ? tradingViewStopEvidence(record.symbol, p, record.side) : null
   if (/计划|初始|预设/.test(question)) {
     if (p?.stopNeedsReview) return one('止损字段待核对', `${record.displayRef} 请对照开仓原订单核对止损登记。`, [record.ref])
     const stop = p?.initialStop ?? p?.recordedStop
@@ -54,7 +56,8 @@ function stopAnswer(record: ReviewEvidenceItem, question: string): ReviewAnswer 
       fact(p.initialStop == null ? '记录止损价' : '初始止损价', fmtPrice(stop)),
       p.quoteStopPoints?.planned == null ? fact('价格距离', fmtPrice(distance))
         : fact('初始止损点数', `${p.quoteStopPoints.planned} 点`),
-      ...(p.plannedStopPips == null ? [] : [fact('初始止损点数', `${p.plannedStopPips} pips`)]),
+      ...(ticks?.planned != null ? [fact('计划止损距离', `${ticks.planned} ticks`)]
+        : p.plannedStopPips == null ? [] : [fact('初始止损点数', `${p.plannedStopPips} pips`)]),
     ])
   }
   if (p?.actualStopDistance == null) return one('实际止损价差待核对',
@@ -64,8 +67,43 @@ function stopAnswer(record: ReviewEvidenceItem, question: string): ReviewAnswer 
     fact('止损成交价', priceOrUnknown(p.brokerStopExit)),
     p.quoteStopPoints?.actual == null ? fact('实际价差', fmtPrice(p.actualStopDistance))
       : fact('实际止损点数', `${p.quoteStopPoints.actual} 点`),
-    ...(p.actualStopPips === null ? [] : [fact('标准外汇点', `${p.actualStopPips} pips`)]),
+    ...(ticks?.actual != null ? [fact('实际止损距离', `${ticks.actual} ticks`)]
+      : p.actualStopPips === null ? [] : [fact('标准外汇点', `${p.actualStopPips} pips`)]),
   ])
+}
+
+export function answerTradingViewStopDistance(context: AssistantContext, plan: AssistantQuestionPlan): ReviewAnswer | undefined {
+  const question = plan.question.normalize('NFKC')
+  const comparison = (/trading\s*view|ticks?\b/i.test(question) && /止损|价差|pips?\b|ticks?\b/i.test(question)) ||
+    /(?:为什么|为啥|为何|怎么).{0,80}\d+(?:\.\d+)?\s*pips?\b/i.test(question)
+  const singleStop = /止损.{0,8}(?:多少|几(?:个)?点|点数|距离)|(?:多少|几(?:个)?).{0,5}(?:止损|pips?)/i.test(question)
+  if ((!comparison && (!singleStop || /pips?\b/i.test(question) || /为什么|为何|合适|建议|怎么看|怎么设/.test(question))) ||
+    (plan.topic.kind !== 'general' && plan.topic.kind !== 'stop-registration')) return undefined
+  const rows = plan.refs.length ? context.records.filter(row => plan.refs.includes(row.displayRef.toUpperCase()))
+    : context.summary.type.startsWith('single-') ? context.records : []
+  if (rows.length !== 1 || plan.refs.length > 1) return undefined
+  const [row] = rows
+  const prices = row.prices
+  if (!prices) return undefined
+  const ticks = tradingViewStopEvidence(row.symbol, prices, row.side)
+  if (!ticks) return undefined
+  if (!comparison && plan.topic.kind === 'general') return stopAnswer(row, question)
+  const stop = prices.initialStop ?? prices.recordedStop
+  const distance = plannedStopDistance(prices, row.side)
+  const equivalentPips = distanceInPips(row.symbol, distance)
+  return one(`${row.displayRef} · TradingView 止损距离`,
+    `这份 ${row.symbol} 报价每变动 ${ticks.tickSize} 为 1 tick。TradingView 仓位工具按 tick 计数。`, [row.ref], [
+      ...(prices.recordedEntry == null ? [] : [fact('登记入场价', fmtPrice(prices.recordedEntry))]),
+      ...(stop == null ? [] : [fact('登记止损价', fmtPrice(stop))]),
+      ...(ticks.planned != null && distance != null ? [fact('计划止损距离', `${ticks.planned} ticks`), fact('计划止损价差', fmtPrice(distance))]
+        : prices.stopNeedsReview ? [fact('计划止损距离', '价格与登记有冲突，待核对')]
+          : ticks.registered != null ? [fact('登记止损距离', `${ticks.registered} ticks`)] : [fact('计划止损距离', '缺少可核对价格')]),
+      ...(comparison && equivalentPips != null ? [fact('同一计划价差的标准外汇点', `${equivalentPips} pips`)] : []),
+      ...(ticks.actual != null && prices.brokerEntry != null && prices.brokerEntry !== prices.recordedEntry
+        ? [fact('开仓成交价', fmtPrice(prices.brokerEntry))] : []),
+      ...(ticks.actual != null && prices.brokerStopExit != null ? [fact('止损成交价', fmtPrice(prices.brokerStopExit)),
+        fact('实际止损成交距离', `${ticks.actual} ticks`)] : []),
+    ])
 }
 
 function recordFacts(record: ReviewEvidenceItem, question: string) {
@@ -96,11 +134,17 @@ function stopRegistrationAnswer(context: AssistantContext, field: StopRegistrati
     if (!prices) return one('止损登记待核对', '这条记录没有可核对的止损字段。', [row.ref])
     if (prices.stopNeedsReview) return one('止损字段待核对', `${row.displayRef} 请对照开仓原订单核对止损登记。`, [row.ref])
     const quote = prices.quoteStopPoints
+    const ticks = tradingViewStopEvidence(row.symbol, prices, row.side)
     if (field === 'pips' && quote) return one(`${row.displayRef} 的止损点数登记`, 'BTC 报价每变动 1 为 1 点。', [row.ref], [
       fact('登记止损点数', quote.registered == null ? '未登记' : `${quote.registered} 点`),
       ...(quote.planned == null ? [] : [fact('初始止损距离', `${quote.planned} 点`)]),
       ...(quote.actual == null ? [] : [fact('实际止损成交距离', `${quote.actual} 点`)]),
       ...(prices.registeredStopPips == null ? [] : [fact('旧点数登记', `${prices.registeredStopPips} pips`)]),
+    ])
+    if (field === 'pips' && ticks) return one(`${row.displayRef} 的止损距离登记`, '按 TradingView 的最小报价变动折算。', [row.ref], [
+      fact('登记止损距离', ticks.registered == null ? '未登记' : `${ticks.registered} ticks`),
+      ...(ticks.planned == null ? [] : [fact('计划止损距离', `${ticks.planned} ticks`)]),
+      ...(ticks.actual == null ? [] : [fact('实际止损成交距离', `${ticks.actual} ticks`)]),
     ])
     if (field === 'pips') return one(`${row.displayRef} 的止损点数登记`, '按日志的点数栏核对。', [row.ref], [
       fact('登记止损点数', prices.registeredStopPips == null ? '未登记' : `${prices.registeredStopPips} pips`),
@@ -167,7 +211,7 @@ export function answerAssistantQuestion(context: AssistantContext, plan: Assista
     context.summary.type === 'workbench' && context.summary.kind === 'cases') {
     return one('当前范围是案例库', '案例可逐笔查看原交易证据。要统计成交表现，可以切到交易日志或周复盘。')
   }
-  if (topic.kind === 'average') return canThink && analyticalOverMetric.test(plan.question) ? undefined : weeklyAverageAnswer(context)
+  if (topic.kind === 'average') return canThink && analyticalOverMetric.test(plan.question) ? undefined : weeklyAverageAnswer(context, plan.question)
   if (topic.kind === 'performance' && context.performance) {
     return canThink && analyticalOverMetric.test(plan.question) ? undefined : performanceAnswer(context)
   }

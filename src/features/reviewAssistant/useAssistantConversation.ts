@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getJournalBridge } from '@/storage/runtime'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
+import { useStore } from '@/store/useStore'
 import {
   REVIEW_HISTORY_LIMIT, type ReviewActionDraft, type ReviewAnswer, type ReviewQuestion,
 } from './contracts'
-import type { AssistantContext, AssistantScope } from './conversationEvidence'
+import { assistantScopeKey, type AssistantContext, type AssistantScope } from './conversationEvidence'
 import type { ReadinessFilter } from './weeklyReviewQuestion'
 import type { AssistantQuestionPlan } from './assistantQuestion'
 import type { AutofillReceipt } from './verifiedAutofill'
@@ -18,6 +19,7 @@ import { filterModelFinancialClaims } from './verifiedAgentFacts'
 import type { ToolExecutionEnv } from './assistantTools'
 import type { AgentExecutionMode, AgentThinkingMode, RichReviewAnswer } from './agentContracts'
 import type { AgentExecutionReceipt } from './agentActionPlan'
+import { runSystemReview, systemReviewAnswer, type SystemReviewRequest } from './systemReview'
 
 export interface AssistantTurn {
   id: string
@@ -78,6 +80,7 @@ interface QuestionAttempt {
   playbook?: string
   thinkingMode?: AgentThinkingMode
   executionMode?: AgentExecutionMode
+  systemReview?: SystemReviewRequest
 }
 
 export type RequestStatus =
@@ -306,6 +309,8 @@ export function useAssistantConversation(options: {
     if (!api || active.current || cancellingForReset.current) return
     active.current = attempt
     mark(attempt.scopeKey, { kind: 'waiting', attempt, streamPhase: 'connecting', streamText: '' })
+    const session = useStore.getState().librarySession
+    const isCurrent = () => active.current === attempt && useStore.getState().librarySession === session
     try {
       let answer: ReviewAnswer
       let finalContext = attempt.context
@@ -322,7 +327,23 @@ export function useAssistantConversation(options: {
       }
 
       const manualReview = requestedManualReview(attempt.plan)
-      if (manualReview) {
+      if (attempt.systemReview) {
+        const review = attempt.systemReview
+        const loaded = await api.readSystemRules?.(review.versionId)
+        if (loaded && !loaded.ok) throw new Error(loaded.error)
+        if (!loaded?.value) {
+          answer = systemReviewAnswer('选择交易系统手册', review.versionId ? '本次核对的手册版本无法读取。' : '首次使用请导入您的 Markdown 手册。',
+            { recordId: review.trade?.id, openSettings: true })
+        } else {
+          review.versionId = loaded.value.id
+          answer = await runSystemReview(attempt.request.id, review, loaded.value, async step => {
+            if (!api.agentStep) throw new Error('当前客户端无法连接核对模型。')
+            const reply = await api.agentStep(step)
+            if (!reply.ok) throw new Error(reply.error)
+            return reply.value
+          }, isCurrent)
+        }
+      } else if (manualReview) {
         const review = buildManualReviewAnswer(attempt.context, agentEnvRef.current.trades, manualReview)
         answer = review.answer
         finalContext = review.context
@@ -376,7 +397,7 @@ export function useAssistantConversation(options: {
         answer = await askWithoutTools()
       }
 
-      if (active.current !== attempt) return
+      if (!isCurrent()) return
       appendOrReplace(attempt.scopeKey, {
         id: attempt.request.id,
         question: attempt.question,
@@ -392,7 +413,7 @@ export function useAssistantConversation(options: {
         setUnreadScopes(previous => new Set(previous).add(attempt.scopeKey))
       }
     } catch (error) {
-      if (active.current !== attempt) return
+      if (!isCurrent()) return
       mark(attempt.scopeKey, { kind: 'error', attempt, message: userFacingErrorMessage(error, '本次提问失败，请重试。') })
     } finally {
       if (active.current === attempt) active.current = null
@@ -414,6 +435,7 @@ export function useAssistantConversation(options: {
       playbook?: string
       thinkingMode?: AgentThinkingMode
       executionMode?: AgentExecutionMode
+      systemReview?: SystemReviewRequest
     },
   ) => {
     const question = (submitOptions.questionText ?? conversation.input).trim()
@@ -429,9 +451,12 @@ export function useAssistantConversation(options: {
       history: conversation.turns.slice(-REVIEW_HISTORY_LIMIT)
         .map(turn => ({ question: turn.question, answer: joinAnswer(turn.answer) })),
     }
-    update({ input: '', followUpRef: plan.followUpRef, scope, scopeLabel, updatedAt: Date.now() })
+    const targetScope = submitOptions.systemReview ? plan.scope : scope
+    const targetKey = submitOptions.systemReview ? assistantScopeKey(targetScope) : scopeKey
+    const targetLabel = submitOptions.systemReview?.trade?.ref ?? scopeLabel
+    update({ input: '', followUpRef: plan.followUpRef, scope: targetScope, scopeLabel: targetLabel, updatedAt: Date.now() }, targetKey)
     if (response) {
-      appendOrReplace(scopeKey, {
+      appendOrReplace(targetKey, {
         id: request.id,
         question,
         answer: response,
@@ -442,12 +467,12 @@ export function useAssistantConversation(options: {
         readinessFilter: submitOptions.readinessFilter,
         autofill: submitOptions.autofill,
         pendingAutofill: submitOptions.pendingAutofill,
-      }, undefined, scope, scopeLabel)
-      mark(scopeKey, undefined)
+      }, undefined, targetScope, targetLabel)
+      mark(targetKey, undefined)
     } else {
       void run({
-        scopeKey,
-        scopeLabel,
+        scopeKey: targetKey,
+        scopeLabel: targetLabel,
         context,
         request,
         plan,
@@ -459,6 +484,7 @@ export function useAssistantConversation(options: {
         playbook: submitOptions.playbook,
         thinkingMode: submitOptions.thinkingMode ?? thinkingMode,
         executionMode: submitOptions.executionMode ?? executionMode,
+        systemReview: submitOptions.systemReview,
       })
     }
   }

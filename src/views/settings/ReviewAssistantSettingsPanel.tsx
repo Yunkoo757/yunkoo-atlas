@@ -22,6 +22,7 @@ import {
   type DiagnosisPromptId, type ReviewAssistantPrompts,
 } from '@/features/reviewAssistant/diagnosisPrompts'
 import { getJournalBridge } from '@/storage/runtime'
+import { SystemRulesSettings } from './SystemRulesSettings'
 import './ReviewAssistantSettingsPanel.css'
 
 const LAUNCHER_POSITIONS: ReadonlyArray<{ value: AssistantLauncherPosition; label: string }> = [
@@ -231,6 +232,7 @@ export function ReviewAssistantSettingsPanel() {
           </div>
         </form>
       )}
+      {api?.readSystemRules && <SystemRulesSettings />}
       {api && settings && api.savePlaybook && (
         <TraderPlaybookCard initial={settings.playbook ?? ''} save={api.savePlaybook} />
       )}
@@ -385,7 +387,7 @@ function TraderPlaybookCard({ initial, save }: {
 
   return (
     <form ref={form} className="settings-card assistant-settings" onSubmit={event => { event.preventDefault(); void apply() }}>
-      <h2>交易系统手册（Playbook 长期记忆）</h2>
+      <h2>复盘偏好（Playbook）</h2>
       <label>
         核心规则、入场条件与纪律禁区
         <textarea rows={6} value={text} maxLength={PLAYBOOK_LIMIT} disabled={busy}

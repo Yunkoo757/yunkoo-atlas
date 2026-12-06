@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import type { Trade } from '@/data/trades'
 import type { AssistantContext } from './conversationEvidence'
-import { answerAssistantQuestion, STOP_LINE_REVIEW_QUESTION } from './groundedAnswers'
+import { answerAssistantQuestion, answerTradingViewStopDistance, STOP_LINE_REVIEW_QUESTION } from './groundedAnswers'
 import { planAssistantQuestion } from './assistantQuestion'
 import { stopLineDraft } from './stopLinePolicy'
 
@@ -41,7 +41,7 @@ function answerGroundedQuestion(context: AssistantContext, question: string, ope
 export function testAnswersFactsWithTradeEvidenceAndLeavesInterpretationToModel() {
   const answer = answerGroundedQuestion(context, 'TRD-368 实际止损多少点？')
   assert.deepEqual(answer?.blocks[0]?.evidence, ['E1'])
-  assert.deepEqual(answer?.blocks[0]?.facts?.map(fact => fact.value), ['1.08568', '1.08603', '0.00035', '3.5 pips'])
+  assert.deepEqual(answer?.blocks[0]?.facts?.map(fact => fact.value), ['1.08568', '1.08603', '0.00035', '35 ticks'])
   assert.match(answerGroundedQuestion(context, '刚才这笔重进间隔多久？', 'TRD-368')?.blocks[0]?.text ?? '', /1 分 38 秒/)
   assert.equal(answerGroundedQuestion(context, 'TRD-368 的止损为什么这么近？'), undefined)
   const wrongDirection = { ...context, records: context.records.map(row => ({
@@ -49,6 +49,20 @@ export function testAnswersFactsWithTradeEvidenceAndLeavesInterpretationToModel(
   })) }
   assert.equal(answerGroundedQuestion(wrongDirection, 'TRD-368 计划止损多少点？')?.blocks[0]?.title,
     '计划止损方向待核对')
+}
+
+export function testTradingViewComparisonSeparatesRegisteredStopFromFill() {
+  const single = { ...context, summary: { type: 'single-trade' }, records: [{ ...context.records[0], prices: {
+    recordedEntry: 1.08633, initialStop: null, recordedStop: 1.08653,
+    registeredStopPips: 2, brokerStopExit: 1.08655, actualStopDistance: 0.00022, actualStopPips: 2.2,
+  } }] } as AssistantContext
+  const currentWeek = { weekStart: '2026-11-30', stageId: 'stage', librarySession: 1 }
+  const plan = planAssistantQuestion({ question: '我tradingview显示的都是20pips', currentWeek,
+    scope: { kind: 'record', tradeId: '368', librarySession: 1 }, symbolCatalog: ['EURUSD'],
+    symbolsFor: () => ['EURUSD'], findRecord: () => undefined })
+  const block = answerTradingViewStopDistance(single, plan)?.blocks[0]
+  assert.deepEqual(block?.facts?.map(fact => fact.value), ['1.08633', '1.08653', '20 ticks', '0.0002', '2 pips', '1.08655', '22 ticks'])
+  assert.deepEqual(block?.evidence, ['E1'])
 }
 
 export function testNavigationQuestionReadsTheRegisteredStrategyLocally() {

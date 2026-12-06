@@ -50,6 +50,7 @@ export interface AgentStepRequest {
   tools?: AgentToolDef[]
   maxTokens?: number
   thinkingMode?: AgentThinkingMode
+  expectedEndpoint?: { name: string; baseUrl: string }
 }
 
 export interface AgentStepResponse {

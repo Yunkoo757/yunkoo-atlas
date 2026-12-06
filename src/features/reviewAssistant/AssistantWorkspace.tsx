@@ -53,13 +53,13 @@ import { localWeeklyEvidence } from './weeklyEvidence'
 import { previewReviewAction, type ReviewActionPreview } from './commitReviewAction'
 import { assistantNavigationRequestName, directAssistantNavigation } from './assistantNavigation'
 import { isReadOnlyAssistantRequest, planMissingReviewTag, planNamedAssistantOperation } from './assistantBatchIntent'
-import { buildManualReviewAnswer, requestedManualReview, requestsSeparateOperation } from './manualReviewEvidence'
+import { buildManualReviewAnswer, requestedManualReview, requestsAtlasOperation, requestsSeparateOperation } from './manualReviewEvidence'
 import {
   DIAGNOSIS_EXCERPT_LIMIT, REVIEW_ACTION_LIMIT, REVIEW_ASSISTANT_SETTINGS_PATH, REVIEW_QUESTION_LIMIT,
   type ReviewAssistantSettings,
 } from './contracts'
 import {
-  inferVisionSupport, type AgentExecutionMode, type AgentThinkingMode,
+  DEFAULT_AI_BASE_URL, inferVisionSupport, type AgentExecutionMode, type AgentThinkingMode,
   type RichReviewAnswer,
 } from './agentContracts'
 import {
@@ -69,7 +69,7 @@ import { assistantScopeKey, buildAssistantContext, type AssistantScope } from '.
 import { resolveAssistantTarget, WEEKLY_EVIDENCE_QUESTION } from './reviewTarget'
 import { assistantPageScope } from './pageScope'
 import { useAssistantConversation, type AssistantTurn } from './useAssistantConversation'
-import { answerAssistantQuestion, STOP_LINE_REVIEW_QUESTION } from './groundedAnswers'
+import { answerAssistantQuestion, answerTradingViewStopDistance, STOP_LINE_REVIEW_QUESTION } from './groundedAnswers'
 import { planAssistantQuestion } from './assistantQuestion'
 import { WEEKLY_DIAGNOSIS_QUESTION, WEEKLY_READINESS_QUESTION } from './weeklyReviewQuestion'
 import {
@@ -78,18 +78,26 @@ import {
   type AssistantAgentPref, type AssistantLayoutPref,
 } from './conversationStorage'
 import { extractTradeAssetIds, loadTradeVisionImages } from './tradeImageEvidence'
+import { isSystemReviewQuestion, requestedSystemNavigation, SYSTEM_IMAGE_CONSENT } from './systemReview'
 import { useVoiceDictation } from './useVoiceDictation'
 
 const SETTINGS_RELATED_ERROR = /密钥|余额|模型|设置|地址/
 const ASSISTANT_DOCK_MEDIA = '(min-width: 1320px)'
 
-export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, onConsumePendingPrompt }: {
+interface WorkspaceProps {
   visible: boolean
   onClose(): void
   onPhase(phase: AssistantPhase): void
   pendingPrompt?: string | null
   onConsumePendingPrompt?(): void
-}) {
+}
+
+export function AssistantWorkspace(props: WorkspaceProps) {
+  const librarySession = useStore(state => state.librarySession)
+  return <LibraryAssistantWorkspace key={librarySession} {...props} />
+}
+
+function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, onConsumePendingPrompt }: WorkspaceProps) {
   const { currentTradingDayKey, tradingDayStartHour } = useBusinessDateAnchor()
   const location = useLocation()
   const navigate = useNavigate()
@@ -408,6 +416,41 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     setPreviewError('')
     setSendError('')
     setAutofillError('')
+    const lastReview = conversation.turns.at(-1)?.answer.systemReview
+    const sameRecord = currentTrade && lastReview?.recordId === currentTrade.id
+    const consent = Boolean(sameRecord && lastReview?.confirmImages && rawQuestion === SYSTEM_IMAGE_CONSENT)
+    const supplement = sameRecord && lastReview?.needsEvidence && !requestsAtlasOperation(rawQuestion)
+      ? /^补充[：:]\s*(\S[\s\S]*)$/u.exec(rawQuestion)?.[1] ?? (/^(?:图上|截图|报价源|[1-9]\d?[MH]图|当时|挂单时|入场时|是[\s，,：:]|没有|还没有)/i.test(rawQuestion) ? rawQuestion : undefined)
+      : undefined
+    const recheck = sameRecord && lastReview?.needsEvidence && rawQuestion === '重新核对这笔'
+    const lookup = requestedSystemNavigation(rawQuestion)
+    if (isSystemReviewQuestion(rawQuestion) || lookup || consent || recheck || supplement) {
+      const targetScope = lookup ? scope : pageScope
+      const plan = planAssistantQuestion({
+        question: lookup ? rawQuestion : '按我的交易系统核对这笔', scope: targetScope, currentWeek: week,
+        symbolCatalog, symbolsFor, strategies, currentRecordSymbol: currentTrade?.symbol,
+        findRecord: () => undefined,
+      })
+      const requestContext = buildAssistantContext(targetScope, trades, currentTradingDayKey, tradingDayStartHour,
+        currency, strategyNames, '', plan)
+      if (!requestContext) return
+      if (!lookup && override) setOverride(null)
+      if (consent) update({ includeImages: true })
+      submit(plan, requestContext, undefined, {
+        questionText: rawQuestion,
+        systemReview: {
+          trade: lookup ? undefined : currentTrade,
+          question: consent || supplement || recheck ? plan.question : rawQuestion,
+          lookup,
+          followUp: supplement,
+          versionId: consent || supplement || recheck ? lastReview?.versionId : undefined,
+          seeImages: consent || (targetScope.kind === 'record' && scope.kind === 'record' && targetScope.tradeId === scope.tradeId && conversation.includeImages),
+          supportsVision: visionSupported,
+          model: settings?.configured ? { name: settings.model, baseUrl: settings.baseUrl ?? DEFAULT_AI_BASE_URL } : undefined,
+        },
+      })
+      return
+    }
     const groupStop = /这几(?:笔|条)|勾选/.test(rawQuestion) && /止损/.test(rawQuestion)
     const isSelectedStop = groupStop && !/(?:TRD|CAS|BKT|BT)-\d+/i.test(rawQuestion)
     const visibleForStop = isSelectedStop && scope.kind === 'workbench' && scope.visibleIds
@@ -499,11 +542,13 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const readOnly = isReadOnlyAssistantRequest(normalized)
     const hasExactPerformance = topic.kind === 'performance' || topic.kind === 'average'
     const useLocalEngine = readOnly || stopRepair || !canThinkNow || Boolean(sendOptions?.forceLocal)
-    const local = isPreset && !canThinkNow
+    const tradingViewStop = !compound && !requestsAtlasOperation(rawQuestion)
+      ? answerTradingViewStopDistance(requestContext, plan) : undefined
+    const local = tradingViewStop ?? (isPreset && !canThinkNow
       ? localWeeklyEvidence(requestContext, effectiveScope, agentEnv)
       : (useLocalEngine || hasExactPerformance) && !compound
         ? answerAssistantQuestion(requestContext, plan, canThinkNow && !stopRepair && !readOnly)
-        : undefined
+        : undefined)
     if (!local && !canThinkNow) {
       setSendError(settingsError || '连接 AI 模型后可以自由对话、看图或让 Agent 执行批量操作。')
       return
@@ -589,7 +634,7 @@ export function AssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     }
   }, [
     conversation.input, conversation.turns, conversation.followUpRef, conversation.includeImages,
-    waiting, resetting, context, scope, week, symbolCatalog, symbolsFor, strategies, scopeTrade, scopeTradeImageCount,
+    waiting, resetting, context, scope, pageScope, currentTrade, override, week, symbolCatalog, symbolsFor, strategies, scopeTrade, scopeTradeImageCount,
     visionSupported, latestNoteRaw, trades, effectiveExcerpt, currentTradingDayKey, tradingDayStartHour, currency,
     strategyNames, api, settings, settingsError, activeKey, sessionId, orderHistory, submit, voice, quickNotes, backtestProjects, weeklyReviews,
     agentPref.thinkingMode, agentPref.executionMode, agentEnv, navigate, onClose, update, selectedWeek, refreshSettings, selectedVisibleIds,

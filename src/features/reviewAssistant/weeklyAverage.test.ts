@@ -46,7 +46,10 @@ export function testDifferentQuoteInstrumentsAndPlannedRiskAreNeverMixed() {
   const btc = trade('TRD-1', 60842.39, 61053.08, '止损')
   const eur = trade('TRD-2', 1.08568, 1.08603, '止损', 'EURUSD', 'EURUSD')
   const actual = summarizeWeeklyAverage([btc, eur], 'stop', [], new Set())
-  assert.deepEqual(actual.groups.map(group => group.unit), ['USD 报价点', 'pips'])
+  assert.deepEqual(actual.groups.map(group => group.unit), ['USD 报价点', 'ticks'])
+  const weekly = { weeklyAverage: actual, records: [] } as unknown as AssistantContext
+  assert.match(weeklyAverageAnswer(weekly)?.blocks[1]?.text ?? '', /35 ticks/)
+  assert.match(weeklyAverageAnswer(weekly, '平均实际止损多少 pips')?.blocks[1]?.text ?? '', /3\.5 pips/)
   const bad = { ...btc, initialStopLoss: 805 } as Trade
   const good = { ...eur, initialStopLoss: 1.0861 } as Trade
   const planned = summarizeWeeklyAverage([bad, good], 'plannedStop', [], new Set())

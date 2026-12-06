@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import type { Trade } from '@/data/trades'
-import { plannedStopDistance, tradePriceEvidence } from './priceEvidence'
+import { stopPipsToTicks, ticksToStopPips } from '@/lib/stopDistance'
+import { plannedStopDistance, tradePriceEvidence, tradingViewStopEvidence } from './priceEvidence'
 
 export function testActualStopUsesBrokerExecutionAndStandardFxPips() {
   const trade = {
@@ -24,6 +25,19 @@ export function testActualStopUsesBrokerExecutionAndStandardFxPips() {
   assert.equal(tradePriceEvidence(cfd).actualStopPips, null)
   const unverified = { ...trade, settlement: undefined }
   assert.equal(tradePriceEvidence(unverified).actualStopDistance, null)
+}
+
+export function testTradingViewTickCountUsesKnownQuoteAndLeavesStoredPipsIntact() {
+  const trade = { symbol: 'EURUSD', side: 'short', entry: 1.08633, stopLoss: 1.08653, stopLossPips: 2 } as Trade
+  assert.equal(stopPipsToTicks('FOREXCOM:EURUSD', 2), 20)
+  assert.equal(ticksToStopPips('EURUSD', 20), 2)
+  assert.equal(ticksToStopPips('OANDA:EUR_USD', 22), 2.2)
+  assert.equal(stopPipsToTicks('UNKNOWN:EURUSD', 2), null)
+  assert.equal(stopPipsToTicks('BTCUSD', 2), null)
+  assert.deepEqual(tradingViewStopEvidence(trade.symbol, tradePriceEvidence(trade), trade.side), {
+    tickSize: 0.00001, registered: 20, planned: 20, actual: null,
+  })
+  assert.equal(trade.stopLossPips, 2)
 }
 
 export function testConflictingPricesNeverBecomePlannedPoints() {

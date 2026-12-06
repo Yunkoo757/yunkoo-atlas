@@ -110,7 +110,7 @@ import { resolveTradeTruth } from '@/lib/tradeTruth'
 import { tradeMetricTone } from '@/lib/tradeRowPresentation'
 import { transitionTradeStatus } from '@/lib/tradeTransition'
 import { prepareTradeResultEdit, type TradeResultEdit } from '@/lib/tradeResult'
-import { stopDistanceField } from '@/lib/stopDistance'
+import { stopDistanceField, stopPipsToTicks, ticksToStopPips, tradingViewTickSize } from '@/lib/stopDistance'
 import { completeTradeReview } from '@/lib/completeTradeReview'
 import { evaluateReviewCompletion } from '@/lib/reviewCompletion'
 import { addDaysToCurrentTradingDay } from '@/lib/periods'
@@ -895,7 +895,9 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
   )
 
   const stopPointField = stopDistanceField(trade.settlement?.symbol ?? trade.symbol)
-  const stopPointUnit = stopPointField === 'stopLossPoints' ? '点' : 'pips'
+  const useStopTicks = stopPointField === 'stopLossPips' && tradingViewTickSize(trade.symbol) !== null
+  const stopPointUnit = useStopTicks ? 'ticks' : stopPointField === 'stopLossPoints' ? '点' : 'pips'
+  const registeredStopDistance = trade[stopPointField] ?? null
 
   return (
     <>
@@ -1436,8 +1438,8 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
               })}
             />
             <EditableDataRow
-              label="止损点数"
-              value={trade[stopPointField] ?? null}
+              label={useStopTicks ? '止损（ticks）' : '止损点数'}
+              value={useStopTicks ? stopPipsToTicks(trade.symbol, registeredStopDistance) : registeredStopDistance}
               format={(v) => (v == null ? '—' : `${v} ${stopPointUnit}`)}
               inputType="number"
               step="any"
@@ -1447,7 +1449,8 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
                   toast('请输入大于或等于 0 的止损点数', { tone: 'warning' })
                   return
                 }
-                updateTradeData(trade.id, { [stopPointField]: v })
+                const distance = useStopTicks && v != null ? ticksToStopPips(trade.symbol, v) : v
+                updateTradeData(trade.id, { [stopPointField]: distance })
               }}
             />
             {stopPointField === 'stopLossPoints' && trade.stopLossPips != null &&

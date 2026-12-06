@@ -25,7 +25,8 @@ import { assistantLinksForAnswer, legacyAssistantReference, type AssistantNaviga
 import { AssistantMarkdown, AssistantTable, renderAssistantInline, type AssistantInlineText } from './AssistantMarkdownView'
 import { isReadOnlyAssistantRequest } from './assistantBatchIntent'
 import { filterFinancialText } from './verifiedAgentFacts'
-import type { ReviewAnswerBlock } from './contracts'
+import { REVIEW_ASSISTANT_SETTINGS_PATH, type ReviewAnswerBlock } from './contracts'
+import { SystemReviewSources } from './SystemReviewSources'
 
 type ReferenceLink = (target: Trade) => Pick<LinkProps, 'to' | 'state' | 'onClick'>
 type InternalLink = (href: string) => Pick<LinkProps, 'to' | 'onClick'>
@@ -217,6 +218,7 @@ export function AssistantThread({
       const refs = [...new Set(turn.answer.blocks.flatMap(block => block.evidence))]
       const { topic, scope, refs: requested } = turn.plan
       const reviewRecord = turn.answer.reviewRecord
+      const systemReview = turn.answer.systemReview
       const reviewOriginal = reviewRecord && turn.context.tradesByAlias[reviewRecord.original]
       const reviewTitle = reviewRecord?.state === 'supplement' ? '证据补充' : reviewRecord ? '待补复盘正文' : undefined
       const actions = scope.kind === 'week' ? turn.answer.actions : []
@@ -257,13 +259,13 @@ export function AssistantThread({
         ) : <>
           {turn.autofill && <AssistantAutofillReceipt receipt={turn.autofill} />}
           <section className="assistant-answer"
-            aria-label={reviewTitle ?? (turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答')}>
+            aria-label={systemReview ? '交易系统核对' : reviewTitle ?? (turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答')}>
             <div className="assistant-answer-reading">
               <header className="assistant-answer-header">
-                <h3>{reviewTitle ?? (turn.source === 'atlas' ? '核对结果' : '回答')}</h3>
+                <h3>{systemReview ? '交易系统核对' : reviewTitle ?? (turn.source === 'atlas' ? '核对结果' : '回答')}</h3>
                 <div className="assistant-answer-meta-bar">
                   <p className="assistant-answer-source">
-                    <span>{turn.source === 'atlas' ? 'Atlas 核算'
+                    <span>{systemReview ? (systemReview.versionLabel ?? '单笔只读') : turn.source === 'atlas' ? 'Atlas 核算'
                       : rich?.actionPlan || rich?.toolSteps?.length ? 'Atlas Agent'
                         : turn.answer.blocks.some(block => block.verified) ? 'Atlas 证据 · AI' : 'AI 诊断'}</span>
                     {rich?.attachedImageCount ? (
@@ -272,7 +274,7 @@ export function AssistantThread({
                     {turn.scopeHint && <span>{turn.scopeHint}</span>}
                   </p>
                   <div className="assistant-answer-tools">
-                    {!reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' &&
+                    {!systemReview && !reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' &&
                       !(topic.kind === 'repair' && topic.intent.field === 'initialStop') && turn.source === 'atlas' && canAskAi && !waitingStatus && (
                       <IconButton size="sm" label="改用 AI Agent 处理此问题" tooltip="改用 AI 处理"
                         onClick={() => onPromoteToAi(turn)}>
@@ -284,7 +286,7 @@ export function AssistantThread({
                       onClick={() => copyTurn(turn)}>
                       {copiedId === turn.id ? <Check size={ICON_SM} aria-hidden /> : <Copy size={ICON_SM} aria-hidden />}
                     </IconButton>
-                    {isLast && turn.source === 'deepseek' && !waitingStatus && (
+                    {!systemReview && isLast && turn.source === 'deepseek' && !waitingStatus && (
                       <IconButton size="sm" label="重新生成回答" tooltip="重新生成"
                         onClick={() => onRegenerate(turn)}>
                         <RotateCw size={ICON_SM} aria-hidden />
@@ -374,6 +376,11 @@ export function AssistantThread({
             {!reviewRecord && <References refs={evidence} records={turn.context.tradesByAlias}
               open={expandedEvidence.has(turn.id)} onToggle={open => onToggleEvidence(turn.id, open)}
               onEvidence={openTradeEvidence} />}
+            {systemReview && <SystemReviewSources review={systemReview} />}
+            {systemReview?.openSettings && <Link className="ui-btn ui-btn-sm ui-btn-bordered"
+              {...internalLink(REVIEW_ASSISTANT_SETTINGS_PATH + (systemReview.versionId ? '' : '?section=system-rules'))}>
+              {systemReview.versionId ? '模型设置' : '导入交易系统'}
+            </Link>}
             {(repair || hasActions || showFollowUps) && <footer className="assistant-answer-footer">
               {repair && <div className="assistant-draft-entry">
                 <h4><PencilLine size={ICON_SM} aria-hidden />{repair.rows.length} 条可核对</h4>
