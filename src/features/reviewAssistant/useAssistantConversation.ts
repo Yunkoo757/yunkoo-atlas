@@ -22,6 +22,7 @@ import type { AgentExecutionReceipt } from './agentActionPlan'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
 import { indexSystemRules } from './systemRules'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
+import { assessReviewNote } from './reviewNoteAssessment'
 import { compareCase, compareCaseImages } from './confirmedCase'
 import { planRecordOperations } from './assistantBatchIntent'
 import { runSystemReview, systemReviewAssetIds, systemReviewAnswer, type SystemReviewRequest } from './systemReview'
@@ -351,18 +352,25 @@ export function useAssistantConversation(options: {
         const review = attempt.systemReview
         const loaded = await api.readSystemRules?.(review.versionId)
         if (loaded && !loaded.ok) throw new Error(loaded.error)
-        if (!loaded?.value) {
+        const callModel = async (step: import('./agentContracts').AgentStepRequest) => {
+          if (!isCurrent()) throw new Error('已取消本次核对。')
+          if (!api.agentStep) throw new Error('当前客户端无法连接核对模型。')
+          const reply = await api.agentStep(step)
+          if (!reply.ok) throw new Error(reply.error)
+          return reply.value
+        }
+        if (review.assessNote && review.trade) {
+          const candidate = review.candidate
+          if (candidate) {
+            const memory = await api.listFeedbackMemories?.()
+            if (!memory?.ok || !memory.value.items.some(item => item.active && item.id === candidate.id && item.revision === candidate.revision)) review.candidate = undefined
+          }
+          answer = await assessReviewNote(review, loaded?.value ?? undefined, attempt.request.id, callModel, isCurrent)
+        } else if (!loaded?.value) {
           answer = systemReviewAnswer('选择交易系统手册', review.versionId ? '本次核对的手册版本无法读取。' : '首次使用请导入您的 Markdown 手册。',
             { recordId: review.trade?.id, openSettings: true })
         } else {
           review.versionId = loaded.value.id
-          const callModel = async (step: import('./agentContracts').AgentStepRequest) => {
-            if (!isCurrent()) throw new Error('已取消本次核对。')
-            if (!api.agentStep) throw new Error('当前客户端无法连接核对模型。')
-            const reply = await api.agentStep(step)
-            if (!reply.ok) throw new Error(reply.error)
-            return reply.value
-          }
           answer = await runSystemReview(attempt.request.id, review, loaded.value, callModel, isCurrent)
           const candidate = review.candidate
           if (candidate && review.trade && review.model && !answer.systemReview?.confirmImages && isCurrent()) {

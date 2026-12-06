@@ -266,10 +266,10 @@ export function AssistantThread({
         ) : <>
           {turn.autofill && <AssistantAutofillReceipt receipt={turn.autofill} />}
           <section className="assistant-answer"
-            aria-label={systemReview ? '交易系统核对' : reviewTitle ?? (turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答')}>
+            aria-label={systemReview ? (systemReview.kind === 'noteAssessment' ? '复盘内容核对' : '交易系统核对') : reviewTitle ?? (turn.source === 'atlas' ? 'Atlas 核算' : 'AI 诊断回答')}>
             <div className="assistant-answer-reading">
               <header className="assistant-answer-header">
-                <h3>{systemReview ? '交易系统核对' : reviewTitle ?? (turn.source === 'atlas' ? '核对结果' : '回答')}</h3>
+                <h3>{systemReview ? (systemReview.kind === 'noteAssessment' ? '复盘内容核对' : '交易系统核对') : reviewTitle ?? (turn.source === 'atlas' ? '核对结果' : '回答')}</h3>
                 <div className="assistant-answer-meta-bar">
                   <p className="assistant-answer-source">
                     <span>{systemReview ? (systemReview.versionLabel ?? '单笔只读') : turn.source === 'atlas' ? 'Atlas 核算'

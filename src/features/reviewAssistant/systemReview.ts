@@ -41,6 +41,7 @@ type Evidence = {
 }
 
 export interface SystemReviewDetails {
+  kind?: 'noteAssessment'
   comparison?: import('./confirmedCase').CaseComparison
   reviewQuestion?: string
   recordId?: string
@@ -56,6 +57,8 @@ export interface SystemReviewDetails {
 }
 
 export interface SystemReviewRequest {
+  assessNote?: boolean
+  strategyName?: string
   candidate?: import('./confirmedCase').ConfirmedExample
   trade?: Trade
   question: string

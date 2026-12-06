@@ -78,6 +78,7 @@ import {
   type AssistantAgentPref, type AssistantLayoutPref,
 } from './conversationStorage'
 import { extractTradeAssetIds, loadTradeVisionImages } from './tradeImageEvidence'
+import { asksAboutReviewContent } from './reviewNoteAssessment'
 import { caseImageConsentKey, isSystemReviewQuestion, requestedSystemNavigation, CASE_IMAGE_CONSENT, SYSTEM_IMAGE_CONSENT } from './systemReview'
 import { caseCorrection, draftCase, findSimilarCase } from './confirmedCase'
 import { feedbackDraftFromQuestion, feedbackScopeLabel, selectFeedbackMemory, type FeedbackMemory } from './feedbackMemory'
@@ -434,7 +435,8 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const sentFrom = window.location.hash
     const lastReview = conversation.turns.at(-1)?.answer.systemReview
     const recordScope = pageScope.kind === 'record' && scope.kind === 'record' && pageScope.tradeId === scope.tradeId
-    const correction = currentTrade && recordScope && caseCorrection(rawQuestion, /导航\s*4/.test(strategyNames.get(currentTrade.strategyId) ?? '') ||
+    const judgingNote = recordScope && asksAboutReviewContent(rawQuestion)
+    const correction = !judgingNote && currentTrade && recordScope && caseCorrection(rawQuestion, /导航\s*4/.test(strategyNames.get(currentTrade.strategyId) ?? '') ||
       Boolean(lastReview?.recordId === currentTrade.id && lastReview.rules?.some(rule => rule.navigation === 4)))
     let proposal: ReturnType<typeof draftCase>
     if (correction && currentTrade) {
@@ -447,7 +449,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
         if (!proposal) { setSendError('保存案例需要这笔的原图和可定位的导航 4 条文。请补图或说明需要纠正的结构。'); return }
       } catch { setSendError('无法读取案例规则，请重试。'); return }
     }
-    const draft = proposal?.draft ?? (!requestsAtlasOperation(rawQuestion) && feedbackDraftFromQuestion(rawQuestion, currentTrade ?? scopeTrade, symbolCatalog))
+    const draft = proposal?.draft ?? (!judgingNote && !requestsAtlasOperation(rawQuestion) && feedbackDraftFromQuestion(rawQuestion, currentTrade ?? scopeTrade, symbolCatalog))
     if (draft && api?.changeFeedbackMemory) {
       const plan = planAssistantQuestion({ question: rawQuestion, scope, currentWeek: week, symbolCatalog, symbolsFor, strategies,
         currentRecordSymbol: scopeTrade?.symbol, findRecord: () => undefined })
@@ -470,14 +472,14 @@ ${proposal.rule.text}`, evidence: [], verified: true }
     const caseQuestion = consent || supplement || recheck ? lastReview?.reviewQuestion ?? rawQuestion : rawQuestion
     const singleReview = /^(?:请|帮我)?(?:复盘|核对|检查|分析)(?:一下)?(?:这笔|这单|当前记录)(?:交易|的执行)?[。！？?!]?$/u.test(caseQuestion)
     let memories = feedbackMemory.list?.items
-    if (!memories && currentTrade && recordScope && (singleReview || consent || isSystemReviewQuestion(rawQuestion))) {
+    if (!memories && currentTrade && recordScope && (judgingNote || singleReview || consent || isSystemReviewQuestion(rawQuestion))) {
       const loaded = await api?.listFeedbackMemories?.().catch(() => undefined)
       if (window.location.hash !== sentFrom || useStore.getState().librarySession !== sessionId) return
       if (loaded?.ok) memories = loaded.value.items
     }
     const candidate = !lookup && currentTrade && recordScope ? findSimilarCase(memories ?? [], currentTrade, trades,
       strategyNames.get(currentTrade.strategyId) ?? '', caseQuestion) : undefined
-    if (isSystemReviewQuestion(rawQuestion) || (singleReview && candidate) || lookup || consent || recheck || supplement) {
+    if (judgingNote || isSystemReviewQuestion(rawQuestion) || (singleReview && candidate) || lookup || consent || recheck || supplement) {
       const targetScope = lookup ? scope : pageScope
       const plan = planAssistantQuestion({
         question: lookup ? rawQuestion : '按我的交易系统核对这笔', scope: targetScope, currentWeek: week,
@@ -494,9 +496,11 @@ ${proposal.rule.text}`, evidence: [], verified: true }
         questionText: rawQuestion,
         systemReview: {
           candidate,
+          assessNote: recordScope && asksAboutReviewContent(caseQuestion),
+          strategyName: currentTrade && strategyNames.get(currentTrade.strategyId),
           caseOnly: singleReview,
           compareImages: !!(consent && candidate && currentTrade && lastReview?.caseConsent === caseImageConsentKey(candidate, currentTrade, reviewModel)),
-          trade: lookup ? undefined : currentTrade,
+          trade: lookup ? undefined : currentTrade && recordScope ? { ...currentTrade, note: latestNoteRaw } : currentTrade,
           question: caseQuestion,
           lookup,
           followUp: supplement,
