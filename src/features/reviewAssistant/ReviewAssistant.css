@@ -658,6 +658,20 @@ body:has(.batch-action-bar.is-floating) .review-assistant-layout[data-launcher-p
   line-height: var(--type-row-line-height);
 }
 
+.assistant-feedback-citation {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-row-gap);
+  padding-block: var(--space-row-gap);
+  overflow-wrap: anywhere;
+  font-size: var(--type-row-size);
+  line-height: var(--type-row-line-height);
+}
+
+.assistant-feedback-citation p {
+  margin: 0;
+}
+
 .assistant-record-list,
 .assistant-follow-ups ul {
   list-style: none;

@@ -131,7 +131,9 @@ export function savePersistedConversations(libraryKey: string, items: PersistedC
       storage.removeItem(HISTORY_PREFIX + libraryKey)
       return
     }
-    storage.setItem(HISTORY_PREFIX + libraryKey, JSON.stringify(trimmed))
+    const key = HISTORY_PREFIX + libraryKey
+    const value = JSON.stringify(trimmed)
+    if (storage.getItem(key) !== value) storage.setItem(key, value)
   } catch {
     // 忽略配额溢出等本地存储异常
   }

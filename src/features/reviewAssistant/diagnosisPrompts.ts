@@ -14,3 +14,11 @@ export const DIAGNOSIS_PROMPT_LABELS: Record<DiagnosisPromptId, string> = {
   workbench: '交易日志与案例库诊断',
 }
 export const DIAGNOSIS_PROMPT_IDS = Object.keys(DEFAULT_DIAGNOSIS_PROMPTS) as DiagnosisPromptId[]
+
+export const DIAGNOSIS_PREVIEW_CASES: ReviewAssistantPrompts = {
+  'weekly-trades': '合成样例周内四笔已平仓，三笔保留决策图，一笔缺图。上周行动是逐笔留图。请核对完成情况，给出下周行动。',
+  'single-trade': '合成 EURUSD 记录计划等 15M 收盘确认，实际提前进场，缺入场截图。请核对计划和执行。',
+  'single-case': '合成案例有一张事后标注图，缺决策前的原图。请说明这个案例可以训练什么，还有什么无法确定。',
+  'loss-reentry': '合成记录中连续两笔止损，第二笔平仓三分钟后再次开仓。没有登记停做线。请核对重进过程。',
+  workbench: '合成筛选列表有三笔已平仓交易，其中两笔缺复盘正文。请只汇总当前列表的缺项。',
+}

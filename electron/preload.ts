@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { REVIEW_ASSISTANT_CHANNELS as assistantChannel } from '../src/features/reviewAssistant/contracts'
 import { AGENT_CHANNELS as agentChannel } from '../src/features/reviewAssistant/agentContracts'
+import { FEEDBACK_MEMORY_CHANNELS } from '../src/features/reviewAssistant/feedbackMemory'
 import { SYSTEM_RULE_CHANNELS } from '../src/features/reviewAssistant/systemRules'
 import type { AppUpdateState } from '../src/lib/appUpdate'
 import type { JournalBridge, QuitIntent, StorageRecoveryRequiredState, TrayDestination, WindowsClosePreference } from '../src/types/journalBridge'
@@ -32,6 +33,8 @@ const bridge: NonNullable<Window['journalBridge']> = {
     configure: update => ipcRenderer.invoke(assistantChannel.configure, update),
     savePrompts: prompts => ipcRenderer.invoke(assistantChannel.prompts, prompts),
     savePlaybook: (playbook, expected) => ipcRenderer.invoke(agentChannel.playbook, playbook, expected),
+    listFeedbackMemories: () => ipcRenderer.invoke(FEEDBACK_MEMORY_CHANNELS.list),
+    changeFeedbackMemory: (token, change) => ipcRenderer.invoke(FEEDBACK_MEMORY_CHANNELS.change, change, token),
     readSystemRules: id => ipcRenderer.invoke(SYSTEM_RULE_CHANNELS.read, id),
     saveSystemRules: input => ipcRenderer.invoke(SYSTEM_RULE_CHANNELS.save, input),
     test: draft => ipcRenderer.invoke(assistantChannel.test, draft),

@@ -16,6 +16,14 @@ import { hasStopLineEvidence, STOP_LINE_DRAFT } from '../../src/features/reviewA
 
 const origin = DEFAULT_AI_BASE_URL
 const responseLimit = 128 * 1024
+// SSE repeats gateway metadata in every frame. Bound the wire independently from the retained answer.
+const agentStreamWireLimit = 8 * 1024 * 1024
+const agentReplyLimit = 24_000
+const agentToolArgumentLimit = 4_000
+
+class AgentReplyLimitError extends Error {
+  constructor(message = '回复超过本次额度。请缩小核对范围或切换到快速模式再试。') { super(message) }
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -124,7 +132,7 @@ async function readJson(response: Response): Promise<unknown> {
       const { done, value } = await reader.read()
       if (done) break
       length += value.byteLength
-      if (length > responseLimit) throw new Error('DeepSeek 返回内容过长。')
+      if (length > responseLimit) throw new AgentReplyLimitError('DeepSeek 返回内容过长。')
       result += decoder.decode(value, { stream: true })
     }
     return JSON.parse(result + decoder.decode())
@@ -301,47 +309,56 @@ async function readAgentStream(
   let buffer = ''
   let content = ''
   let finishReason: string | null = null
+  let completed = false
   const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>()
   let lastPreviewAt = 0
 
   const consumePayload = (payload: string) => {
-    if (!payload || payload === '[DONE]') return
+    if (!payload) return
+    if (payload === '[DONE]') { completed = true; return }
+    if (payload.length > responseLimit) throw new AgentReplyLimitError()
+    let parsed: Record<string, unknown>
     try {
-      const parsed = record(JSON.parse(payload))
-      const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
-      if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason
-      const delta = record(choice.delta)
-      if (typeof delta.content === 'string' && delta.content) {
-        content += delta.content
-        const now = Date.now()
-        if (onPreview && now - lastPreviewAt >= 70) {
-          lastPreviewAt = now
-          onPreview(content.slice(0, 2400))
-        }
-      }
-      if (Array.isArray(delta.tool_calls)) {
-        for (const rawCall of delta.tool_calls) {
-          const item = record(rawCall)
-          const index = typeof item.index === 'number' && Number.isInteger(item.index) ? item.index : toolCallsByIndex.size
-          const existing = toolCallsByIndex.get(index) ?? { id: '', name: '', arguments: '' }
-          if (typeof item.id === 'string' && item.id) existing.id = item.id
-          const fn = record(item.function)
-          if (typeof fn.name === 'string' && fn.name) existing.name += fn.name
-          if (typeof fn.arguments === 'string' && fn.arguments) existing.arguments += fn.arguments
-          toolCallsByIndex.set(index, existing)
-        }
-      }
+      parsed = record(JSON.parse(payload))
     } catch {
-      // 忽略心跳行
+      return
+    }
+    const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
+    const delta = record(choice.delta)
+    if (typeof delta.content === 'string' && delta.content) {
+      content += delta.content
+      if (content.length > agentReplyLimit) throw new AgentReplyLimitError()
+      const now = Date.now()
+      if (onPreview && now - lastPreviewAt >= 70) {
+        lastPreviewAt = now
+        onPreview(content.slice(0, 2400))
+      }
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const rawCall of delta.tool_calls) {
+        const item = record(rawCall)
+        const index = typeof item.index === 'number' && Number.isInteger(item.index) ? item.index : toolCallsByIndex.size
+        const existing = toolCallsByIndex.get(index) ?? { id: '', name: '', arguments: '' }
+        if (typeof item.id === 'string' && item.id) existing.id = item.id
+        const fn = record(item.function)
+        if (typeof fn.name === 'string' && fn.name) existing.name += fn.name
+        if (typeof fn.arguments === 'string' && fn.arguments) existing.arguments += fn.arguments
+        if (existing.arguments.length > agentToolArgumentLimit) throw new AgentReplyLimitError()
+        toolCallsByIndex.set(index, existing)
+      }
+    }
+    if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
+      finishReason = choice.finish_reason
+      completed = true
     }
   }
 
   try {
-    for (;;) {
+    while (!completed) {
       const { done, value } = await reader.read()
       if (done) break
       totalBytes += value.byteLength
-      if (totalBytes > responseLimit * 6) throw new Error('模型返回内容过长。')
+      if (totalBytes > agentStreamWireLimit) throw new AgentReplyLimitError()
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() ?? ''
@@ -349,11 +366,14 @@ async function readAgentStream(
         const line = rawLine.trim()
         if (!line.startsWith('data:')) continue
         consumePayload(line.slice(5).trim())
+        if (completed) break
       }
+      if (!completed && buffer.length > responseLimit) throw new AgentReplyLimitError()
     }
     const trailing = decoder.decode()
     if (trailing) buffer += trailing
-    if (buffer.trim().startsWith('data:')) consumePayload(buffer.trim().slice(5).trim())
+    if (!completed && buffer.trim().startsWith('data:')) consumePayload(buffer.trim().slice(5).trim())
+    if (!completed && toolCallsByIndex.size) throw new Error('模型的工具调用未完整返回。')
     const toolCalls: AgentToolCall[] = [...toolCallsByIndex.entries()]
       .sort(([a], [b]) => a - b)
       .filter(([, item]) => Boolean(item.name))
@@ -367,6 +387,27 @@ async function readAgentStream(
     await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
+}
+
+async function readAgentJson(response: Response): Promise<AgentStepResponse> {
+  const parsed = record(await readJson(response))
+  const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
+  const message = record(choice.message)
+  const content = typeof message.content === 'string' ? message.content : ''
+  const toolCalls: AgentToolCall[] = Array.isArray(message.tool_calls) ? message.tool_calls.flatMap((rawCall, idx) => {
+    const item = record(rawCall)
+    const fn = record(item.function)
+    if (typeof fn.name !== 'string' || !fn.name) return []
+    return [{
+      id: typeof item.id === 'string' && item.id ? item.id : `call_${idx + 1}`,
+      type: 'function' as const,
+      function: { name: fn.name, arguments: typeof fn.arguments === 'string' ? fn.arguments : '{}' },
+    }]
+  }) : []
+  if (content.length > agentReplyLimit || toolCalls.some(call => call.function.arguments.length > agentToolArgumentLimit)) {
+    throw new AgentReplyLimitError()
+  }
+  return { content, toolCalls, finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null }
 }
 
 export function sanitizeAgentMessages(input: unknown): AgentMessage[] {
@@ -415,7 +456,9 @@ export function sanitizeAgentMessages(input: unknown): AgentMessage[] {
         if (typeof c.id !== 'string' || typeof fn.name !== 'string' || typeof fn.arguments !== 'string') {
           throw new Error('工具调用格式无效。')
         }
-        return { id: c.id.slice(0, 80), type: 'function' as const, function: { name: fn.name.slice(0, 64), arguments: fn.arguments.slice(0, 4000) } }
+        return { id: c.id.slice(0, 80), type: 'function' as const, function: {
+          name: fn.name.slice(0, 64), arguments: fn.arguments.slice(0, agentToolArgumentLimit),
+        } }
       }) : undefined
       return { role: 'assistant', content, ...(calls?.length ? { tool_calls: calls } : {}) }
     }
@@ -505,48 +548,52 @@ export function createDeepSeekProvider(fetchRequest: typeof fetch = fetch): Revi
       }
     },
     async agentStep(model, apiKey, step, signal, onStream, baseUrl = origin) {
-      const useStream = Boolean(onStream)
       const isDeepSeekOrigin = !baseUrl || baseUrl.includes('deepseek.com')
       const isReasoner = /reasoner|o1|o3|o4/i.test(model)
       const wantsDeep = step.thinkingMode === 'deep'
-      onStream?.({ phase: 'connecting' })
-      const payloadBody: Record<string, unknown> = {
-        model,
-        messages: step.messages,
-        stream: useStream,
-        max_tokens: Math.min(4096, Math.max(400, step.maxTokens ?? (wantsDeep ? 3600 : 2600))),
-        ...(step.tools?.length ? { tools: step.tools, tool_choice: 'auto' } : {}),
-        ...(isDeepSeekOrigin && !isReasoner && !wantsDeep ? { thinking: { type: 'disabled' } } : {}),
-      }
-      const { response, requestError } = await sendFetch('/chat/completions', apiKey, payloadBody, signal, useStream ? 90_000 : 60_000, baseUrl)
-      if (signal.aborted) throw new Error('已取消本次提问。')
-      const contentType = response.headers.get('content-type') ?? ''
-      if (useStream && contentType.includes('text/event-stream')) {
-        onStream?.({ phase: 'streaming' })
+      const maxTokens = Math.min(4096, Math.max(400, step.maxTokens ?? (wantsDeep ? 3600 : 2600)))
+      const requestStep = async (compact: boolean) => {
+        if (signal.aborted) throw new Error('已取消本次提问。')
+        const useStream = Boolean(onStream) && !compact
+        const [initial, ...rest] = step.messages
+        const messages = compact && initial?.role === 'system'
+          ? [{ ...initial, content: initial.content + '\n\n本轮额度有限。请只返回当前步骤所需的工具调用，或保留关键结论与证据编号的简短回答。' }, ...rest]
+          : step.messages
+        onStream?.({ phase: 'connecting', ...(compact ? { previewText: '' } : {}) })
+        const payload = {
+          model, messages, stream: useStream,
+          max_tokens: compact && !isReasoner ? Math.min(maxTokens, 1200) : maxTokens,
+          ...(step.tools?.length ? { tools: step.tools, tool_choice: 'auto' } : {}),
+          ...(isDeepSeekOrigin && !isReasoner && (!wantsDeep || compact) ? { thinking: { type: 'disabled' } } : {}),
+        }
+        const { response, requestError } = await sendFetch('/chat/completions', apiKey, payload, signal,
+          compact ? 30_000 : useStream ? 90_000 : 60_000, baseUrl)
+        const streamResponse = response.headers.get('content-type')?.includes('text/event-stream')
+        if (streamResponse) onStream?.({ phase: 'streaming' })
         try {
-          return await readAgentStream(response, previewText => onStream?.({ phase: 'streaming', previewText }))
-        } catch (err) {
-          if (err instanceof Error && /过长/.test(err.message)) throw err
-          throw requestError('模型返回了无法读取的流式响应。')
+          const result = streamResponse
+            ? await readAgentStream(response, previewText => onStream?.({ phase: 'streaming', previewText }))
+            : await readAgentJson(response)
+          if (signal.aborted) throw new Error('已取消本次提问。')
+          if (result.finishReason === 'length') throw new AgentReplyLimitError()
+          return result
+        } catch (error) {
+          if (error instanceof AgentReplyLimitError) throw error
+          throw requestError(streamResponse ? '模型返回了无法读取的流式响应。' : '模型返回了无法读取的响应。')
         }
       }
-      let parsed: Record<string, unknown>
-      try { parsed = record(await readJson(response)) }
-      catch { throw requestError('模型返回了无法读取的响应。') }
-      const choice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : {}
-      const message = record(choice.message)
-      const content = typeof message.content === 'string' ? message.content : ''
-      const toolCalls: AgentToolCall[] = Array.isArray(message.tool_calls) ? message.tool_calls.flatMap((rawCall, idx) => {
-        const item = record(rawCall)
-        const fn = record(item.function)
-        if (typeof fn.name !== 'string' || !fn.name) return []
-        return [{
-          id: typeof item.id === 'string' && item.id ? item.id : `call_${idx + 1}`,
-          type: 'function' as const,
-          function: { name: fn.name, arguments: typeof fn.arguments === 'string' ? fn.arguments : '{}' },
-        }]
-      }) : []
-      return { content, toolCalls, finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null }
+      try {
+        return await requestStep(false)
+      } catch (error) {
+        if (!(error instanceof AgentReplyLimitError)) throw error
+      }
+      // Retry the model step before handing any tool call to the renderer.
+      try {
+        return await requestStep(true)
+      } catch (error) {
+        if (error instanceof AgentReplyLimitError) throw new AgentReplyLimitError()
+        throw error
+      }
     },
     async ask(model, apiKey, question, signal, prompt = DEFAULT_DIAGNOSIS_PROMPTS[question.prompt], onStream, baseUrl = origin) {
       const { summary, records, history } = question

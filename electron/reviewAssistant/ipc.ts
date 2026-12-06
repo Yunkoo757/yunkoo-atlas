@@ -9,6 +9,9 @@ import { createAssistantSettingsStore } from './settingsStore'
 import { readReviewQuestion, record, reviewRequestId } from './questionWire'
 import { SYSTEM_RULE_CHANNELS } from '../../src/features/reviewAssistant/systemRules'
 import { createSystemRuleStore } from './systemRuleStore'
+import { FEEDBACK_MEMORY_CHANNELS } from '../../src/features/reviewAssistant/feedbackMemory'
+import { withActiveLibraryIdentity } from '../library/ipc'
+import { createFeedbackMemoryStore } from './feedbackMemoryStore'
 
 const validModel = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/\-]{0,119}$/.test(value)
 const validKey = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{8,256}$/.test(value)
@@ -17,6 +20,7 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
   const file = path.join(app.getPath('userData'), 'review-assistant.json')
   const provider = createDeepSeekProvider()
   const rules = createSystemRuleStore(path.join(app.getPath('userData'), 'review-assistant-system-rules.json'))
+  const feedback = createFeedbackMemoryStore(path.join(app.getPath('userData'), 'review-assistant-feedback'))
   const store = createAssistantSettingsStore(file, async ciphertext => {
     try {
       if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error()
@@ -63,6 +67,9 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
   handle(AGENT_CHANNELS.playbook, store.savePlaybook)
   handle(SYSTEM_RULE_CHANNELS.read, rules.read)
   handle(SYSTEM_RULE_CHANNELS.save, rules.save)
+  handle(FEEDBACK_MEMORY_CHANNELS.list, () => withActiveLibraryIdentity(feedback.list))
+  handle(FEEDBACK_MEMORY_CHANNELS.change, (input, token) =>
+    withActiveLibraryIdentity((target, lifecycleId) => feedback.change(target, lifecycleId, token, input)))
   handle(channel.test, input => {
     const draft = record(input)
     const draftModel = typeof draft.model === 'string' && draft.model.trim() ? draft.model.trim() : undefined

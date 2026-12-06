@@ -18,11 +18,12 @@ import {
 } from '@/features/reviewAssistant/agentContracts'
 import {
   DEFAULT_DIAGNOSIS_PROMPTS,
-  DIAGNOSIS_PROMPT_IDS, DIAGNOSIS_PROMPT_LABELS, DIAGNOSIS_PROMPT_LIMIT,
+  DIAGNOSIS_PREVIEW_CASES, DIAGNOSIS_PROMPT_IDS, DIAGNOSIS_PROMPT_LABELS, DIAGNOSIS_PROMPT_LIMIT,
   type DiagnosisPromptId, type ReviewAssistantPrompts,
 } from '@/features/reviewAssistant/diagnosisPrompts'
 import { getJournalBridge } from '@/storage/runtime'
 import { SystemRulesSettings } from './SystemRulesSettings'
+import { FeedbackMemorySettings } from './FeedbackMemorySettings'
 import './ReviewAssistantSettingsPanel.css'
 
 const LAUNCHER_POSITIONS: ReadonlyArray<{ value: AssistantLauncherPosition; label: string }> = [
@@ -30,7 +31,20 @@ const LAUNCHER_POSITIONS: ReadonlyArray<{ value: AssistantLauncherPosition; labe
   { value: 'titlebar', label: '右上角窗口栏' },
 ]
 
+const settingsGroups = [
+  { value: 'rules', label: '规则与记忆' },
+  { value: 'preferences', label: '使用偏好' },
+  { value: 'connection', label: '模型连接' },
+] as const
+
 export function ReviewAssistantSettingsPanel() {
+  const { search } = useLocation()
+  const navigate = useNavigate()
+  const section = new URLSearchParams(search).get('section')
+  const group = section === 'connection' ? 'connection'
+    : section === 'preferences' || section === 'playbook' ? 'preferences' : 'rules'
+  const selectGroup = (next: string) => navigate(next === 'rules' ? REVIEW_ASSISTANT_SETTINGS_PATH : REVIEW_ASSISTANT_SETTINGS_PATH + '?section=' + next)
+
   const api = getJournalBridge()?.reviewAssistant
   const position = useAssistantLauncherPosition(state => state.position)
   const setPosition = useAssistantLauncherPosition(state => state.setPosition)
@@ -139,105 +153,114 @@ export function ReviewAssistantSettingsPanel() {
   return (
     <div className="settings-page settings-page--form" data-settings-route={REVIEW_ASSISTANT_SETTINGS_PATH}>
       <header className="settings-page-head"><h1 className="settings-page-title">复盘助手</h1></header>
-      {api && (
-        <section className="settings-card assistant-settings assistant-launcher-setting">
-          <h2>入口位置</h2>
-          <SegmentedControl label="复盘助手入口位置" value={position} options={LAUNCHER_POSITIONS} onChange={setPosition} />
-        </section>
-      )}
-      {!api ? <InlineStatus tone="warning" title="AI 模型配置在 Atlas 桌面客户端可用。" /> : (
-        <form className="settings-card assistant-settings" onSubmit={event => { event.preventDefault(); if (changed) void apply('save') }}>
-          <h2>模型服务（支持 OpenAI 兼容协议）</h2>
-          <div className="assistant-settings-field">
-            <span>服务预设</span>
-            <div className="assistant-model-presets" role="group" aria-label="模型服务预设">
-              {AI_PROVIDER_PRESETS.map(preset => {
-                const selected = normalizedBase === preset.baseUrl
+      <SegmentedControl className="assistant-settings-groups" label="复盘助手设置分类" value={group} options={settingsGroups} onChange={selectGroup} />
+      <div hidden={group !== 'rules'}>
+        {settings && !settings.configured && <Button variant="bordered" size="sm" onClick={() => selectGroup('connection')}>连接 AI 模型</Button>}
+        {api?.readSystemRules && <SystemRulesSettings />}
+        {api?.listFeedbackMemories && <FeedbackMemorySettings />}
+      </div>
+      <div hidden={group !== 'connection'}>
+        {!api ? <InlineStatus tone="warning" title="AI 模型配置在 Atlas 桌面客户端可用。" /> : (
+          <form className="settings-card assistant-settings" onSubmit={event => { event.preventDefault(); if (changed) void apply('save') }}>
+            <h2>模型连接</h2>
+            <div className="assistant-settings-field">
+              <span>服务预设</span>
+              <div className="assistant-model-presets" role="group" aria-label="模型服务预设">
+                {AI_PROVIDER_PRESETS.map(preset => {
+                  const selected = normalizedBase === preset.baseUrl
+                  return (
+                    <Button key={preset.id} size="sm" variant="bordered" aria-pressed={selected}
+                      className={selected ? 'is-selected' : undefined}
+                      disabled={!settings || Boolean(busy)} onClick={() => selectProviderPreset(preset.id)}>
+                      {preset.label}
+                    </Button>
+                  )
+                })}
+              </div>
+            </div>
+            <label>
+              模型名称
+              <input value={model} maxLength={120} spellCheck={false} disabled={!settings || Boolean(busy)}
+                onChange={event => {
+                  const next = event.target.value
+                  setModel(next)
+                  setVisionEnabled(inferVisionSupport(next, normalizedBase))
+                }} placeholder={DEFAULT_DEEPSEEK_MODEL} />
+            </label>
+            <div className="assistant-model-presets" role="group" aria-label="常用模型">
+              {activePreset.models.map(preset => {
+                const selected = model.trim() === preset
                 return (
-                  <Button key={preset.id} size="sm" variant="bordered" aria-pressed={selected}
+                  <Button key={preset} size="sm" variant="bordered" aria-pressed={selected}
                     className={selected ? 'is-selected' : undefined}
-                    disabled={!settings || Boolean(busy)} onClick={() => selectProviderPreset(preset.id)}>
-                    {preset.label}
+                    disabled={!settings || Boolean(busy)} onClick={() => {
+                      setModel(preset)
+                      setVisionEnabled(inferVisionSupport(preset, normalizedBase))
+                      setFeedback(null)
+                    }}>
+                    {preset}
                   </Button>
                 )
               })}
             </div>
-          </div>
-          <label>
-            模型名称
-            <input value={model} maxLength={120} spellCheck={false} disabled={!settings || Boolean(busy)}
-              onChange={event => {
-                const next = event.target.value
-                setModel(next)
-                setVisionEnabled(inferVisionSupport(next, normalizedBase))
-              }} placeholder={DEFAULT_DEEPSEEK_MODEL} />
-          </label>
-          <div className="assistant-model-presets" role="group" aria-label="常用模型">
-            {activePreset.models.map(preset => {
-              const selected = model.trim() === preset
-              return (
-                <Button key={preset} size="sm" variant="bordered" aria-pressed={selected}
-                  className={selected ? 'is-selected' : undefined}
-                  disabled={!settings || Boolean(busy)} onClick={() => {
-                    setModel(preset)
-                    setVisionEnabled(inferVisionSupport(preset, normalizedBase))
-                    setFeedback(null)
-                  }}>
-                  {preset}
-                </Button>
-              )
-            })}
-          </div>
-          <label>
-            API 密钥
-            <input type="password" autoComplete="new-password" spellCheck={false} maxLength={256} value={key}
-              placeholder={settings?.configured ? '已保存 · 输入新密钥可替换' : '输入 API 密钥'}
-              disabled={!settings || Boolean(busy) || remove}
-              onChange={event => setKey(event.target.value)} />
-          </label>
-          {settings?.configured && (
-            <label className="assistant-settings-remove">
-              <input type="checkbox" checked={remove} disabled={Boolean(busy)}
-                onChange={event => { setRemove(event.target.checked); if (event.target.checked) setKey('') }} />
-              移除已保存的密钥
+            <label>
+              API 密钥
+              <input type="password" autoComplete="new-password" spellCheck={false} maxLength={256} value={key}
+                placeholder={settings?.configured ? '已保存 · 输入新密钥可替换' : '输入 API 密钥'}
+                disabled={!settings || Boolean(busy) || remove}
+                onChange={event => setKey(event.target.value)} />
             </label>
-          )}
-          <details className="assistant-advanced-details">
-            <DisclosureSummary>高级连接与看图选项</DisclosureSummary>
-            <div className="assistant-advanced-body">
-              <label>
-                API 地址（Base URL）
-                <input value={baseUrl} maxLength={240} spellCheck={false} disabled={!settings || Boolean(busy)}
-                  onChange={event => setBaseUrl(event.target.value)} placeholder={DEFAULT_AI_BASE_URL} />
-              </label>
+            {settings?.configured && (
               <label className="assistant-settings-remove">
-                <input type="checkbox" checked={visionEnabled} disabled={!settings || Boolean(busy)}
-                  onChange={event => setVisionEnabled(event.target.checked)} />
-                当前模型支持多模态看图（允许单笔复盘勾选发送盘面截图）
+                <input type="checkbox" checked={remove} disabled={Boolean(busy)}
+                  onChange={event => { setRemove(event.target.checked); if (event.target.checked) setKey('') }} />
+                移除已保存的密钥
               </label>
+            )}
+            <details className="assistant-advanced-details">
+              <DisclosureSummary>高级连接与看图选项</DisclosureSummary>
+              <div className="assistant-advanced-body">
+                <label>
+                  API 地址（Base URL）
+                  <input value={baseUrl} maxLength={240} spellCheck={false} disabled={!settings || Boolean(busy)}
+                    onChange={event => setBaseUrl(event.target.value)} placeholder={DEFAULT_AI_BASE_URL} />
+                </label>
+                <label className="assistant-settings-remove">
+                  <input type="checkbox" checked={visionEnabled} disabled={!settings || Boolean(busy)}
+                    onChange={event => setVisionEnabled(event.target.checked)} />
+                  当前模型支持多模态看图（允许单笔复盘勾选发送盘面截图）
+                </label>
+              </div>
+            </details>
+            <p className="assistant-settings-description">
+              {settings?.needsMigration ? '旧密钥会在下次调用时迁移。也可以输入密钥并直接保存到本机。' :
+                '密钥以明文保存在当前用户的 Atlas 本机配置中。支持自定义 HTTPS 兼容端点或本机模型。'}
+            </p>
+            {feedback && <InlineStatus tone={feedback.error ? 'error' : 'success'} title={feedback.text} compact />}
+            <div className="assistant-settings-actions">
+              <Button variant="bordered" disabled={Boolean(busy) || !canTest} onClick={() => void apply('test')}>
+                {busy === 'test' ? '正在测试…' : '测试连接'}
+              </Button>
+              <Button type="submit" variant="primary" disabled={!changed || !model.trim() || Boolean(busy)}>
+                {busy === 'save' ? '正在保存…' : '保存'}
+              </Button>
             </div>
-          </details>
-          <p className="assistant-settings-description">
-            {settings?.needsMigration ? '旧密钥会在下次调用时迁移。也可以输入密钥并直接保存到本机。' :
-              '密钥以明文保存在当前用户的 Atlas 本机配置中。支持自定义 HTTPS 兼容端点或本机模型。'}
-          </p>
-          {feedback && <InlineStatus tone={feedback.error ? 'error' : 'success'} title={feedback.text} compact />}
-          <div className="assistant-settings-actions">
-            <Button variant="bordered" disabled={Boolean(busy) || !canTest} onClick={() => void apply('test')}>
-              {busy === 'test' ? '正在测试…' : '测试连接'}
-            </Button>
-            <Button type="submit" variant="primary" disabled={!changed || !model.trim() || Boolean(busy)}>
-              {busy === 'save' ? '正在保存…' : '保存'}
-            </Button>
-          </div>
-        </form>
-      )}
-      {api?.readSystemRules && <SystemRulesSettings />}
-      {api && settings && api.savePlaybook && (
-        <TraderPlaybookCard initial={settings.playbook ?? ''} save={api.savePlaybook} />
-      )}
-      <AssistantShortcutCard />
-      {api && settings && <DiagnosisPrompts initial={settings.prompts} save={api.savePrompts} />}
+          </form>
+        )}
+      </div>
+      <div hidden={group !== 'preferences'}>
+        {api && (
+          <section className="settings-card assistant-settings assistant-launcher-setting">
+            <h2>入口位置</h2>
+            <SegmentedControl label="复盘助手入口位置" value={position} options={LAUNCHER_POSITIONS} onChange={setPosition} />
+          </section>
+        )}
+        {group === 'preferences' && <AssistantShortcutCard />}
+        {api && settings && api.savePlaybook && (
+          <TraderPlaybookCard initial={settings.playbook ?? ''} save={api.savePlaybook} />
+        )}
+        {api && settings && <DiagnosisPrompts initial={settings.prompts} previous={settings.previousPrompts} preview={settings.configured ? api.agentStep : undefined} save={api.savePrompts} />}
+      </div>
     </div>
   )
 }
@@ -387,7 +410,7 @@ function TraderPlaybookCard({ initial, save }: {
 
   return (
     <form ref={form} className="settings-card assistant-settings" onSubmit={event => { event.preventDefault(); void apply() }}>
-      <h2>复盘偏好（Playbook）</h2>
+      <h2>长期复盘偏好</h2>
       <label>
         核心规则、入场条件与纪律禁区
         <textarea rows={6} value={text} maxLength={PLAYBOOK_LIMIT} disabled={busy}
@@ -424,11 +447,31 @@ function renderShortcutCaps(binding: ShortcutBinding | null) {
   return <span className="assistant-shortcut-caps">{labels.map(t => <kbd key={t} className="ui-kbd">{t}</kbd>)}</span>
 }
 
-function DiagnosisPrompts({ initial, save }: {
+function DiagnosisPrompts({ initial, previous, preview, save }: {
+  preview?: NonNullable<NonNullable<ReturnType<typeof getJournalBridge>>['reviewAssistant']>['agentStep']
+  previous?: ReviewAssistantPrompts
   initial: ReviewAssistantPrompts
   save: NonNullable<NonNullable<ReturnType<typeof getJournalBridge>>['reviewAssistant']>['savePrompts']
 }) {
   const normalizedInitial: ReviewAssistantPrompts = { ...DEFAULT_DIAGNOSIS_PROMPTS, ...(initial ?? {}) }
+  const [sampleAnswer, setSampleAnswer] = useState('')
+  const runPreview = async () => {
+    if (!preview || busy) return
+    setBusy(true)
+    setSampleAnswer('')
+    setFeedback(undefined)
+    try {
+      const response = await preview({ id: crypto.randomUUID(), thinkingMode: 'fast', maxTokens: 500, messages: [
+        { role: 'system', content: '仅基于虚构样例做历史复盘，用三句话回答。用户的复盘表达偏好如下。\n' + prompts[selected] },
+        { role: 'user', content: DIAGNOSIS_PREVIEW_CASES[selected] },
+      ] })
+      if (!response.ok) throw new Error(response.error)
+      setSampleAnswer(response.value.content || '本次模型没有返回正文。')
+    } catch (error) {
+      setFeedback({ text: error instanceof Error ? error.message : '样例预演失败。', error: true })
+    } finally { setBusy(false) }
+  }
+  const [previousVersion, setPreviousVersion] = useState(previous)
   const [base, setBase] = useState(normalizedInitial)
   const [prompts, setPrompts] = useState(normalizedInitial)
   const [selected, setSelected] = useState<DiagnosisPromptId>('weekly-trades')
@@ -438,6 +481,7 @@ function DiagnosisPrompts({ initial, save }: {
   const invalid = DIAGNOSIS_PROMPT_IDS.find(id => !(prompts[id] ?? '').trim())
   const update = (value: string) => {
     setFeedback(undefined)
+    setSampleAnswer('')
     setPrompts(previous => ({ ...previous, [selected]: value }))
   }
   const apply = async () => {
@@ -447,6 +491,7 @@ function DiagnosisPrompts({ initial, save }: {
     try {
       const result = await save(prompts)
       if (!result.ok) { setFeedback({ text: result.error, error: true }); return }
+      setPreviousVersion(result.value.previousPrompts)
       setBase(result.value.prompts)
       setPrompts(result.value.prompts)
       setFeedback({ text: '提示词已保存，下次生成时生效。', error: false })
@@ -462,16 +507,24 @@ function DiagnosisPrompts({ initial, save }: {
         options={DIAGNOSIS_PROMPT_IDS.map(id => ({
           value: id, label: DIAGNOSIS_PROMPT_LABELS[id] + (prompts[id] !== base[id] ? ' · 未保存' : ''),
         }))}
-        onValueChange={value => setSelected(value as DiagnosisPromptId)} />
+        onValueChange={value => { setSampleAnswer(''); setSelected(value as DiagnosisPromptId) }} />
     </div>
     <label>前置提示词
       <textarea rows={6} value={prompts[selected]} maxLength={DIAGNOSIS_PROMPT_LIMIT} disabled={busy}
         onChange={event => update(event.target.value)} />
     </label>
     <p className="assistant-settings-description">可指定复盘重点、段落、条目和措辞。界面分别显示模型解读、行动与验收标准。</p>
+    {sampleAnswer && <p className="assistant-settings-description" aria-live="polite">{sampleAnswer}</p>}
+    {previousVersion && <details className="assistant-answer-evidence">
+      <DisclosureSummary>上次保存前的提示词</DisclosureSummary>
+      <p>{previousVersion[selected]}</p>
+      <Button variant="bordered" disabled={busy || prompts[selected] === previousVersion[selected]}
+        onClick={() => update(previousVersion[selected])}>采用上一版</Button>
+    </details>}
     {invalid ? <InlineStatus tone="error" title={`请填写「${DIAGNOSIS_PROMPT_LABELS[invalid]}」的提示词。`} compact /> :
       feedback && <InlineStatus tone={feedback.error ? 'error' : 'success'} compact title={feedback.text} />}
     <div className="assistant-settings-actions">
+      {preview && <Button variant="bordered" disabled={busy || !prompts[selected].trim()} onClick={() => void runPreview()}>用样例预演</Button>}
       <Button variant="bordered" disabled={busy || prompts[selected] === DEFAULT_DIAGNOSIS_PROMPTS[selected]}
         onClick={() => update(DEFAULT_DIAGNOSIS_PROMPTS[selected])}>恢复此项默认</Button>
       <Button variant="primary" type="submit" disabled={busy || !changed || Boolean(invalid)}>

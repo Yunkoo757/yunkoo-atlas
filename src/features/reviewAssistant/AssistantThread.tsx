@@ -27,6 +27,7 @@ import { isReadOnlyAssistantRequest } from './assistantBatchIntent'
 import { filterFinancialText } from './verifiedAgentFacts'
 import { REVIEW_ASSISTANT_SETTINGS_PATH, type ReviewAnswerBlock } from './contracts'
 import { SystemReviewSources } from './SystemReviewSources'
+import { feedbackScopeLabel } from './feedbackMemory'
 
 type ReferenceLink = (target: Trade) => Pick<LinkProps, 'to' | 'state' | 'onClick'>
 type InternalLink = (href: string) => Pick<LinkProps, 'to' | 'onClick'>
@@ -132,7 +133,7 @@ function formatTurnCopyText(turn: AssistantTurn, masked: boolean): string {
 export function AssistantThread({
   turns, chosen, waitingStatus, masked, applying, canAskAi, allTrades, referenceLink, internalLink, navigationData, expandedEvidence,
   onToggleEvidence, onEvidence, onReviewTrade, onDraft, onSendFollowUp, onRepair, onConfirmAutofill,
-  onRegenerate, onPromoteToAi, onCancel,
+  onRegenerate, onPromoteToAi, onCancel, onSaveFeedback, feedbackBusy, feedbackSaveError, feedbackReadError,
   onExecuteActionPlan, onUndoActionPlan, onNavigateTradeId, onNavigateQuickNotes,
 }: {
   turns: AssistantTurn[]
@@ -156,6 +157,10 @@ export function AssistantThread({
   onRegenerate(turn: AssistantTurn): void
   onPromoteToAi(turn: AssistantTurn): void
   onCancel(): void
+  onSaveFeedback(turn: AssistantTurn): void
+  feedbackBusy: boolean
+  feedbackReadError?: string
+  feedbackSaveError?: { turnId: string; text: string }
   onExecuteActionPlan(turn: AssistantTurn, selectedIds: string[]): Promise<void>
   onUndoActionPlan(turn: AssistantTurn, receipt: AgentExecutionReceipt): Promise<void>
   onNavigateTradeId(tradeId: string): void
@@ -219,6 +224,8 @@ export function AssistantThread({
       const { topic, scope, refs: requested } = turn.plan
       const reviewRecord = turn.answer.reviewRecord
       const systemReview = turn.answer.systemReview
+      const { feedbackDraft, savedFeedback, appliedFeedback } = turn.answer
+      const feedbackEntry = feedbackDraft ?? savedFeedback
       const reviewOriginal = reviewRecord && turn.context.tradesByAlias[reviewRecord.original]
       const reviewTitle = reviewRecord?.state === 'supplement' ? '证据补充' : reviewRecord ? '待补复盘正文' : undefined
       const actions = scope.kind === 'week' ? turn.answer.actions : []
@@ -274,7 +281,7 @@ export function AssistantThread({
                     {turn.scopeHint && <span>{turn.scopeHint}</span>}
                   </p>
                   <div className="assistant-answer-tools">
-                    {!systemReview && !reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' &&
+                    {!feedbackEntry && !systemReview && !reviewRecord && turn.readinessFilter !== 'note' && turn.readinessFilter !== 'screenshots' &&
                       !(topic.kind === 'repair' && topic.intent.field === 'initialStop') && turn.source === 'atlas' && canAskAi && !waitingStatus && (
                       <IconButton size="sm" label="改用 AI Agent 处理此问题" tooltip="改用 AI 处理"
                         onClick={() => onPromoteToAi(turn)}>
@@ -376,9 +383,25 @@ export function AssistantThread({
             {!reviewRecord && <References refs={evidence} records={turn.context.tradesByAlias}
               open={expandedEvidence.has(turn.id)} onToggle={open => onToggleEvidence(turn.id, open)}
               onEvidence={openTradeEvidence} />}
-            {systemReview && <SystemReviewSources review={systemReview} />}
+            {systemReview && <SystemReviewSources review={systemReview} internalLink={internalLink} />}
+            {feedbackEntry && <div className="assistant-feedback-citation">
+              <p>{feedbackEntry.text}</p>
+              {feedbackDraft && <Button size="sm" variant="bordered" disabled={feedbackBusy}
+                onClick={() => onSaveFeedback(turn)}>{feedbackDraft.example ? '确认保存案例' : '记住这条'}</Button>}
+              {feedbackDraft && feedbackReadError && <InlineStatus compact tone="error" title={feedbackReadError} />}
+              {feedbackSaveError?.turnId === turn.id && <InlineStatus compact tone="error" title={feedbackSaveError.text} />}
+              {savedFeedback && <Link {...internalLink(`${REVIEW_ASSISTANT_SETTINGS_PATH}?section=feedback-memory&memory=${savedFeedback.id}`)}>管理记忆</Link>}
+            </div>}
+            {!!appliedFeedback?.length && <details className="assistant-answer-evidence">
+              <DisclosureSummary>本次使用的反馈记忆 <span>{appliedFeedback.length} 条</span></DisclosureSummary>
+              {appliedFeedback.map(memory => <div key={memory.id} className="assistant-feedback-citation">
+                <p>{memory.text}</p>
+                <p>{feedbackScopeLabel(memory.scope)}{memory.sourceRef ? ` · 来源 ${memory.sourceRef}` : ''}</p>
+                <Link {...internalLink(`${REVIEW_ASSISTANT_SETTINGS_PATH}?section=feedback-memory&memory=${memory.id}`)}>管理记忆</Link>
+              </div>)}
+            </details>}
             {systemReview?.openSettings && <Link className="ui-btn ui-btn-sm ui-btn-bordered"
-              {...internalLink(REVIEW_ASSISTANT_SETTINGS_PATH + (systemReview.versionId ? '' : '?section=system-rules'))}>
+              {...internalLink(REVIEW_ASSISTANT_SETTINGS_PATH + (systemReview.versionId ? '?section=connection' : '?section=system-rules'))}>
               {systemReview.versionId ? '模型设置' : '导入交易系统'}
             </Link>}
             {(repair || hasActions || showFollowUps) && <footer className="assistant-answer-footer">

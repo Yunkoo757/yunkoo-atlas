@@ -1,3 +1,7 @@
+.assistant-settings-groups {
+  margin-block-end: var(--sp-4);
+}
+
 .assistant-settings {
   display: grid;
   gap: var(--sp-4);
@@ -63,6 +67,22 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--space-control-gap);
+}
+
+.assistant-feedback-item {
+  display: grid;
+  gap: var(--space-row-gap);
+}
+
+.assistant-feedback-item + .assistant-feedback-item {
+  border-block-start: 1px solid var(--border-subtle);
+  padding-block-start: var(--space-row-gap);
+}
+
+.assistant-feedback-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .assistant-model-presets {

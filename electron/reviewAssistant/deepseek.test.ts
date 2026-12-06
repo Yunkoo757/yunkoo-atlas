@@ -250,3 +250,59 @@ export async function testAgentStepStreamsToolCallsAndRespectsCustomBaseUrl() {
     function: { name: 'compute_metrics', arguments: '{"groupBy":"strategy"}' },
   }])
 }
+
+export async function testAgentKeepsShortAnswerAfterVerboseStreamMetadata() {
+  const encoder = new TextEncoder()
+  const overhead = encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '测试用传输占位'.repeat(700) } }] })}\n\n`)
+  assert(overhead.byteLength * 70 > 128 * 1024 * 6)
+  let frames = 0
+  let cancelled = false
+  const provider = createDeepSeekProvider(async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (frames++ < 70) controller.enqueue(overhead)
+      else controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"已核对证据。"},"finish_reason":"stop"}]}\n\n'))
+    },
+    cancel() { cancelled = true },
+  }), { headers: { 'Content-Type': 'text/event-stream' } }))
+  const previews: string[] = []
+  const result = await provider.agentStep('mock-vision', 'fake-key', {
+    id: 'agent-stream-budget', messages: [{ role: 'user', content: '核对证据' }], thinkingMode: 'deep',
+  }, new AbortController().signal, event => { if (event.previewText) previews.push(event.previewText) })
+  assert.equal(result.content, '已核对证据。')
+  assert.deepEqual(previews, ['已核对证据。'])
+  assert(cancelled, 'finished stream does not wait for a gateway to close')
+}
+
+export async function testAgentRetriesOversizedStepOnceWithoutReturningPartialTools() {
+  const bodies: Array<{ stream: boolean; max_tokens: number; messages: Array<{ content: string }> }> = []
+  const provider = createDeepSeekProvider(async (_url, options) => {
+    const body = JSON.parse(String(options?.body))
+    bodies.push(body)
+    if (bodies.length > 1) return Response.json({ choices: [{ message: { content: '保留当前证据并给出简短结论。' }, finish_reason: 'stop' }] })
+    const partial = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'discarded', function: { name: 'plan_update_trades', arguments: '{}' } }] } }] }
+    const oversized = { choices: [{ delta: { content: 'x'.repeat(25_000) } }] }
+    return new Response([partial, oversized].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
+      { headers: { 'Content-Type': 'text/event-stream' } })
+  })
+  const result = await provider.agentStep('deepseek-chat', 'fake-key', {
+    id: 'agent-compact-retry', thinkingMode: 'deep', messages: [{ role: 'system', content: '核对权限与范围。' },
+      { role: 'user', content: '按本笔证据复盘' }],
+  }, new AbortController().signal, () => {})
+  assert.deepEqual(bodies.map(body => [body.stream, body.max_tokens]), [[true, 3600], [false, 1200]])
+  assert.match(bodies[1].messages[0].content, /^核对权限与范围。/)
+  assert.equal(bodies[1].messages[1].content, bodies[0].messages[1].content)
+  assert.deepEqual(result.toolCalls, [])
+  assert.equal(result.content, '保留当前证据并给出简短结论。')
+}
+
+export async function testAgentStopsAfterOneFailedCompactRetry() {
+  let calls = 0
+  const provider = createDeepSeekProvider(async () => {
+    calls++
+    return Response.json({ choices: [{ message: { content: '部分回答' }, finish_reason: 'length' }] })
+  })
+  await assert.rejects(provider.agentStep('mock', 'fake-key', {
+    id: 'agent-length-twice', messages: [{ role: 'user', content: '核对证据' }],
+  }, new AbortController().signal), /缩小核对范围或切换到快速模式/)
+  assert.equal(calls, 2)
+}

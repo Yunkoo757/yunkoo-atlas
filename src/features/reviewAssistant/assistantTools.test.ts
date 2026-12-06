@@ -5,7 +5,7 @@ import type { Trade } from '@/data/trades'
 import type { WeeklyReview } from '@/data/weeklyReviews'
 import { sanitizeAgentMessages } from '../../../electron/reviewAssistant/deepseek'
 import { planAssistantQuestion } from './assistantQuestion'
-import { planMissingReviewTag, planNamedAssistantOperation } from './assistantBatchIntent'
+import { planMissingReviewTag, planNamedAssistantOperation, planRecordOperations, missingPlannedOperations } from './assistantBatchIntent'
 import { useStore } from '@/store/useStore'
 import { executeAssistantTool, type ToolExecutionEnv, type ToolExecutionSideEffects } from './assistantTools'
 import { executeAgentActionPlan, undoAgentActionPlan, type AgentActionItem, type AgentActionPayload } from './agentActionPlan'
@@ -788,4 +788,23 @@ export async function testAgentFinishesWithPartialFeedbackBeforeIpcMessageLimit(
   assert.equal(round, 5)
   assert.equal(maxMessages, 57)
   assert(answer.blocks.some(block => block.verified && block.text.includes('本轮工具调用已到上限')))
+}
+
+export function testRecordCompoundKeepsEveryGoalAndNoteBoundary() {
+  const plan = (question: string) => planRecordOperations(question, trades[0], env)?.rich?.actionPlan?.items.map(item => item.payload)
+  const edits = plan('给这笔加上「待核」标签，并把这笔加入星标。')
+  assert.deepEqual(edits?.map(edit => edit.kind === 'update_trades' && [edit.tradeIds, edit.patch]), [
+    [[trades[0].id], { addTags: ['待核'] }], [[trades[0].id], { starred: true }],
+  ])
+  const notes = plan('新建随记：等待确认。然后给这笔加上「待核」标签。')
+  assert.equal(notes?.length, 2)
+  assert.equal(notes?.[0].kind === 'create_quick_note' && notes[0].contentMarkdown, '等待确认')
+  assert.equal(plan('给这笔加上「待核」标签，并删除所有记录。'), undefined)
+}
+
+export function testModelPlanCoverageNamesTheMissingGoal() {
+  const question = '给这笔加上「待核」标签，并把这笔加入星标。'
+  const items = planRecordOperations(question, trades[0], env)!.rich!.actionPlan!.items
+  assert.deepEqual(missingPlannedOperations(question, items.slice(0, 1)), ['加入星标'])
+  assert.deepEqual(missingPlannedOperations(question, items), [])
 }

@@ -191,14 +191,35 @@ function buildWorkbenchContext(
   return context
 }
 
+// 交易列表由资料库以不可变快照发布；旧版本及其缓存可一起回收。
+const contextCache = new WeakMap<Trade[], { names: ReadonlyMap<string, string>; entries: Map<string, AssistantContext | null> }>()
+
 export function buildAssistantContext(
   scope: AssistantScope, trades: Trade[], currentTradingDayKey: string, startHour: number,
   legacyCurrency: LegacyCashCurrencyAssumption | null | undefined, strategyNames: ReadonlyMap<string, string>,
   excerpt = '', query?: AssistantQuestionFocus,
 ): AssistantContext | null {
-  if (scope.kind === 'workbench') {
-    return buildWorkbenchContext(scope, trades, currentTradingDayKey, startHour, legacyCurrency ?? null, strategyNames, query)
+  if (scope.kind === 'workbench') return buildWorkbenchContext(scope, trades, currentTradingDayKey, startHour,
+    legacyCurrency ?? null, strategyNames, query)
+  let cache = contextCache.get(trades)
+  if (!cache || cache.names !== strategyNames) {
+    cache = { names: strategyNames, entries: new Map() }
+    contextCache.set(trades, cache)
   }
+  const focus = scope.kind === 'week' && query ? [query.symbols, query.facets, query.refs, query.topic] : null
+  const key = JSON.stringify([scope, currentTradingDayKey, startHour, legacyCurrency, excerpt, focus])
+  if (cache.entries.has(key)) return cache.entries.get(key) ?? null
+  const context = buildScopedContext(scope, trades, currentTradingDayKey, startHour, legacyCurrency, strategyNames, excerpt, query)
+  if (cache.entries.size >= 12) cache.entries.delete(cache.entries.keys().next().value!)
+  cache.entries.set(key, context)
+  return context
+}
+
+function buildScopedContext(
+  scope: Exclude<AssistantScope, { kind: 'workbench' }>, trades: Trade[], currentTradingDayKey: string, startHour: number,
+  legacyCurrency: LegacyCashCurrencyAssumption | null | undefined, strategyNames: ReadonlyMap<string, string>,
+  excerpt = '', query?: AssistantQuestionFocus,
+): AssistantContext | null {
   if (scope.kind === 'record') {
     const trade = trades.find(item => item.id === scope.tradeId && !item.deletedAt)
     if (!trade) return null

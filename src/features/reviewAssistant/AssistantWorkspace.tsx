@@ -52,7 +52,7 @@ import { describeVerifiedStopFill, verifiedAutofill } from './verifiedAutofill'
 import { localWeeklyEvidence } from './weeklyEvidence'
 import { previewReviewAction, type ReviewActionPreview } from './commitReviewAction'
 import { assistantNavigationRequestName, directAssistantNavigation } from './assistantNavigation'
-import { isReadOnlyAssistantRequest, planMissingReviewTag, planNamedAssistantOperation } from './assistantBatchIntent'
+import { isReadOnlyAssistantRequest, planMissingReviewTag, planNamedAssistantOperation, planRecordOperations } from './assistantBatchIntent'
 import { buildManualReviewAnswer, requestedManualReview, requestsAtlasOperation, requestsSeparateOperation } from './manualReviewEvidence'
 import {
   DIAGNOSIS_EXCERPT_LIMIT, REVIEW_ACTION_LIMIT, REVIEW_ASSISTANT_SETTINGS_PATH, REVIEW_QUESTION_LIMIT,
@@ -65,12 +65,12 @@ import {
 import {
   executeAgentActionPlan, undoAgentActionPlan, type AgentExecutionReceipt,
 } from './agentActionPlan'
-import { assistantScopeKey, buildAssistantContext, type AssistantScope } from './conversationEvidence'
+import { assistantScopeKey, buildAssistantContext, type AssistantContext, type AssistantScope } from './conversationEvidence'
 import { resolveAssistantTarget, WEEKLY_EVIDENCE_QUESTION } from './reviewTarget'
 import { assistantPageScope } from './pageScope'
 import { useAssistantConversation, type AssistantTurn } from './useAssistantConversation'
 import { answerAssistantQuestion, answerTradingViewStopDistance, STOP_LINE_REVIEW_QUESTION } from './groundedAnswers'
-import { planAssistantQuestion } from './assistantQuestion'
+import { planAssistantQuestion, type AssistantQuestionPlan } from './assistantQuestion'
 import { WEEKLY_DIAGNOSIS_QUESTION, WEEKLY_READINESS_QUESTION } from './weeklyReviewQuestion'
 import {
   hashLibraryIdentity, readAssistantAgentPref, readAssistantLayoutPref,
@@ -78,11 +78,22 @@ import {
   type AssistantAgentPref, type AssistantLayoutPref,
 } from './conversationStorage'
 import { extractTradeAssetIds, loadTradeVisionImages } from './tradeImageEvidence'
-import { isSystemReviewQuestion, requestedSystemNavigation, SYSTEM_IMAGE_CONSENT } from './systemReview'
+import { caseImageConsentKey, isSystemReviewQuestion, requestedSystemNavigation, CASE_IMAGE_CONSENT, SYSTEM_IMAGE_CONSENT } from './systemReview'
+import { caseCorrection, draftCase, findSimilarCase } from './confirmedCase'
+import { feedbackDraftFromQuestion, feedbackScopeLabel, selectFeedbackMemory, type FeedbackMemory } from './feedbackMemory'
+import { useFeedbackMemory } from './useFeedbackMemory'
 import { useVoiceDictation } from './useVoiceDictation'
 
 const SETTINGS_RELATED_ERROR = /密钥|余额|模型|设置|地址/
 const ASSISTANT_DOCK_MEDIA = '(min-width: 1320px)'
+
+function feedbackForQuestion(items: readonly FeedbackMemory[] | undefined, plan: AssistantQuestionPlan, context: AssistantContext) {
+  const question = plan.question
+  if (!items?.length || plan.scope.kind !== 'record' || context.records.length !== 1 ||
+    (plan.topic.kind !== 'general' && plan.topic.kind !== 'stop-registration') || requestsAtlasOperation(question) ||
+    /复盘正文|复盘证据|准备补录|资料完整|缺图|自动补录/.test(question)) return []
+  return selectFeedbackMemory(items, context.records[0].symbol, question)
+}
 
 interface WorkspaceProps {
   visible: boolean
@@ -114,6 +125,10 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
   const stages = useStore(state => state.liveStages)
   const symbolCatalog = useStore(state => state.symbolCatalog)
   const sessionId = useStore(state => state.librarySession)
+  const feedbackMemory = useFeedbackMemory(visible)
+  const [savingFeedback, setSavingFeedback] = useState(false)
+  const [feedbackSaveError, setFeedbackSaveError] = useState<{ turnId: string; text: string }>()
+  const feedbackSavePending = useRef(false)
   const currency = useStore(state => state.profile.legacyCashCurrencyAssumption)
   const masked = useStore(state => state.display.privacyMode)
   const hideClosed = useStore(state => state.display.hideClosed)
@@ -245,7 +260,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
 
   const {
     conversation, status, waiting, waitingElsewhere, hasCurrentHistory, recentConversations, resetting,
-    update, submit, regenerate, resolvePendingAutofill, updateTurnExecutionReceipt, cancel, retry, resetCurrent,
+    update, submit, regenerate, resolveSavedFeedback, resolvePendingAutofill, updateTurnExecutionReceipt, cancel, retry, resetCurrent,
   } = useAssistantConversation({
     scopeKey: activeKey,
     scope,
@@ -416,15 +431,53 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     setPreviewError('')
     setSendError('')
     setAutofillError('')
+    const sentFrom = window.location.hash
     const lastReview = conversation.turns.at(-1)?.answer.systemReview
+    const recordScope = pageScope.kind === 'record' && scope.kind === 'record' && pageScope.tradeId === scope.tradeId
+    const correction = currentTrade && recordScope && caseCorrection(rawQuestion, /导航\s*4/.test(strategyNames.get(currentTrade.strategyId) ?? '') ||
+      Boolean(lastReview?.recordId === currentTrade.id && lastReview.rules?.some(rule => rule.navigation === 4)))
+    let proposal: ReturnType<typeof draftCase>
+    if (correction && currentTrade) {
+      if (correction.length > 240) { setSendError('请把这笔案例的决定性纠正缩短到 240 字以内。'); return }
+      try {
+        const reply = await api?.readSystemRules?.(lastReview?.recordId === currentTrade.id ? lastReview.versionId : undefined)
+        if (window.location.hash !== sentFrom || useStore.getState().librarySession !== sessionId) return
+        if (!reply?.ok || !reply.value) { setSendError('请先导入本地交易系统原文，再确认案例。'); return }
+        proposal = draftCase(currentTrade, correction, reply.value, lastReview?.rules?.map(rule => rule.id))
+        if (!proposal) { setSendError('保存案例需要这笔的原图和可定位的导航 4 条文。请补图或说明需要纠正的结构。'); return }
+      } catch { setSendError('无法读取案例规则，请重试。'); return }
+    }
+    const draft = proposal?.draft ?? (!requestsAtlasOperation(rawQuestion) && feedbackDraftFromQuestion(rawQuestion, currentTrade ?? scopeTrade, symbolCatalog))
+    if (draft && api?.changeFeedbackMemory) {
+      const plan = planAssistantQuestion({ question: rawQuestion, scope, currentWeek: week, symbolCatalog, symbolsFor, strategies,
+        currentRecordSymbol: scopeTrade?.symbol, findRecord: () => undefined })
+      submit({ ...plan, scope }, context, {
+        blocks: [proposal ? { title: '把这笔确认为导航 4 案例？',
+          text: `${draft.sourceRef} · ${draft.example!.assetIds.length} 张原图 · 原规则第 ${proposal.rule.line} 行
+${proposal.rule.text}`, evidence: [], verified: true }
+          : { title: '记住这条反馈？', text: `适用范围 · ${feedbackScopeLabel(draft.scope)}`, evidence: [], verified: true }],
+        actions: [], feedbackDraft: draft,
+      }, { questionText: rawQuestion })
+      return
+    }
     const sameRecord = currentTrade && lastReview?.recordId === currentTrade.id
-    const consent = Boolean(sameRecord && lastReview?.confirmImages && rawQuestion === SYSTEM_IMAGE_CONSENT)
+    const consent = Boolean(sameRecord && lastReview?.confirmImages && (lastReview.caseConsent ? rawQuestion === CASE_IMAGE_CONSENT : rawQuestion === SYSTEM_IMAGE_CONSENT))
     const supplement = sameRecord && lastReview?.needsEvidence && !requestsAtlasOperation(rawQuestion)
       ? /^补充[：:]\s*(\S[\s\S]*)$/u.exec(rawQuestion)?.[1] ?? (/^(?:图上|截图|报价源|[1-9]\d?[MH]图|当时|挂单时|入场时|是[\s，,：:]|没有|还没有)/i.test(rawQuestion) ? rawQuestion : undefined)
       : undefined
     const recheck = sameRecord && lastReview?.needsEvidence && rawQuestion === '重新核对这笔'
     const lookup = requestedSystemNavigation(rawQuestion)
-    if (isSystemReviewQuestion(rawQuestion) || lookup || consent || recheck || supplement) {
+    const caseQuestion = consent || supplement || recheck ? lastReview?.reviewQuestion ?? rawQuestion : rawQuestion
+    const singleReview = /^(?:请|帮我)?(?:复盘|核对|检查|分析)(?:一下)?(?:这笔|这单|当前记录)(?:交易|的执行)?[。！？?!]?$/u.test(caseQuestion)
+    let memories = feedbackMemory.list?.items
+    if (!memories && currentTrade && recordScope && (singleReview || consent || isSystemReviewQuestion(rawQuestion))) {
+      const loaded = await api?.listFeedbackMemories?.().catch(() => undefined)
+      if (window.location.hash !== sentFrom || useStore.getState().librarySession !== sessionId) return
+      if (loaded?.ok) memories = loaded.value.items
+    }
+    const candidate = !lookup && currentTrade && recordScope ? findSimilarCase(memories ?? [], currentTrade, trades,
+      strategyNames.get(currentTrade.strategyId) ?? '', caseQuestion) : undefined
+    if (isSystemReviewQuestion(rawQuestion) || (singleReview && candidate) || lookup || consent || recheck || supplement) {
       const targetScope = lookup ? scope : pageScope
       const plan = planAssistantQuestion({
         question: lookup ? rawQuestion : '按我的交易系统核对这笔', scope: targetScope, currentWeek: week,
@@ -435,18 +488,24 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
         currency, strategyNames, '', plan)
       if (!requestContext) return
       if (!lookup && override) setOverride(null)
-      if (consent) update({ includeImages: true })
+      if (consent && !lastReview?.caseConsent) update({ includeImages: true })
+      const reviewModel = settings?.configured ? { name: settings.model, baseUrl: settings.baseUrl ?? DEFAULT_AI_BASE_URL } : undefined
       submit(plan, requestContext, undefined, {
         questionText: rawQuestion,
         systemReview: {
+          candidate,
+          caseOnly: singleReview,
+          compareImages: !!(consent && candidate && currentTrade && lastReview?.caseConsent === caseImageConsentKey(candidate, currentTrade, reviewModel)),
           trade: lookup ? undefined : currentTrade,
-          question: consent || supplement || recheck ? plan.question : rawQuestion,
+          question: caseQuestion,
           lookup,
           followUp: supplement,
           versionId: consent || supplement || recheck ? lastReview?.versionId : undefined,
           seeImages: consent || (targetScope.kind === 'record' && scope.kind === 'record' && targetScope.tradeId === scope.tradeId && conversation.includeImages),
+          customPrompt: settings?.prompts?.[currentTrade?.tradeKind === 'case' ? 'single-case' : 'single-trade'],
           supportsVision: visionSupported,
-          model: settings?.configured ? { name: settings.model, baseUrl: settings.baseUrl ?? DEFAULT_AI_BASE_URL } : undefined,
+          feedback: !lookup ? feedbackForQuestion(feedbackMemory.list?.items, plan, requestContext) : undefined,
+          model: reviewModel,
         },
       })
       return
@@ -472,6 +531,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       ? effectiveExcerpt : ''
     const requestContext = buildAssistantContext(effectiveScope, trades, currentTradingDayKey, tradingDayStartHour, currency, strategyNames, excerpt, plan)
     if (!requestContext) return
+    const matchedFeedback = feedbackForQuestion(feedbackMemory.list?.items, plan, requestContext)
     const closeout = /^(?:请|帮我|请帮我)?\s*(?:把|给)?(本周|这周|当前周|上周)(?:的交易|交易)?(?:收尾|做个收尾)[。！!]?$/u.exec(rawQuestion.normalize('NFKC').trim())
     if (closeout) {
       const target = closeout[1] === '当前周' ? (scope.kind === 'week' ? scope.target : selectedWeek)
@@ -490,7 +550,9 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     }
     const normalized = rawQuestion.normalize('NFKC').trim()
     const priorTurn = conversation.turns.at(-1)
-    const batch = planMissingReviewTag(plan, requestContext, agentEnv) ?? planNamedAssistantOperation(rawQuestion, agentEnv, priorTurn?.question, priorTurn?.answer.blocks[0]?.text)
+    const recordBatch = effectiveScope.kind === 'record' && requestsSeparateOperation(rawQuestion) && requestContext.tradesByAlias.E1
+      ? planRecordOperations(rawQuestion, requestContext.tradesByAlias.E1, agentEnv) : undefined
+    const batch = recordBatch ?? planMissingReviewTag(plan, requestContext, agentEnv) ?? planNamedAssistantOperation(rawQuestion, agentEnv, priorTurn?.question, priorTurn?.answer.blocks[0]?.text)
     if (batch) {
       const actionPlan = batch.rich?.actionPlan
       if (agentPref.executionMode === 'auto-light' && actionPlan?.items.every(item => item.risk === 'L1')) {
@@ -526,8 +588,11 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       submit(plan, requestContext, answer, { questionText: rawQuestion })
       return
     }
+    const compound = requestsSeparateOperation(rawQuestion)
+    const tradingViewStop = !compound && !requestsAtlasOperation(rawQuestion)
+      ? answerTradingViewStopDistance(requestContext, plan, matchedFeedback) : undefined
     const manualReview = requestedManualReview(plan)
-    if (manualReview) {
+    if (manualReview && !tradingViewStop?.appliedFeedback?.length && !(matchedFeedback.length && settings?.configured)) {
       const { answer, context: reviewContext } = buildManualReviewAnswer(requestContext, trades, manualReview)
       submit(plan, reviewContext, answer, {
         questionText: rawQuestion,
@@ -537,13 +602,10 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     }
     const readinessFilter = topic.kind === 'diagnosis' ? 'all' : topic.kind === 'readiness' ? topic.filter : undefined
     const canThinkNow = Boolean(api && settings?.configured)
-    const compound = requestsSeparateOperation(rawQuestion)
     const stopRepair = !compound && topic.kind === 'repair' && (topic.intent.field === 'initialStop' || topic.intent.field === 'stopPips')
     const readOnly = isReadOnlyAssistantRequest(normalized)
     const hasExactPerformance = topic.kind === 'performance' || topic.kind === 'average'
     const useLocalEngine = readOnly || stopRepair || !canThinkNow || Boolean(sendOptions?.forceLocal)
-    const tradingViewStop = !compound && !requestsAtlasOperation(rawQuestion)
-      ? answerTradingViewStopDistance(requestContext, plan) : undefined
     const local = tradingViewStop ?? (isPreset && !canThinkNow
       ? localWeeklyEvidence(requestContext, effectiveScope, agentEnv)
       : (useLocalEngine || hasExactPerformance) && !compound
@@ -622,6 +684,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       ...(visionImages?.length ? { visionImages } : {}),
       customPrompt: settings?.prompts?.[promptId],
       playbook: settings?.playbook,
+      feedback: matchedFeedback,
       thinkingMode: agentPref.thinkingMode,
       executionMode: agentPref.executionMode,
     })
@@ -638,6 +701,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     visionSupported, latestNoteRaw, trades, effectiveExcerpt, currentTradingDayKey, tradingDayStartHour, currency,
     strategyNames, api, settings, settingsError, activeKey, sessionId, orderHistory, submit, voice, quickNotes, backtestProjects, weeklyReviews,
     agentPref.thinkingMode, agentPref.executionMode, agentEnv, navigate, onClose, update, selectedWeek, refreshSettings, selectedVisibleIds,
+    feedbackMemory.list,
   ])
 
   useEffect(() => {
@@ -698,7 +762,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
   const isWaitingHere = status?.kind === 'waiting'
   const canThink = Boolean(api && settings?.configured)
   const canAsk = Boolean(context)
-  const openSettings = () => { onClose(); navigate(REVIEW_ASSISTANT_SETTINGS_PATH) }
+  const openSettings = () => { onClose(); navigate(REVIEW_ASSISTANT_SETTINGS_PATH + '?section=connection') }
   const clearTransient = () => { setEvidence(null); setDraftOpen(false); setRepair(null); setPreviewError(''); setSendError(''); setAutofillError('') }
   const toggleLayoutMode = () => {
     setLayout(previous => {
@@ -813,10 +877,31 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     regenerate(turn.id, latestContext, {
       customPrompt: settings?.prompts?.[promptId],
       playbook: settings?.playbook,
+      feedback: feedbackForQuestion(feedbackMemory.list?.items, turn.plan, latestContext),
       thinkingMode: agentPref.thinkingMode,
       executionMode: agentPref.executionMode,
       ...(visionImages?.length ? { visionImages } : {}),
     })
+  }
+  const saveFeedback = async (turn: AssistantTurn) => {
+    const draft = turn.answer.feedbackDraft
+    if (!draft || feedbackSavePending.current) return
+    feedbackSavePending.current = true
+    setSavingFeedback(true)
+    setFeedbackSaveError(undefined)
+    try {
+      const saved = await feedbackMemory.change({ kind: 'create', draft })
+      resolveSavedFeedback(turn.id, saved)
+    } catch (error) {
+      setFeedbackSaveError({ turnId: turn.id, text: userFacingErrorMessage(error, '无法保存这条反馈。') })
+    } finally {
+      feedbackSavePending.current = false
+      setSavingFeedback(false)
+    }
+  }
+  const retryWithCurrentFeedback = () => {
+    if (!status || status.kind === 'waiting') return
+    retry(feedbackForQuestion(feedbackMemory.list?.items, status.attempt.plan, status.attempt.context))
   }
   const detailStateFor = (trade: Trade) => currentTrade
     ? relatedTradeDetailState(currentTrade.id, trade.id, location.state)
@@ -1280,6 +1365,10 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
           onConfirmAutofill={turn => void confirmPendingAutofill(turn)}
           onRegenerate={turn => void handleRegenerate(turn)}
           onPromoteToAi={turn => void handleRegenerate(turn)}
+          onSaveFeedback={turn => void saveFeedback(turn)}
+          feedbackBusy={!feedbackMemory.list || savingFeedback}
+          feedbackReadError={feedbackMemory.error}
+          feedbackSaveError={feedbackSaveError}
           onCancel={() => cancel(activeKey)}
           onExecuteActionPlan={handleExecuteActionPlan}
           onUndoActionPlan={handleUndoActionPlan}
@@ -1303,10 +1392,10 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
         {status?.kind === 'error' && <InlineStatus tone="error" compact title={status.message}
           action={<div className="assistant-pending-autofill-actions">
             {statusNeedsSettings && <Button size="sm" variant="bordered" onClick={openSettings}>模型设置</Button>}
-            <Button size="sm" variant="bordered" onClick={retry}>重试</Button>
+            <Button size="sm" variant="bordered" onClick={retryWithCurrentFeedback}>重试</Button>
           </div>} />}
         {status?.kind === 'cancelled' && <InlineStatus tone="neutral" compact title="已取消本次提问。"
-          action={<Button size="sm" variant="bordered" onClick={retry}>重试</Button>} />}
+          action={<Button size="sm" variant="bordered" onClick={retryWithCurrentFeedback}>重试</Button>} />}
         {conversation.followUpRef && <div className="assistant-follow-up">
           <span className="assistant-meta">追问依据 · {conversation.followUpRef}</span>
           <IconButton label="移除追问依据" size="sm" disabled={isWaitingHere}

@@ -262,6 +262,10 @@ function withStorage<T>(operation: (lib: LibraryStorage) => T | Promise<T>): Pro
   )
 }
 
+export function withActiveLibraryIdentity<T>(operation: (target: LibraryTarget, lifecycleId: string) => T): Promise<T> {
+  return withStorage(library => operation(library.getOpenedTarget(), library.getLifecycleId()))
+}
+
 async function chooseJournalFile(
   event: IpcMainInvokeEvent,
   purpose: 'import' | 'export' | 'purge-recovery',

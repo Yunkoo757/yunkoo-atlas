@@ -5,6 +5,7 @@ import type { AssistantQuestionPlan } from './assistantQuestion'
 import { REVIEW_GAP_LABELS, type ReviewAnswer, type ReviewAnswerFact, type ReviewEvidenceItem } from './contracts'
 import { DRAFT_REQUEST, stopLineDraft } from './stopLinePolicy'
 import { plannedStopDistance, tradingViewStopEvidence } from './priceEvidence'
+import { feedbackStopOrder, type FeedbackCitation } from './feedbackMemory'
 import { formatPositionQuantity } from './positionEvidence'
 import { hasRequestedStop, type StopRegistrationField } from './stopRegistration'
 import { weeklyAverageAnswer } from './weeklyAverage'
@@ -72,12 +73,17 @@ function stopAnswer(record: ReviewEvidenceItem, question: string): ReviewAnswer 
   ])
 }
 
-export function answerTradingViewStopDistance(context: AssistantContext, plan: AssistantQuestionPlan): ReviewAnswer | undefined {
+export function answerTradingViewStopDistance(context: AssistantContext, plan: AssistantQuestionPlan,
+  feedback: readonly FeedbackCitation[] = [],
+): ReviewAnswer | undefined {
   const question = plan.question.normalize('NFKC')
+  if (/缺不缺|缺少|是否登记|有没有登记|是否填|补录|补上/.test(question)) return undefined
+  const order = /止损/.test(question) && !/pips?\b|为什么|为何|合适|建议|怎么设|先.{0,30}(?:再|然后|接着)/i.test(question)
+    ? feedbackStopOrder(feedback) : undefined
   const comparison = (/trading\s*view|ticks?\b/i.test(question) && /止损|价差|pips?\b|ticks?\b/i.test(question)) ||
     /(?:为什么|为啥|为何|怎么).{0,80}\d+(?:\.\d+)?\s*pips?\b/i.test(question)
   const singleStop = /止损.{0,8}(?:多少|几(?:个)?点|点数|距离)|(?:多少|几(?:个)?).{0,5}(?:止损|pips?)/i.test(question)
-  if ((!comparison && (!singleStop || /pips?\b/i.test(question) || /为什么|为何|合适|建议|怎么看|怎么设/.test(question))) ||
+  if ((!order && !comparison && (!singleStop || /pips?\b/i.test(question) || /为什么|为何|合适|建议|怎么看|怎么设/.test(question))) ||
     (plan.topic.kind !== 'general' && plan.topic.kind !== 'stop-registration')) return undefined
   const rows = plan.refs.length ? context.records.filter(row => plan.refs.includes(row.displayRef.toUpperCase()))
     : context.summary.type.startsWith('single-') ? context.records : []
@@ -87,11 +93,11 @@ export function answerTradingViewStopDistance(context: AssistantContext, plan: A
   if (!prices) return undefined
   const ticks = tradingViewStopEvidence(row.symbol, prices, row.side)
   if (!ticks) return undefined
-  if (!comparison && plan.topic.kind === 'general') return stopAnswer(row, question)
+  if (!order && !comparison && plan.topic.kind === 'general') return stopAnswer(row, question)
   const stop = prices.initialStop ?? prices.recordedStop
   const distance = plannedStopDistance(prices, row.side)
   const equivalentPips = distanceInPips(row.symbol, distance)
-  return one(`${row.displayRef} · TradingView 止损距离`,
+  const answer = one(`${row.displayRef} · TradingView 止损距离`,
     `这份 ${row.symbol} 报价每变动 ${ticks.tickSize} 为 1 tick。TradingView 仓位工具按 tick 计数。`, [row.ref], [
       ...(prices.recordedEntry == null ? [] : [fact('登记入场价', fmtPrice(prices.recordedEntry))]),
       ...(stop == null ? [] : [fact('登记止损价', fmtPrice(stop))]),
@@ -104,6 +110,14 @@ export function answerTradingViewStopDistance(context: AssistantContext, plan: A
       ...(ticks.actual != null && prices.brokerStopExit != null ? [fact('止损成交价', fmtPrice(prices.brokerStopExit)),
         fact('实际止损成交距离', `${ticks.actual} ticks`)] : []),
     ])
+  if (order && ticks.planned != null && ticks.actual != null) {
+    const planned = fact('计划止损距离', `${ticks.planned} ticks`)
+    const actual = fact('实际止损成交距离', `${ticks.actual} ticks`)
+    const rest = answer.blocks[0].facts?.filter(item => item.label !== planned.label && item.label !== actual.label) ?? []
+    answer.blocks[0].facts = [...(order.actualFirst ? [actual, planned] : [planned, actual]), ...rest]
+    answer.appliedFeedback = [order.memory]
+  }
+  return answer
 }
 
 function recordFacts(record: ReviewEvidenceItem, question: string) {

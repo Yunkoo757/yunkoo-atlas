@@ -14,10 +14,12 @@ import { hasStopLineEvidence, stopLineDraft } from './stopLinePolicy'
 import { answerDirectAgentMetric, filterModelFinancialClaims } from './verifiedAgentFacts'
 import { isReadOnlyAssistantRequest } from './assistantBatchIntent'
 import type { AssistantQuestionFocus } from './assistantQuestion'
+import { missingPlannedOperations } from './assistantBatchIntent'
 import { requestsAtlasOperation, requestsSeparateOperation } from './manualReviewEvidence'
 import { DurableStorePublishError } from '@/lib/committedPublish'
 import { assistantMarkdownSections } from './assistantMarkdown'
 import { weekEndFor } from '@/data/weeklyReviews'
+import { acknowledgeFeedback, feedbackModelInstructions, feedbackOpening, matchedFeedbackOpening, type FeedbackCitation } from './feedbackMemory'
 
 const MAX_TOOL_ROUNDS = 10
 const SAMPLE_RECORDS_MAX_CHARS = 9000
@@ -36,6 +38,7 @@ export interface AgentLoopParams {
   visionImages?: string[]
   thinkingMode?: AgentThinkingMode
   executionMode?: AgentExecutionMode
+  feedback?: readonly FeedbackCitation[]
   env: ToolExecutionEnv
   callStep: (step: AgentStepRequest) => Promise<AgentStepResponse>
   onProgress: (label: string) => void
@@ -46,6 +49,7 @@ function tryParseStructuredReply(raw: string): {
   blocks?: { title?: string; text: string; evidence?: string[] }[]
   actions?: { action: string; criteria: string; evidence?: string[] }[]
   followUps?: string[]
+  appliedFeedback?: unknown
 } | null {
   const trimmed = raw.trim()
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim()
@@ -78,7 +82,7 @@ function tryParseStructuredReply(raw: string): {
     const followUps = Array.isArray(parsed.followUps)
       ? parsed.followUps.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()) && x.trim().length <= 100).map(x => x.trim()).slice(0, 2)
       : undefined
-    return { blocks, actions, followUps }
+    return { blocks, actions, followUps, appliedFeedback: parsed.appliedFeedback }
   } catch {
     return null
   }
@@ -100,7 +104,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
 }> {
   const {
     requestId, question, scopeLabel, context, scope, history, customPrompt, playbook, visionImages,
-    thinkingMode = 'fast', executionMode = 'confirm', env, callStep, onProgress, isAborted,
+    thinkingMode = 'fast', executionMode = 'confirm', env, callStep, onProgress, isAborted, feedback = [],
   } = params
 
   if (isAborted()) throw new Error('已取消本次提问。')
@@ -123,7 +127,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       : scope?.kind === 'record' ? { ...env, readScope: { recordIds: [scope.tradeId] } } : { ...env }
   const selectedOnly = /(?:勾选|选中)/.test(question) && scope?.kind === 'workbench'
   scopedEnv.writePolicy = {
-    readOnly: isReadOnlyAssistantRequest(question),
+    readOnly: Boolean(feedback.length) || isReadOnlyAssistantRequest(question),
     selectedOnly,
     requiresResultSet: selectedOnly && !requestedRecordRefs(question).length,
     globalTagChanges: /标签库|全库|全局|(?:全部|所有)记录.{0,8}标签/.test(question),
@@ -171,7 +175,9 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       `范围内代表性样本（共 ${context.eligibleCount} 条，当前列出 ${offeredRecords.length} 条）：${JSON.stringify(offeredRecords)}`,
     ].filter(Boolean).join('\n'),
     customPrompt ? `用户自定义诊断偏好：\n${customPrompt}` : '',
+    feedbackModelInstructions(feedback),
     '完成所有必要的查库和 `plan_*` 规划后，用清晰简洁的中文总结你的发现与已规划好的操作。如需给出单条周复盘行动草稿或追问建议，可返回 JSON：{"blocks":[{"title":"结论","text":"正文","evidence":["TRD-368"]}],"actions":[{"action":"行动","criteria":"验收标准","evidence":["TRD-368"]}],"followUps":["直接可发送的追问"]}。若已通过 `plan_*` 工具生成执行计划，actions 保持空数组避免重复。',
+    feedback.length ? '本次最终回复使用 JSON 对象 {"blocks":[{"text":"结论正文","evidence":[]}],"appliedFeedback":["M1"]}。只写实际采用的反馈编号，未采用时用空数组。' : '',
   ].filter(Boolean)
 
   const userContent: string | AgentContentPart[] = visionImages?.length
@@ -191,24 +197,33 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   ]
 
   const sideEffects: ToolExecutionSideEffects = { charts: [], actionItems: [], referencedTrades: [] }
+  const tools = feedback.length ? ASSISTANT_AGENT_TOOLS.filter(tool => !/^(?:plan_|control_workspace$)/.test(tool.function.name)) : ASSISTANT_AGENT_TOOLS
+  const allowedTools = new Set(tools.map(tool => tool.function.name))
   const toolSteps: string[] = []
   const seenSignatures = new Set<string>()
   let finalText = ''
   const unresolvedFailures = new Map<string, { label: string; reason: string; round: number }>()
 
+  let requestedCompletion = false
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     if (isAborted()) throw new Error('已取消本次提问。')
     const allowTools = round < MAX_TOOL_ROUNDS - 1 && messages.length + AGENT_STEP_TOOL_CALL_LIMIT + 1 <= AGENT_MESSAGE_LIMIT
     const step = await callStep({
       id: requestId,
       messages,
-      tools: allowTools ? ASSISTANT_AGENT_TOOLS : undefined,
+      tools: allowTools ? tools : undefined,
       maxTokens: thinkingMode === 'deep' ? 3600 : 2800,
       thinkingMode,
     })
     if (isAborted()) throw new Error('已取消本次提问。')
 
     if (!step.toolCalls.length || !allowTools) {
+      const missing = missingPlannedOperations(question, sideEffects.actionItems)
+      if (missing.length && allowTools && !requestedCompletion && round + 2 < MAX_TOOL_ROUNDS && !feedback.length) {
+        requestedCompletion = true
+        messages.push({ role: 'user', content: '请补全原请求中的剩余操作：' + missing.join('、') + '。仅规划缺失项。' })
+        continue
+      }
       finalText = step.content
       if (step.toolCalls.length || !allowTools) unresolvedFailures.set('tool_limit', {
         label: '本轮工具调用已到上限', reason: '请核对已生成的计划，剩余步骤可以分开继续。', round,
@@ -232,7 +247,9 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       toolSteps.push(label)
       onProgress(`第 ${round + 1} 步 · 正在${label}…`)
       let output: string
-      if (seenSignatures.has(signature)) {
+      if (!allowedTools.has(call.function.name)) {
+        output = JSON.stringify({ error: '当前请求不能使用这个工具。' })
+      } else if (seenSignatures.has(signature)) {
         output = JSON.stringify({ error: '重复调用了相同参数的工具，请基于已有结果继续下一步或直接总结回复。' })
       } else {
         seenSignatures.add(signature)
@@ -289,6 +306,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   }
 
   const parsed = tryParseStructuredReply(finalText)
+  const reportedFeedback = acknowledgeFeedback(feedback, parsed?.appliedFeedback)
   let blocks: ReviewAnswerBlock[]
   let actions: ReviewProposedAction[] = []
   let followUps: string[] | undefined
@@ -311,7 +329,10 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       evidence: resolveRefs([], `${b.title ?? ''} ${b.text}`),
     }))
   }
-  blocks = blocks.map(block => filterModelFinancialClaims(block, offeredRecords))
+  const openings = feedback.map(item => ({ item, opening: feedbackOpening(item) }))
+  const verifiedOpening = openings.flatMap(({ opening }) => opening ? [opening] : [])
+    .map(opening => matchedFeedbackOpening(blocks[0]?.text ?? '', opening)).find(Boolean)
+  blocks = blocks.map((block, index) => filterModelFinancialClaims(block, offeredRecords, index === 0 ? verifiedOpening : undefined))
 
   if (hasStopLineEvidence(context.summary) && /停做线|连亏|重进/.test(question) && actions.length) {
     const stopRefs = context.records.filter(r => r.afterStop).map(r => r.ref).slice(0, 8)
@@ -328,7 +349,11 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
       items: sideEffects.actionItems,
     }
     const allLight = actionPlan.items.every(item => item.risk === 'L1')
-    if (executionMode === 'auto-light' && allLight && !unresolvedFailures.size && !(requestsSeparateOperation(question) && /核对|复盘正文|找出|筛出|筛选|随记|下周行动|手册/.test(question))) {
+    const missing = missingPlannedOperations(question, sideEffects.actionItems)
+    if (missing.length) {
+      blocks = [{ title: '计划仍有漏项', text: '尚未规划' + missing.join('、') + '。已准备的操作可在计划中查看。', evidence: [], verified: true }]
+    }
+    if (executionMode === 'auto-light' && allLight && !missing.length && !unresolvedFailures.size && !(requestsSeparateOperation(question) && /核对|复盘正文|找出|筛出|筛选|随记|下周行动|手册/.test(question))) {
       try {
         onProgress(`正在自动执行 ${actionPlan.items.length} 项轻量操作…`)
         executionReceipt = await executeAgentActionPlan(
@@ -344,7 +369,7 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   }
 
   if (!executionReceipt && requestsAtlasOperation(question)) {
-    const reportsWrite = /(?:已(?:经)?(?:为.*)?(?:保存|写入|修改|删除|新建|添加|补录|打上)|执行成功)/
+    const reportsWrite = /(?:已(?:经)?(?:为.*)?(?:保存|写入|修改|删除|新建|添加|补录|打上)|执行成功|已处理|已完成)/
     blocks = blocks.map(block => ({
       ...block, title: block.title && !reportsWrite.test(block.title) ? block.title : undefined,
       text: block.text.split(/(?<=[。！？])|\n/).filter(line => !reportsWrite.test(line)).join('').trim(),
@@ -362,10 +387,15 @@ export async function runReviewAgentLoop(params: AgentLoopParams): Promise<{
   })
   if (sideEffects.metricBlocks?.length) blocks.push(...sideEffects.metricBlocks.slice(-4))
 
+  const appliedFeedback = openings.filter(({ item, opening }) => opening
+    ? matchedFeedbackOpening(blocks[0]?.text ?? '', opening)
+    : reportedFeedback.includes(item)).map(({ item }) => item)
   const answer: RichReviewAnswer = {
     blocks,
     actions: actionPlan ? [] : actions,
     ...(followUps?.length ? { followUps } : {}),
+    ...(appliedFeedback.length ? { appliedFeedback } : {}),
+    ...(feedback.length ? { feedbackContext: true } : {}),
     rich: {
       ...(toolSteps.length ? { toolSteps: [...new Set(toolSteps)] } : {}),
       ...(sideEffects.charts.length ? { charts: sideEffects.charts } : {}),

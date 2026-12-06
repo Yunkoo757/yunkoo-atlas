@@ -29,6 +29,7 @@ export interface ReviewAssistantSettings {
   model: string
   configured: boolean
   needsMigration: boolean
+  previousPrompts?: ReviewAssistantPrompts
   prompts: ReviewAssistantPrompts
   baseUrl?: string
   visionEnabled?: boolean
@@ -215,6 +216,10 @@ export interface ReviewAnswer {
   blocks: ReviewAnswerBlock[]
   actions: ReviewProposedAction[]
   systemReview?: import('./systemReview').SystemReviewDetails
+  feedbackDraft?: import('./feedbackMemory').FeedbackDraft
+  savedFeedback?: import('./feedbackMemory').FeedbackCitation
+  appliedFeedback?: import('./feedbackMemory').FeedbackCitation[]
+  feedbackContext?: true
   relatedEvidence?: string[]
   followUps?: string[]
   reviewRecord?: { alias: string; original: string; state: 'missing' | 'screenshots' | 'supplement' }

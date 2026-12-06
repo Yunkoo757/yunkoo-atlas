@@ -19,7 +19,13 @@ import { filterModelFinancialClaims } from './verifiedAgentFacts'
 import type { ToolExecutionEnv } from './assistantTools'
 import type { AgentExecutionMode, AgentThinkingMode, RichReviewAnswer } from './agentContracts'
 import type { AgentExecutionReceipt } from './agentActionPlan'
-import { runSystemReview, systemReviewAnswer, type SystemReviewRequest } from './systemReview'
+import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
+import { indexSystemRules } from './systemRules'
+import { loadTradeVisionAssets } from './tradeImageEvidence'
+import { compareCase, compareCaseImages } from './confirmedCase'
+import { planRecordOperations } from './assistantBatchIntent'
+import { runSystemReview, systemReviewAssetIds, systemReviewAnswer, type SystemReviewRequest } from './systemReview'
+import type { FeedbackCitation } from './feedbackMemory'
 
 export interface AssistantTurn {
   id: string
@@ -81,6 +87,7 @@ interface QuestionAttempt {
   thinkingMode?: AgentThinkingMode
   executionMode?: AgentExecutionMode
   systemReview?: SystemReviewRequest
+  feedback?: readonly FeedbackCitation[]
 }
 
 export type RequestStatus =
@@ -95,6 +102,9 @@ const empty: Conversation = {
 const joinAnswer = (answer: ReviewAnswer) => answer.blocks.map(block => [
   block.title, block.text, ...(block.facts?.map(fact => `${fact.label} ${fact.value}`) ?? []),
 ].filter(Boolean).join(' · ')).join('\n').slice(0, 1800)
+
+const includeInModelHistory = (turn: AssistantTurn) => !turn.answer.feedbackDraft && !turn.answer.savedFeedback &&
+  !turn.answer.appliedFeedback?.length && !turn.answer.feedbackContext
 
 export function useAssistantConversation(options: {
   scopeKey: string
@@ -167,9 +177,19 @@ export function useAssistantConversation(options: {
     }
   }, [libraryKey])
 
-  // 持久化当前资料库对话到本地存储
+  const lastArchive = useRef<{ library: string; threads: Record<string, Conversation> } | null>(null)
+  // 输入草稿变化无需重新构建或同步写入整个历史。
+
   useEffect(() => {
     if (!libraryKey || loadedLibraryRef.current !== libraryKey) return
+    const last = lastArchive.current
+    lastArchive.current = { library: libraryKey, threads: conversations }
+    if (last?.library === libraryKey && Object.keys(last.threads).length === Object.keys(conversations).length &&
+      Object.entries(conversations).every(([key, thread]) => {
+        const old = last.threads[key]
+        return old && old.turns === thread.turns && old.chosen === thread.chosen && old.scope === thread.scope &&
+          old.scopeLabel === thread.scopeLabel && old.updatedAt === thread.updatedAt && old.followUpRef === thread.followUpRef
+      })) return
     const items: PersistedConversation[] = []
     for (const [key, thread] of Object.entries(conversations)) {
       if (!thread.scope || (!thread.turns.length && !thread.chosen)) continue
@@ -277,8 +297,8 @@ export function useAssistantConversation(options: {
       [targetKey]: {
         ...(previous[targetKey] ?? empty),
         ...patch,
-        scope: targetKey === scopeKey ? scope : (previous[targetKey]?.scope ?? patch.scope),
-        scopeLabel: targetKey === scopeKey ? scopeLabel : (previous[targetKey]?.scopeLabel ?? patch.scopeLabel),
+        scope: patch.scope ?? previous[targetKey]?.scope ?? (targetKey === scopeKey ? scope : undefined),
+        scopeLabel: patch.scopeLabel ?? previous[targetKey]?.scopeLabel ?? (targetKey === scopeKey ? scopeLabel : undefined),
       },
     }))
   }, [scopeKey, scope, scopeLabel])
@@ -312,7 +332,7 @@ export function useAssistantConversation(options: {
     const session = useStore.getState().librarySession
     const isCurrent = () => active.current === attempt && useStore.getState().librarySession === session
     try {
-      let answer: ReviewAnswer
+      let answer: RichReviewAnswer
       let finalContext = attempt.context
       const askWithoutTools = async () => {
         if (requestsAtlasOperation(attempt.question)) {
@@ -336,14 +356,64 @@ export function useAssistantConversation(options: {
             { recordId: review.trade?.id, openSettings: true })
         } else {
           review.versionId = loaded.value.id
-          answer = await runSystemReview(attempt.request.id, review, loaded.value, async step => {
+          const callModel = async (step: import('./agentContracts').AgentStepRequest) => {
+            if (!isCurrent()) throw new Error('已取消本次核对。')
             if (!api.agentStep) throw new Error('当前客户端无法连接核对模型。')
             const reply = await api.agentStep(step)
             if (!reply.ok) throw new Error(reply.error)
             return reply.value
-          }, isCurrent)
+          }
+          answer = await runSystemReview(attempt.request.id, review, loaded.value, callModel, isCurrent)
+          const candidate = review.candidate
+          if (candidate && review.trade && review.model && !answer.systemReview?.confirmImages && isCurrent()) {
+            const liveMemory = await api.listFeedbackMemories?.()
+            const stillActive = liveMemory?.ok && liveMemory.value.items.some(item =>
+              item.id === candidate.id && item.revision === candidate.revision && item.active)
+            const historical = stillActive && candidate.example.versionId !== loaded.value.id
+              ? await api.readSystemRules?.(candidate.example.versionId) : undefined
+            const version = candidate.example.versionId === loaded.value.id ? loaded.value : historical?.ok ? historical.value : undefined
+            const rule = stillActive && version && indexSystemRules(version.markdown).excerpts.find(row =>
+              row.navigation === 4 && row.id === candidate.example.ruleId)
+            const current = [stripNoteToPlainText(review.trade.note).slice(0, 1400),
+              ...answer.systemReview?.evidence?.flatMap(row => row.observation ? [row.observation] : []) ?? []].filter(Boolean).join('\n')
+            if (rule && version && (current || review.compareImages) && isCurrent()) {
+              try {
+                const pair = review.compareImages && review.supportsVision ? await Promise.all([
+                  loadTradeVisionAssets(candidate.example.assetIds.slice(0, 2), isCurrent),
+                  loadTradeVisionAssets(systemReviewAssetIds(review.trade).slice(0, 2), isCurrent),
+                ]) : undefined
+                if (!isCurrent()) return
+                const comparison = pair ? await compareCaseImages(candidate, rule, version.label, pair[0], pair[1], callModel, attempt.request.id, review.model)
+                  : await compareCase(candidate, rule, version.label, current, callModel, attempt.request.id, review.model)
+                if (comparison.rows.length) {
+                  answer.systemReview = { ...answer.systemReview, comparison }
+                  if (pair && review.caseOnly) answer.blocks = [{ title: '导航 4 · 原图对照', text: '展开每项依据，可以核对两笔观察并打开对应原图。', evidence: [] }]
+                  if (!review.supportsVision) answer.blocks = [{ title: '导航 4 · 记录对照', text: '本次依据登记文字与已确认纠正比较条件。原图可在下方查看，图上结构仍待核对。', evidence: [] }]
+                }
+                else if (pair) {
+                  answer.systemReview = { ...answer.systemReview, comparison, needsEvidence: true }
+                  if (review.caseOnly) answer.blocks = []
+                  answer.blocks.push({ title: '案例对照 · 证据不足', text: '两张原图不足以核实所引条件。请补一张能看清关键结构和决策时点的截图。', evidence: [] })
+                } else answer.blocks.push({ text: '已查到同导航的案例，但现有记录不足以核实可引用的相同或不同条件。', evidence: [] })
+                if (version.id !== loaded.value.id && comparison.rows.length) answer.blocks.push({
+                  text: '原案例引用的是旧版规则。此次对照仅说明两笔记录的异同。', evidence: [], verified: true })
+              } catch (error) {
+                if (!isCurrent()) return
+                answer.blocks.push({ text: userFacingErrorMessage(error, '案例对照未完成，请重新核对这笔。'), evidence: [] })
+              }
+            }
+          }
         }
-      } else if (manualReview) {
+        const suffix = review.question.match(/(?:这笔|当前记录|当前案例|这条)[，,]\s*(?:再|并|然后)?(.+)$/u)?.[1]
+        if (review.trade && suffix && requestsAtlasOperation(suffix)) {
+          const proposal = planRecordOperations(suffix, review.trade, agentEnvRef.current)
+          if (proposal?.rich?.actionPlan) {
+            answer = { ...answer, rich: proposal.rich, blocks: [...answer.blocks, ...proposal.blocks] }
+          } else {
+            answer.blocks.push({ title: '待处理的操作', text: suffix, evidence: [], verified: true })
+          }
+        }
+      } else if (manualReview && !attempt.feedback?.length) {
         const review = buildManualReviewAnswer(attempt.context, agentEnvRef.current.trades, manualReview)
         answer = review.answer
         finalContext = review.context
@@ -359,6 +429,7 @@ export function useAssistantConversation(options: {
             history: attempt.request.history,
             customPrompt: attempt.customPrompt,
             playbook: attempt.playbook,
+            feedback: attempt.feedback,
             visionImages: attempt.visionImages,
             thinkingMode: attempt.thinkingMode ?? thinkingMode,
             executionMode: attempt.executionMode ?? executionMode,
@@ -436,6 +507,7 @@ export function useAssistantConversation(options: {
       thinkingMode?: AgentThinkingMode
       executionMode?: AgentExecutionMode
       systemReview?: SystemReviewRequest
+      feedback?: readonly FeedbackCitation[]
     },
   ) => {
     const question = (submitOptions.questionText ?? conversation.input).trim()
@@ -448,7 +520,7 @@ export function useAssistantConversation(options: {
       summary: context.summary,
       records: context.records,
       followUpRef: plan.followUpRef,
-      history: conversation.turns.slice(-REVIEW_HISTORY_LIMIT)
+      history: conversation.turns.filter(includeInModelHistory).slice(-REVIEW_HISTORY_LIMIT)
         .map(turn => ({ question: turn.question, answer: joinAnswer(turn.answer) })),
     }
     const targetScope = submitOptions.systemReview ? plan.scope : scope
@@ -485,6 +557,7 @@ export function useAssistantConversation(options: {
         thinkingMode: submitOptions.thinkingMode ?? thinkingMode,
         executionMode: submitOptions.executionMode ?? executionMode,
         systemReview: submitOptions.systemReview,
+        feedback: submitOptions.feedback,
       })
     }
   }
@@ -549,6 +622,7 @@ export function useAssistantConversation(options: {
     visionImages?: string[]
     thinkingMode?: AgentThinkingMode
     executionMode?: AgentExecutionMode
+    feedback?: readonly FeedbackCitation[]
   }) => {
     if (active.current || cancellingForReset.current) return
     const index = conversation.turns.findIndex(turn => turn.id === turnId)
@@ -562,7 +636,7 @@ export function useAssistantConversation(options: {
       summary: latestContext.summary,
       records: latestContext.records,
       followUpRef: turn.plan.followUpRef,
-      history: conversation.turns.slice(Math.max(0, index - REVIEW_HISTORY_LIMIT), index)
+      history: conversation.turns.slice(0, index).filter(includeInModelHistory).slice(-REVIEW_HISTORY_LIMIT)
         .map(item => ({ question: item.question, answer: joinAnswer(item.answer) })),
     }
     void run({
@@ -580,6 +654,18 @@ export function useAssistantConversation(options: {
       visionImages: extra?.visionImages,
       thinkingMode: extra?.thinkingMode ?? thinkingMode,
       executionMode: 'confirm',
+      feedback: extra?.feedback,
+    })
+  }
+
+  const resolveSavedFeedback = (turnId: string, savedFeedback: FeedbackCitation) => {
+    setConversations(previous => {
+      const current = previous[scopeKey]
+      if (!current) return previous
+      return { ...previous, [scopeKey]: { ...current, turns: current.turns.map(turn => turn.id !== turnId ? turn : {
+        ...turn, answer: { ...turn.answer, feedbackDraft: undefined, savedFeedback,
+          blocks: [{ text: savedFeedback.example ? '已保存为本库的导航 4 确认案例。' : '已记住这条反馈。', evidence: [], verified: true }] },
+      }) } }
     })
   }
 
@@ -591,9 +677,12 @@ export function useAssistantConversation(options: {
     void api?.cancel(request.request.id).catch(() => {})
   }
 
-  const retry = () => {
+  const retry = (feedback: readonly FeedbackCitation[] = []) => {
     if (!status || status.kind === 'waiting' || status.attempt.scopeKey !== scopeKey) return
-    void run({ ...status.attempt, executionMode: 'confirm' })
+    const review = status.attempt.systemReview
+    void run({ ...status.attempt, executionMode: 'confirm', feedback,
+      ...(review ? { systemReview: { ...review, feedback } } : {}),
+    })
   }
 
   const resetCurrent = () => {
@@ -631,6 +720,7 @@ export function useAssistantConversation(options: {
     update,
     submit,
     regenerate,
+    resolveSavedFeedback,
     resolvePendingAutofill,
     updateTurnExecutionReceipt,
     cancel,

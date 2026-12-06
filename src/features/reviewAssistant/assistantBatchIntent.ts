@@ -1,6 +1,8 @@
 import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import type { Trade } from '@/data/trades'
+import type { AgentActionItem, AgentActionPayload } from './agentActionPlan'
+import { requestsSeparateOperation } from './manualReviewEvidence'
 import type { RichReviewAnswer } from './agentContracts'
 import { executeAssistantTool, type ToolExecutionEnv, type ToolExecutionSideEffects } from './assistantTools'
 import type { AssistantQuestionPlan } from './assistantQuestion'
@@ -59,6 +61,31 @@ export function isReadOnlyAssistantRequest(question: string) {
 const noteClarifier = '要记成随记的是哪段想法？可以直接发我原文。'
 const ruleClarifier = '以后需要遵循哪条规则？可以直接发我规则原文。'
 
+// 只接受能完整解析的独立子句，避免把后续要求当作随记正文。
+export function planRecordOperations(question: string, trade: Trade, env: ToolExecutionEnv): RichReviewAnswer | undefined {
+  const parts = question.replace(/[。！!]+$/u, '').split(/(?:[。；;，,]\s*(?:然后|并且|同时|并|再)?|然后|并且|同时|并把|并给)/u)
+  const effects = localEffects([trade])
+  const labels: string[] = []
+  for (const part of parts) {
+    const clause = part.trim().replace(/^(?:请|帮我|再)/u, '')
+    const tag = /^(?:给|把)?(?:这笔|当前记录)(?:交易)?(?:加上|添加|打上)[「“『"]([^」”』"\n]{1,32})[」”』"]标签$/u.exec(clause)
+    const star = /^(?:把|给)?(?:这笔|当前记录)(?:交易)?(加入|加上|取消|移除)星标$/u.exec(clause)
+    const note = /^新建(?:一条)?随记[：:]?\s*(.+)$/u.exec(clause)
+    let result: string
+    if (tag || star) {
+      const patch = tag ? { addTags: [tag[1]] } : { starred: /加入|加上/.test(star![1]) }
+      result = executeAssistantTool('plan_update_trades', JSON.stringify({ resultSet: 'LOCAL', ...patch }), env, effects)
+    } else if (note) {
+      result = executeAssistantTool('plan_create_quick_note', JSON.stringify({ title: '盘后随记', contentMarkdown: note[1] }), env, effects)
+    } else return undefined
+    if (JSON.parse(result).error) return undefined
+    const item = effects.actionItems.at(-1)
+    if (item && (tag || star)) item.title = trade.ref + ' · ' + item.diffs.map(diff => diff.label + ' ' + diff.after).join('、')
+    labels.push(clause)
+  }
+  return { blocks: [{ text: '已准备' + labels.length + '项操作。' + labels.join('；'), verified: true, evidence: [] }], actions: [], ...localPlan(effects, env) }
+}
+
 export function planNamedAssistantOperation(
   question: string, env: ToolExecutionEnv, previousUserQuestion?: string, previousAnswer?: string,
 ): RichReviewAnswer | undefined {
@@ -94,6 +121,7 @@ export function planNamedAssistantOperation(
   const rule = /^(?:请|帮我)?\s*(?:记住(?:这条)?规则|(?:把|将)(?:这条)?规则(?:记入|加到)手册)[：:]\s*(.+)$/s.exec(question)
   const notesFromContext = /^(?:请|帮我)?\s*把(?:这个|刚才的|上面那个)想法记成随记[。！!]?$/.test(question)
   const ruleFromContext = /^(?:以后|今后)复盘都?按这条规则提醒我[。！!]?$/.test(question)
+  if ((note || rule) && /(?:[。；;，,]\s*(?:然后|再|并|同时)?|然后|同时)(?:给|把|将)?(?:这笔|当前记录|它).{0,12}(?:标签|星标)/u.test(question)) return undefined
   if (note || notesFromContext) {
     const content = note?.[1] ?? /^(?:我的)?想法[：:]\s*(.+)$/s.exec(previousUserQuestion ?? '')?.[1]
     if (!content?.trim()) return answer(noteClarifier)
@@ -115,4 +143,28 @@ export function planNamedAssistantOperation(
     return plan('plan_update_playbook', { mode: 'append', content: suppliedRule ?? question }, '已准备将这条规则追加到交易系统手册。')
   }
   return undefined
+}
+
+const namedGoals: ReadonlyArray<[RegExp, AgentActionPayload['kind']]> = [
+  [/(?:新建|记成|写成|记)(?:一条)?随记/u, 'create_quick_note'],
+  [/(?:整理|更新|保存).{0,8}下周行动/u, 'fill_weekly_review'],
+  [/(?:追加|记入|加入|写进).{0,6}手册/u, 'update_playbook'],
+  [/(?:从|在)(?:全局)?标签库.{0,5}(?:删除|移除)/u, 'delete_tag'],
+]
+
+export function missingPlannedOperations(question: string, items: readonly AgentActionItem[]): string[] {
+  if (!requestsSeparateOperation(question)) return []
+  const missing = new Set<string>()
+  for (const [pattern, kind] of namedGoals) {
+    const match = pattern.exec(question)
+    if (match && !items.some(item => item.payload.kind === kind)) missing.add(match[0])
+  }
+  const patches = items.flatMap(({ payload }) => payload.kind === 'update_trades' ? [payload.patch] : [])
+  for (const star of question.matchAll(/(加入|加上|取消|移除)星标/gu)) {
+    if (!patches.some(patch => patch.starred === /加入|加上/.test(star[1]))) missing.add(star[0])
+  }
+  for (const tag of question.matchAll(/(?:加上|添加|打上)[「“『"]([^」”』"]+)[」”』"]标签/gu)) {
+    if (!patches.some(patch => patch.addTags?.includes(tag[1]))) missing.add(tag[0])
+  }
+  return [...missing]
 }

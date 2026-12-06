@@ -9,6 +9,7 @@ interface StoredConfig {
   model: string
   localKey?: string
   encryptedKey?: string
+  previousPrompts?: Partial<ReviewAssistantPrompts>
   prompts?: Partial<ReviewAssistantPrompts>
   baseUrl?: string
   visionEnabled?: boolean
@@ -32,6 +33,7 @@ function readConfig(file: string): StoredConfig {
       model: raw.model,
       ...(raw.localKey ? { localKey: raw.localKey } : {}),
       ...(raw.encryptedKey ? { encryptedKey: raw.encryptedKey } : {}),
+      ...(raw.previousPrompts ? { previousPrompts: readPrompts(raw.previousPrompts, false) } : {}),
       ...(raw.prompts ? { prompts: readPrompts(raw.prompts, false) } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(visionEnabled !== undefined ? { visionEnabled } : {}),
@@ -48,6 +50,7 @@ function publicSettings(config: StoredConfig): ReviewAssistantSettings {
     model: config.model,
     configured: Boolean(config.localKey || config.encryptedKey),
     needsMigration: !config.localKey && Boolean(config.encryptedKey),
+    ...(config.previousPrompts ? { previousPrompts: { ...DEFAULT_DIAGNOSIS_PROMPTS, ...config.previousPrompts } } : {}),
     prompts: { ...DEFAULT_DIAGNOSIS_PROMPTS, ...config.prompts },
     ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
     ...(config.visionEnabled !== undefined ? { visionEnabled: config.visionEnabled } : {}),
@@ -114,6 +117,7 @@ export function createAssistantSettingsStore(file: string, readLegacyKey: (ciphe
     const resolvedVision = hasVisionField ? visionEnabled : current.visionEnabled
     const common: StoredConfig = {
       model,
+      ...(current.previousPrompts ? { previousPrompts: current.previousPrompts } : {}),
       ...(current.prompts ? { prompts: current.prompts } : {}),
       ...(resolvedBaseUrl ? { baseUrl: resolvedBaseUrl } : {}),
       ...(resolvedVision !== undefined ? { visionEnabled: resolvedVision } : {}),
@@ -176,7 +180,12 @@ export function createAssistantSettingsStore(file: string, readLegacyKey: (ciphe
   return {
     settings: () => publicSettings(read()),
     configure,
-    savePrompts: (input: unknown) => save({ ...read(), prompts: readPrompts(input, true) }),
+    savePrompts: (input: unknown) => {
+      const current = read()
+      const prompts = readPrompts(input, true)
+      if (JSON.stringify(current.prompts ?? {}) === JSON.stringify(prompts)) return publicSettings(current)
+      return save({ ...current, previousPrompts: current.prompts ?? {}, prompts })
+    },
     savePlaybook,
     resolveCredential,
   }

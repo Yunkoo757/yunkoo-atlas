@@ -75,15 +75,20 @@ export function answerDirectAgentMetric(question: string, context: AssistantCont
   return facts.length ? { text: '按当前交易范围核算。', verified: true, evidence: [], facts } : undefined
 }
 
-export function filterModelFinancialClaims(block: ReviewAnswerBlock, records: readonly ReviewEvidenceItem[]): ReviewAnswerBlock {
+export function filterModelFinancialClaims(block: ReviewAnswerBlock, records: readonly ReviewEvidenceItem[],
+  verifiedOpening?: string,
+): ReviewAnswerBlock {
   const title = block.title && !financialNumber.test(block.title) ? block.title : undefined
   const filtered = filterFinancialText(block.text)
   if (title === block.title && !filtered.removed) return block
   const facts = records.filter(record => block.evidence.includes(record.ref)).slice(0, 2).flatMap(record =>
     recordFacts(record).filter(fact => fact.value !== '待核对').map(fact => ({ ...fact, label: `${record.displayRef} · ${fact.label}` })),
   )
+  const text = filtered.text.trim() || (facts.length ? '以下数值来自 Atlas 当前记录。' : '现有证据不足以核实这些数值。')
+  const keepOpening = verifiedOpening && !filterFinancialText(verifiedOpening).removed &&
+    !text.replace(/^(?:\*\*|__)/, '').startsWith(verifiedOpening)
   return {
-    ...block, title, text: filtered.text.trim() || (facts.length ? '以下数值来自 Atlas 当前记录。' : '现有证据不足以核实这些数值。'),
+    ...block, title, text: keepOpening ? `${verifiedOpening} ${text}` : text,
     ...(facts.length ? { facts } : {}),
   }
 }
