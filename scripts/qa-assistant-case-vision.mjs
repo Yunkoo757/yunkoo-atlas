@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright'
-import executablePath from 'electron'
+import developmentElectron from 'electron'
 import { createDesktopVisualSnapshot } from './fixtures/desktop-visual-seed.mjs'
 
 // The endpoint must run a real OpenAI-compatible local vision model.
@@ -62,7 +62,16 @@ const env = { ...process.env, TRADER_ATLAS_LIBRARY: library, VITE_DEV_SERVER_URL
 delete env.ELECTRON_RUN_AS_NODE
 let app, page
 async function launch() {
-  app = await electron.launch({ executablePath, args: ['.', '--user-data-dir=' + profile], env })
+  const installed = process.env.ATLAS_QA_EXECUTABLE
+  app = await electron.launch({ executablePath: installed || developmentElectron,
+    args: [...(installed ? [] : ['.']), '--user-data-dir=' + profile], env })
+  if (installed) {
+    const identity = await app.evaluate(({app}) => ({ executable: process.execPath, packaged: app.isPackaged,
+      version: app.getVersion(), build: globalThis.__ATLAS_BUILD_IDENTITY__ }))
+    assert.equal(await realpath(identity.executable), await realpath(installed))
+    assert(identity.packaged)
+    console.log('已安装客户端', JSON.stringify(identity))
+  }
   assert.equal(await app.evaluate(({app}) => app.getPath('userData')), profile)
   page = await app.firstWindow()
   page.setDefaultTimeout(12000)
