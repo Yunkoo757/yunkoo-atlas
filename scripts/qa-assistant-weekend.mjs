@@ -10,15 +10,17 @@ import { readRepositoryBuildExpectation } from './bundle-build-identity.mjs'
 import { createAssistantWeekendFixture } from './fixtures/assistant-weekend-seed.mjs'
 
 const [variant, executable, baselineRevision] = process.argv.slice(2)
-if (!['baseline', 'candidate'].includes(variant) || (variant === 'baseline' && (!executable || !baselineRevision))) {
-  throw new Error('Usage: node scripts/qa-assistant-weekend.mjs baseline <packaged executable> <git revision> | candidate [packaged executable]')
+if (!['baseline', 'candidate', 'released'].includes(variant) || (variant !== 'candidate' && (!executable || !baselineRevision))) {
+  throw new Error('Usage: node scripts/qa-assistant-weekend.mjs {baseline|released} <packaged executable> <git revision> | candidate [packaged executable]')
 }
-const candidate = variant === 'candidate'
+const candidate = variant !== 'baseline'
+const closeoutPath = process.env.ATLAS_WEEKEND_CLOSEOUT_PATH
+if (closeoutPath) assert(candidate && ['assistant', 'weekly'].includes(closeoutPath))
 const expectation = await readRepositoryBuildExpectation()
-const commit = candidate ? expectation.repository.head
+const commit = variant === 'candidate' ? expectation.repository.head
   : execFileSync('git', ['rev-parse', '--verify', baselineRevision + '^{commit}'], { encoding: 'utf8' }).trim()
-const dirty = candidate && expectation.repository.dirty
-const executablePath = executable ? resolve(executable) : electronPath
+const dirty = variant === 'candidate' && !executable && expectation.repository.dirty
+const executablePath = executable ? await realpath(executable) : electronPath
 const root = await mkdtemp(join(await realpath(tmpdir()), 'atlas-weekend-qa-'))
 const output = resolve(process.env.ATLAS_WEEKEND_QA_OUTPUT ?? 'test-results/assistant-weekend')
 await mkdir(output, { recursive: true })
@@ -80,66 +82,98 @@ try {
       await page.getByText('2026年 · 8月10日 – 16日', { exact: true }).waitFor()
       const editor = page.locator('[contenteditable][aria-label=周复盘正文]')
       await editor.waitFor()
-      const reconcile = page.getByRole('dialog', { name: '核对券商账单' })
+      const reconcile = page.getByRole('dialog', { name: closeoutPath ? '本周收尾' : '核对券商账单' })
       const draft = page.getByRole('dialog', { name: '预览对账摘要' })
       const timings = {}
       let operations = 0
       const step = async fn => { await fn(); operations++ }
       const started = performance.now()
-      await step(() => page.getByRole('button', { name: '核对券商账单', exact: true }).click())
+      if (closeoutPath === 'assistant') {
+        await step(() => page.getByRole('button', { name: '复盘助手', exact:true }).click())
+        await step(() => page.getByRole('button', { name: '本周收尾', exact:true }).click())
+      } else {
+        await step(() => page.getByRole('button', { name: closeoutPath ? '对账并收尾' : '核对券商账单', exact:true }).click())
+      }
       await step(() => reconcile.locator('input[type=file]').setInputFiles({
         name: '隔离周末对账.csv', mimeType: 'text/csv', buffer: Buffer.from(csv),
       }))
       await reconcile.getByText('查看 97 笔已对上的交易', { exact: true }).waitFor()
       assert.equal(await reconcile.locator('.weekly-reconcile-row').count(), 3)
-      await step(() => reconcile.getByRole('button', { name: '保存 3 笔核对结果', exact: true }).click())
-      await reconcile.getByText('已保存 3 笔核对结果', { exact: true }).waitFor()
-      timings.reconciled = performance.now() - started
-      if (candidate) {
-        await step(() => reconcile.getByRole('button', { name: '预览对账摘要', exact: true }).click())
-        await draft.getByText('100 笔', { exact: true }).waitFor()
-        await draft.getByText('3 笔', { exact: true }).waitFor()
-        const adopt = draft.getByRole('button', { name: '同时采用下周行动建议' })
+      if (closeoutPath) {
+        const adopt = reconcile.getByRole('button', {name:/采用下周行动建议/})
         assert.equal(await adopt.getAttribute('aria-pressed'), 'false')
+        await step(() => adopt.click())
         if (sample === 3) {
-          await page.screenshot({ path: join(output, 'desktop-draft.png'), animations: 'disabled' })
-          const originalSize = await app.evaluate(({ BrowserWindow }) => {
-            const window = BrowserWindow.getAllWindows()[0]
-            const size = window.getSize()
-            window.setSize(...window.getMinimumSize())
-            return size
+          await page.screenshot({path:join(output,'closeout-desktop.png'),animations:'disabled'})
+          await app.evaluate(({BrowserWindow}) => { const win = BrowserWindow.getAllWindows()[0]; win.setSize(...win.getMinimumSize()) })
+          await adopt.scrollIntoViewIfNeeded()
+          assert(await adopt.isVisible())
+          const geometry = await reconcile.evaluate(el => {
+            const body = el.querySelector('.modal-shell-body')
+            const footer = el.querySelector('.modal-shell-footer').getBoundingClientRect()
+            return {width:innerWidth, overflow:body.scrollWidth > body.clientWidth + 1, footerVisible:footer.bottom <= innerHeight + 1}
           })
-          await page.waitForFunction(width => innerWidth < width, originalSize[0])
-          const geometry = await draft.evaluate(element => {
-            const body = element.querySelector('.modal-shell-body')
-            const footer = element.querySelector('.modal-shell-footer')
-            return { viewport: [innerWidth, innerHeight, devicePixelRatio],
-              horizontalOverflow: body.scrollWidth > body.clientWidth + 1,
-              footerVisible: footer.getBoundingClientRect().bottom <= innerHeight }
-          })
-          assert(!geometry.horizontalOverflow && geometry.footerVisible, JSON.stringify(geometry))
-          await page.screenshot({ path: join(output, 'desktop-draft-narrow.png'), animations: 'disabled' })
-          await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), originalSize)
+          assert(!geometry.overflow && geometry.footerVisible, JSON.stringify(geometry))
+          await page.screenshot({path:join(output,'closeout-narrow.png'),animations:'disabled'})
+          const row = reconcile.locator('.weekly-reconcile-row').last()
+          await row.getByRole('combobox').click()
+          await page.getByRole('option', {name:'暂不处理', exact:true}).click()
         }
-        if (sample !== 3) await step(() => adopt.click())
-        await step(() => draft.getByRole('button', { name: '保存对账摘要', exact: true }).click())
-        await draft.waitFor({ state: 'hidden' })
-        await editor.getByText('本人复盘：确认信号出现以后才下单。', { exact: true }).waitFor()
-        await page.getByRole('region', { name: '对账摘要' }).getByText('100 笔', { exact: true }).waitFor()
-        if (sample === 3) {
-          assert.equal(await page.getByRole('textbox', { name: '要做的一件事' }).inputValue(), '')
-          const beforeAdoption = await page.evaluate(async week => (await window.journalBridge.loadSnapshot())
-            .weeklyReviews.find(review => review.weekStart === week), weekStart)
-          assert.equal(beforeAdoption.commitmentText, '')
-          assert.equal(beforeAdoption.contentHtml, manualContent)
-          await page.getByRole('textbox', { name: '要做的一件事' }).fill(action)
-          await page.getByRole('textbox', { name: '验收标准', exact: true }).fill(criteria)
-        }
+        await step(() => reconcile.getByRole('button', {name:'保存本周收尾', exact:true}).click())
+        await reconcile.waitFor({state:'hidden'})
+        timings.reconciled = performance.now() - started
+        const panel = page.getByRole('button', {name:'关闭复盘助手',exact:true})
+        if (await panel.isVisible()) await step(() => panel.click())
       } else {
-        await step(() => reconcile.locator('.modal-shell-footer').getByRole('button', { name: '关闭', exact: true }).click())
-        await step(() => editor.fill(['券商账单与本周执行', ...paragraphs].join('\n')))
-        await step(() => page.getByRole('textbox', { name: '要做的一件事' }).fill(action))
-        await step(() => page.getByRole('textbox', { name: '验收标准', exact: true }).fill(criteria))
+        await step(() => reconcile.getByRole('button', { name: '保存 3 笔核对结果', exact: true }).click())
+        await reconcile.getByText('已保存 3 笔核对结果', { exact: true }).waitFor()
+        timings.reconciled = performance.now() - started
+        if (candidate) {
+          await step(() => reconcile.getByRole('button', { name: '预览对账摘要', exact: true }).click())
+          await draft.getByText('100 笔', { exact: true }).waitFor()
+          await draft.getByText('3 笔', { exact: true }).waitFor()
+          const adopt = draft.getByRole('button', { name: '同时采用下周行动建议' })
+          assert.equal(await adopt.getAttribute('aria-pressed'), 'false')
+          if (sample === 3) {
+            await page.screenshot({ path: join(output, 'desktop-draft.png'), animations: 'disabled' })
+            const originalSize = await app.evaluate(({ BrowserWindow }) => {
+              const window = BrowserWindow.getAllWindows()[0]
+              const size = window.getSize()
+              window.setSize(...window.getMinimumSize())
+              return size
+            })
+            await page.waitForFunction(width => innerWidth < width, originalSize[0])
+            const geometry = await draft.evaluate(element => {
+              const body = element.querySelector('.modal-shell-body')
+              const footer = element.querySelector('.modal-shell-footer')
+              return { viewport: [innerWidth, innerHeight, devicePixelRatio],
+                horizontalOverflow: body.scrollWidth > body.clientWidth + 1,
+                footerVisible: footer.getBoundingClientRect().bottom <= innerHeight }
+            })
+            assert(!geometry.horizontalOverflow && geometry.footerVisible, JSON.stringify(geometry))
+            await page.screenshot({ path: join(output, 'desktop-draft-narrow.png'), animations: 'disabled' })
+            await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), originalSize)
+          }
+          if (sample !== 3) await step(() => adopt.click())
+          await step(() => draft.getByRole('button', { name: '保存对账摘要', exact: true }).click())
+          await draft.waitFor({ state: 'hidden' })
+          await editor.getByText('本人复盘：确认信号出现以后才下单。', { exact: true }).waitFor()
+          await page.getByRole('region', { name: '对账摘要' }).getByText('100 笔', { exact: true }).waitFor()
+          if (sample === 3) {
+            assert.equal(await page.getByRole('textbox', { name: '要做的一件事' }).inputValue(), '')
+            const beforeAdoption = await page.evaluate(async week => (await window.journalBridge.loadSnapshot())
+              .weeklyReviews.find(review => review.weekStart === week), weekStart)
+            assert.equal(beforeAdoption.commitmentText, '')
+            assert.equal(beforeAdoption.contentHtml, manualContent)
+            await page.getByRole('textbox', { name: '要做的一件事' }).fill(action)
+            await page.getByRole('textbox', { name: '验收标准', exact: true }).fill(criteria)
+          }
+        } else {
+          await step(() => reconcile.locator('.modal-shell-footer').getByRole('button', { name: '关闭', exact: true }).click())
+          await step(() => editor.fill(['券商账单与本周执行', ...paragraphs].join('\n')))
+          await step(() => page.getByRole('textbox', { name: '要做的一件事' }).fill(action))
+          await step(() => page.getByRole('textbox', { name: '验收标准', exact: true }).fill(criteria))
+        }
       }
       const complete = page.getByRole('button', { name: '完成本周复盘', exact: true })
       await step(() => complete.click())
@@ -167,19 +201,19 @@ try {
         await step(() => page.getByRole('option', { name: /TRD-8201/ }).click())
       }
       await page.getByRole('link', { name: /TRD-8201/ }).waitFor()
-      await page.waitForFunction(async ({ weekStart, nextWeek, action, criteria, paragraphs, candidate, manualContent }) => {
+      await page.waitForFunction(async ({ weekStart, nextWeek, action, criteria, paragraphs, candidate, manualContent, partial }) => {
         const saved = await window.journalBridge.loadSnapshot()
         const previous = saved.weeklyReviews.find(review => review.weekStart === weekStart)
         const next = saved.weeklyReviews.find(review => review.weekStart === nextWeek)
         return previous?.status === 'completed' && previous.commitmentText === action && previous.commitmentCriteria === criteria &&
           (candidate ? previous.contentHtml === manualContent && previous.executionScore === 4 && previous.riskScore === 3 &&
-            previous.emotionScore === 4 && previous.reconciliationSummary?.matched === 100 &&
-            previous.reconciliationSummary?.saved === 3 && previous.reconciliationSummary?.pending === 0
+            previous.emotionScore === 4 && previous.reconciliationSummary?.matched === (partial ? 99 : 100) &&
+            previous.reconciliationSummary?.saved === (partial ? 2 : 3) && previous.reconciliationSummary?.pending === (partial ? 1 : 0)
             : paragraphs.every(text => previous.contentHtml.includes(text))) &&
           next?.previousCommitmentResult === 'partial' &&
           next.previousCommitment.evidence.length === 1 && next.previousCommitment.evidence[0].id === 'next-1' &&
-          saved.trades.filter(trade => trade.id.startsWith('benchmark-')).every(trade => trade.settlement.executions[0].attachedStopPrice === 1.11)
-      }, { weekStart, nextWeek, action, criteria, paragraphs, candidate, manualContent }, { polling: 50 })
+          saved.trades.filter(trade => trade.id.startsWith('benchmark-') && trade.settlement.executions[0].attachedStopPrice === 1.11).length === (partial ? 99 : 100)
+      }, { weekStart, nextWeek, action, criteria, paragraphs, candidate, manualContent, partial:Boolean(closeoutPath && sample === 3) }, { polling: 50 })
       timings.verified = performance.now() - started
       if (sample < 3) {
         runs.push({ operations, timings, viewport: await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]) })
@@ -204,7 +238,7 @@ try {
       if (app !== retainedWindow) await app.close()
     }
   }
-  const report = { variant, revision: commit, packaged: Boolean(executable), runs, timed: 'Automated desktop interaction through durable readback. No human reading or typing time.' }
+  const report = { variant, closeoutPath, revision: commit, packaged: Boolean(executable), runs, timed: 'Automated desktop interaction through durable readback. No human reading or typing time.' }
   await writeFile(join(output, 'desktop-' + variant + '.json'), JSON.stringify(report, null, 2) + '\n')
   if (retainedWindow) await new Promise(resolve => retainedWindow.on('close', resolve))
 } finally {

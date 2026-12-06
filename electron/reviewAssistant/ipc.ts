@@ -30,7 +30,8 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
     }
   })
   let inFlight: object | null = null
-  let activeQuestion: { id: string; controller: AbortController } | null = null
+  type Operation = { id: string; controller: AbortController; charts?: { name: string; baseUrl: string; pending: number } }
+  let activeQuestion: Operation | null = null
 
   const allowed = (event: IpcMainInvokeEvent) => {
     const window = getMainWindow()
@@ -132,9 +133,23 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
     const maxTokens = typeof raw.maxTokens === 'number' && Number.isFinite(raw.maxTokens) ? raw.maxTokens : undefined
     const thinkingMode = raw.thinkingMode === 'deep' ? 'deep' as const : raw.thinkingMode === 'fast' ? 'fast' as const : undefined
     const expectedEndpoint = raw.expectedEndpoint === undefined ? null : record(raw.expectedEndpoint)
-    if (inFlight) throw new Error('模型正在处理上一条请求。')
-    const operation = { id: raw.id, controller: new AbortController() }
+    const parallel = raw.independentChartRead === true
+    const chartEndpoint = parallel && typeof expectedEndpoint?.name === 'string' && typeof expectedEndpoint.baseUrl === 'string'
+      ? {name:expectedEndpoint.name, baseUrl:expectedEndpoint.baseUrl} : undefined
+    if (parallel && (!chartEndpoint || tools?.length || messages.length !== 2 || messages[0].role !== 'system' || messages[1].role !== 'user' ||
+        !Array.isArray(messages[1].content) || messages[1].content.filter(part => part.type === 'image_url').length !== 1)) {
+      throw new Error('独立读图需要单张原图和已确认的模型。')
+    }
+    const current = activeQuestion
+    const shared = parallel && current && inFlight === current && current.id === raw.id && current.charts &&
+      current.charts.name === expectedEndpoint?.name && current.charts.baseUrl === expectedEndpoint?.baseUrl &&
+      current.charts.pending < 2
+    if (inFlight && !shared) throw new Error('模型正在处理上一条请求。')
+    const operation: Operation = shared ? current : { id: raw.id, controller: new AbortController(),
+      charts: chartEndpoint && {...chartEndpoint, pending: 0} }
+    if (operation.charts) operation.charts.pending++
     activeQuestion = operation
+    inFlight = operation
     const emit = (event: Omit<ReviewAssistantStreamEvent, 'id'>) => {
       if (operation.controller.signal.aborted) return
       const window = getMainWindow()
@@ -143,15 +158,19 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
       }
     }
     try {
-      return await useCredential(({ model, key, baseUrl }) => {
-        if (expectedEndpoint && (expectedEndpoint.name !== model || expectedEndpoint.baseUrl !== baseUrl)) {
-          throw new Error('模型设置已变化，请重新确认本次核对。')
-        }
-        return provider.agentStep(model, key, { id: raw.id as string, messages, tools, maxTokens, thinkingMode },
-          operation.controller.signal, expectedEndpoint ? undefined : emit, baseUrl)
-      }, operation, operation.controller.signal)
+      const { model, key, baseUrl } = await store.resolveCredential(operation.controller.signal)
+      if (operation.controller.signal.aborted) throw new Error('已取消本次提问。')
+      if (expectedEndpoint && (expectedEndpoint.name !== model || expectedEndpoint.baseUrl !== baseUrl)) {
+        throw new Error('模型设置已变化，请重新确认本次核对。')
+      }
+      return await provider.agentStep(model, key, { id: raw.id, messages, tools, maxTokens, thinkingMode },
+        operation.controller.signal, expectedEndpoint ? undefined : emit, baseUrl)
     } finally {
-      if (activeQuestion === operation) activeQuestion = null
+      if (operation.charts) operation.charts.pending--
+      if (!operation.charts?.pending) {
+        if (activeQuestion === operation) activeQuestion = null
+        if (inFlight === operation) inFlight = null
+      }
     }
   })
   handle(channel.cancel, id => {

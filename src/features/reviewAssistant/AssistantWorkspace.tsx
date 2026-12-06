@@ -438,15 +438,25 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const lastReview = conversation.turns.at(-1)?.answer.systemReview
     const recordScope = pageScope.kind === 'record' && scope.kind === 'record' && pageScope.tradeId === scope.tradeId
     const previous = conversation.turns.at(-1)
-    const priorEvidence = previous && timingEvidenceFollowUp(rawQuestion, previous.answer, previous.context)
-    if (previous && priorEvidence) {
-      submit(previous.plan, previous.context, priorEvidence, { questionText: rawQuestion, scopeHint: previous.scopeHint })
+    const investigation = previous?.answer.timingDrill?.sourceTurnId
+      ? conversation.turns.find(turn => turn.id === previous.answer.timingDrill?.sourceTurnId) : previous
+    const priorEvidence = investigation && timingEvidenceFollowUp(rawQuestion, investigation.answer, investigation.context)
+    if (investigation && priorEvidence?.timingDrill) {
+      priorEvidence.timingDrill.sourceTurnId = investigation.id
+      submit(investigation.plan, investigation.context, priorEvidence, { questionText: rawQuestion, scopeHint: investigation.scopeHint })
       return
     }
-    if (previous?.answer.timingConflicts) {
-      const markPlan = planTimingMarks(rawQuestion,previous.answer.timingConflicts,agentEnv)
+    const conflictIds = previous?.answer.timingDrill?.conflicts ?? previous?.answer.timingConflicts
+    if (previous && conflictIds) {
+      const markPlan = planTimingMarks(rawQuestion, conflictIds, agentEnv, {drill: previous.answer.timingDrill,
+        byAlias: previous.context.tradesByAlias, starredIds: useStore.getState().starredIds})
       if (markPlan) {
-        submit({...previous.plan,question:rawQuestion},previous.context,{...markPlan,timingConflicts:previous.answer.timingConflicts},{questionText:rawQuestion})
+        const plan = markPlan.rich?.actionPlan
+        if (plan) plan.timingRuleVersion = investigation?.answer.systemReview?.versionId
+        const timingDrill = plan && investigation ? {conflicts:conflictIds, focus:'conflict' as const, sourceTurnId:investigation.id}
+          : previous.answer.timingDrill
+        submit({...previous.plan, question:rawQuestion}, previous.context, {...markPlan, timingConflicts:conflictIds, timingDrill},
+          {questionText:rawQuestion, scopeHint:previous.scopeHint})
         return
       }
     }

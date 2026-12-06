@@ -19,3 +19,16 @@ export function testEntryTimingUsesOnlyClosedBarsVisibleAtSubmission() {
   }
   assert(asksAboutReviewContent('我是不是挂早了？'))
 }
+
+export function testEntryTimingChecksOrderAgainstRecordedFillAndCompletePreOrderWindow() {
+  const chart = {symbol:'EURUSD', date:'2026-10-08', frame:'1M', zone:'UTC+05:45', floor:100,
+    submitted:'00:03:30', captured:'00:03:30', start:'00:01', bars:[
+      {time:'00:01',close:102}, {time:'00:02',close:101}, {time:'00:03',close:100},
+    ]}
+  const check = (row: typeof chart, filledAt: string) => judgeEntryTiming([row], 'EURUSD', 'short', filledAt).title
+  assert.equal(check(chart, '2026-10-07T18:19:00Z'), '时序冲突')
+  assert.equal(check(chart, '2026-10-07T18:18:29Z'), '证据不足')
+  assert.equal(check({...chart,zone:'UTC+14:30'}, '2026-10-10T00:00:00Z'), '证据不足')
+  assert.equal(check({...chart,date:'2026-02-30'}, '2026-10-10T00:00:00Z'), '证据不足')
+  assert.equal(check({...chart,bars:chart.bars.slice(1)}, '2026-10-10T00:00:00Z'), '证据不足')
+}

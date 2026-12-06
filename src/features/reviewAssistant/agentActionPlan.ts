@@ -14,6 +14,7 @@ import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/
 import { stageStoreChanges, useStore } from '@/store/useStore'
 import { PERSISTED_STATE_REFERENCE_KEYS } from '@/storage/persistedKeys'
 import { plainDataEqual } from '@/lib/plainData'
+import { timingSourceKey } from './entryTiming'
 import { PLAYBOOK_LIMIT } from './agentContracts'
 import { RECORD_ACTION_SAVED } from './contracts'
 import { agentUndoDelta, agentUndoState, applyAgentUndo, type AgentUndoDelta } from './agentUndo'
@@ -127,9 +128,11 @@ export interface AgentActionItem {
   summary: string
   diffs: AgentActionDiffLine[]
   payload: AgentActionPayload
+  timingSources?: Record<string, string>
 }
 
 export interface AgentActionPlan {
+  timingRuleVersion?: string
   id: string
   librarySession: number
   items: AgentActionItem[]
@@ -247,6 +250,15 @@ function prepareAgentPlan(
   const items = plan.items.filter(item => chosenSet.has(item.id))
   if (!items.length) throw new Error('请至少勾选一项要执行的操作。')
   if (items.some(item => agentReviewWriteBlocked(item.payload))) throw new Error(MANUAL_REVIEW_MESSAGE)
+  if (items.some(item => item.timingSources)) {
+    const current = new Map(stateBefore.trades.filter(row => !row.deletedAt).map(row => [row.id, row]))
+    for (const item of items) {
+      for (const [id, key] of Object.entries(item.timingSources ?? {})) {
+        const row = current.get(id)
+        if (!row || timingSourceKey(row) !== key) throw new Error('交易或原图已变化，请重新调查后再执行。')
+      }
+    }
+  }
   const staged = stageStoreChanges(stateBefore)
   const rollback: NonNullable<AgentExecutionReceipt['rollback']> = { deltas: [] }
   const summaryLines: string[] = []
@@ -471,6 +483,12 @@ async function commitAgentPlan(
     const { receipt } = await commitSnapshotBatch({
       source: 'ReviewAssistant', beforeCommit: flushStorageBeforeCutover, persist: snapshot => getStorage().saveSnapshot(snapshot),
     }, async writer => {
+      if (plan.timingRuleVersion) {
+        const current = await api?.readSystemRules?.()
+        if (!current?.ok || current.value?.id !== plan.timingRuleVersion) {
+          throw new Error('调查使用的交易系统版本已变化或无法读取，请重新核对再执行。')
+        }
+      }
       const revision = capturePersistedStateRevision()
       const { patch, receipt, writesPlaybook, expectedPlaybook, nextPlaybook } = prepareAgentPlan(plan, selectedIds, options, revision.state)
       const verifyRevision = () => {

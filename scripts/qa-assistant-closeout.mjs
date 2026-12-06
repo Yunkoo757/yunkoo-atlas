@@ -137,6 +137,9 @@ async function testRealModel(page, ask, read, launcher, profile) {
 let modelServer
 async function testConfiguredModel(page, ask, read, launcher) {
   const calls = []
+  let resolvePair
+  const chartPair = new Promise(resolve => { resolvePair = resolve })
+  const pendingCharts = []
   const tool = (name, args) => ({ id: name, type: 'function', function: { name, arguments: JSON.stringify(args) } })
   modelServer = createServer(async (request, response) => {
     try {
@@ -148,6 +151,11 @@ async function testConfiguredModel(page, ask, read, launcher) {
       const send = (content, toolCalls) => response.setHeader('Content-Type', 'application/json')
         .end(JSON.stringify({ choices: [{ finish_reason: toolCalls ? 'tool_calls' : 'stop',
           message: { content, ...(toolCalls && { tool_calls: toolCalls }) } }] }))
+      if (Array.isArray(prompt)) {
+        pendingCharts.push(response)
+        if (pendingCharts.length === 2) resolvePair()
+        return
+      }
       if (prompt.includes('隔离故障复测')) {
         if (!messages.length) send('', [
           tool('plan_create_quick_note', { title: retryNoteTitle, contentMarkdown: retryNoteBody }),
@@ -199,6 +207,26 @@ async function testConfiguredModel(page, ask, read, launcher) {
     model: 'atlas-mock', baseUrl: 'http://127.0.0.1:' + port, credential: { kind: 'replace', apiKey: 'atlas-qa-fixture-key' },
   }), modelServer.address().port)
   assert(configured.ok, configured.error)
+  const chartStep = {
+    id:'qa-chart-pair-000001', expectedEndpoint:{name:'atlas-mock', baseUrl:'http://127.0.0.1:'+modelServer.address().port},
+    independentChartRead:true, messages:[{role:'system',content:'独立抄录图中数据'}, {role:'user',
+      content:[{type:'image_url',image_url:{url:'data:image/png;base64,AA=='}}]}],
+  }
+  const pair = page.evaluate(step => Promise.all([0,1].map(() => window.journalBridge.reviewAssistant.agentStep(step))), chartStep)
+  try {
+    await Promise.race([chartPair, new Promise((_, reject) => setTimeout(() => reject(Error('两张图未同时到达模型')),10000).unref())])
+    const blocked = await page.evaluate(async step => {
+      const api = window.journalBridge.reviewAssistant
+      return Promise.all([api.agentStep(step), api.agentStep({...step,id:'qa-other-read-000001'})])
+    }, chartStep)
+    assert(blocked.every(result => !result.ok && result.error.includes('上一条请求')))
+    const cancelled = await page.evaluate(id => window.journalBridge.reviewAssistant.cancel(id), chartStep.id)
+    assert(cancelled.ok && cancelled.value)
+    assert((await pair).every(result => !result.ok && result.error.includes('取消')))
+  } finally {
+    pendingCharts.forEach(response => response.destroy())
+    await pair.catch(() => {})
+  }
   await launcher.click()
   await ask('把本周所有已平仓记录加上“工具批量”标签，并记一条随记：核对已完成。')
   const plan = page.getByRole('region', { name: 'Agent 执行计划' }).last()
@@ -244,7 +272,7 @@ async function testConfiguredModel(page, ask, read, launcher) {
   const retry = await testAtomicRetry(page, ask, read, launcher)
   await clearModel(page)
   await launcher.click()
-  return { calls, retry }
+  return { parallelChartsReceived:pendingCharts.length, pairCancelled:true, unrelatedRequestBlocked:true, calls, retry }
 }
 
 async function testNamedMemoryAndSelectedStops(page, ask, read, launcher) {
@@ -329,7 +357,7 @@ async function testNamedMemoryAndSelectedStops(page, ask, read, launcher) {
 }
 
 try {
-  for (const mode of ['manual', 'shortcut', 'assistant']) {
+  for (const mode of ['manual', 'weekly', 'shortcut', 'assistant']) {
     const library = join(root, mode, 'library')
     const profile = join(root, mode, 'profile')
     await mkdir(library, { recursive: true })
@@ -393,6 +421,8 @@ try {
       const started = performance.now()
       if (mode === 'manual') {
         await step('打开券商账单核对', () => page.getByRole('button', { name: '核对券商账单', exact: true }).click())
+      } else if (mode === 'weekly') {
+        await step('从周复盘直接收尾', () => page.getByRole('button', {name:'对账并收尾', exact:true}).click())
       } else {
         await step('打开助手', () => launcher.click())
         if (mode === 'shortcut') {

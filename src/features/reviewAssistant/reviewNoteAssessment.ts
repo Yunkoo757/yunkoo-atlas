@@ -1,4 +1,4 @@
-import { entryTimingRule, judgeEntryTiming, readTimingImage } from './entryTiming'
+import { entryTimingRule, judgeEntryTiming, readTimingImages, timingFillTime } from './entryTiming'
 import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
 import type { AgentStepRequest } from './agentContracts'
@@ -25,19 +25,15 @@ export async function assessReviewNote(request: SystemReviewRequest, version: Sy
   const images = request.seeImages && request.supportsVision ? await loadTradeVisionAssets(ids,isCurrent) : []
   const nav = request.strategyName?.match(/导航\s*([1-5])/u)?.[1]
   const rules = version ? indexSystemRules(version.markdown).excerpts.filter(r => nav && r.navigation === Number(nav)) : []
-  const timing = trade.side === 'short' && entryTimingRule(rules,note)
+  const timing = nav && entryTimingRule(rules, note, Number(nav), trade.side)
   if (timing) {
     const sources = { ...details, rules:[timing] }
     if (!request.seeImages && ids.length && request.supportsVision) return systemReviewAnswer('核对挂单前的触发',
       '需要查看本笔的挂单时刻与当时已收盘的 1M 图。允许后将发送本笔原图、复盘判断、所引规则'+(request.candidate?'及已确认案例的纠正文字。':'。'), { ...sources, confirmImages:true }, SYSTEM_IMAGE_CONSENT)
     if (!request.supportsVision || !ids.length) return systemReviewAnswer('证据不足',ids.length ? '请连接看图模型核对本笔的挂单与触发时刻。' : '缺少本笔的当时原图，无法核实挂单与触发的先后。',sources)
-    const readings = []
-    for (const image of images) {
-      if (!isCurrent()) throw new Error('已取消本次核对。')
-      readings.push(await readTimingImage(image.dataUrl,id,request.model,call,{question:request.question,claim:note,
-        rule:timing.text,historical:request.candidate?.text}))
-    }
-    const verdict=judgeEntryTiming(readings,trade.symbol)
+    const readings = await readTimingImages(images, isCurrent, id, request.model, call,
+      {question:request.question, claim:note, rule:timing.text, historical:request.candidate?.text}, trade.side)
+    const verdict=judgeEntryTiming(images.length === ids.length ? readings : [], trade.symbol, trade.side, timingFillTime(trade))
     const historical=request.candidate
     return systemReviewAnswer(verdict.title,verdict.text + (historical ? ' 已参考确认案例 '+historical.sourceRef+'；本笔时序按本笔的原图独立核对。' : ''),
       {...sources,evidence:ids.map((assetId,i)=>({id:'I'+(i+1),assetId,label:'本笔原图 '+(i+1),ruleIds:[timing.id]}))})

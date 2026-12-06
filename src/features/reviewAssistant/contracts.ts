@@ -223,6 +223,7 @@ export interface ReviewAnswer {
   noteComparison?: import('./reviewPatterns').NoteComparison
   cohortSelection?: import('./cohortReview').CohortSelection
   timingConflicts?: string[]
+  timingDrill?: { conflicts: string[]; sourceTurnId?: string; focus: NonNullable<ReviewAnswerBlock['timingOutcome']> }
   feedbackContext?: true
   relatedEvidence?: string[]
   followUps?: string[]

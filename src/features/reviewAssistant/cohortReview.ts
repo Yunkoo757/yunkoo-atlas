@@ -3,7 +3,7 @@ import { isExecutedClosed } from '@/lib/tradeStatus'
 import type { AgentStepRequest } from './agentContracts'
 import type { AssistantContext } from './conversationEvidence'
 import type { ReviewAnswer } from './contracts'
-import { entryTimingRule, judgeEntryTiming, readTimingImage } from './entryTiming'
+import { entryTimingRule, judgeEntryTiming, readTimingImages, timingFillTime, timingSourceKey } from './entryTiming'
 import { indexSystemRules, type SystemRuleVersion } from './systemRules'
 import { systemReviewAssetIds } from './systemReview'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
@@ -43,12 +43,12 @@ export function asksCohortTiming(question: string) {
 export type CohortSelection = {
   question: string
   model: NonNullable<AgentStepRequest['expectedEndpoint']>
-  rows: Array<{ id: string; ref: string; symbol: string; strategyId: string; side: Trade['side']; assetIds: string[] }>
+  rows: Array<{ id: string; ref: string; symbol: string; strategyId: string; side: Trade['side']; assetIds: string[]; sourceKey?: string }>
 }
 
 function cohortRecord(trade: Trade): CohortSelection['rows'][number] {
   return { id: trade.id, ref: trade.ref, symbol: trade.symbol, strategyId: trade.strategyId,
-    side: trade.side, assetIds: systemReviewAssetIds(trade) }
+    side: trade.side, sourceKey: timingSourceKey(trade), assetIds: systemReviewAssetIds(trade) }
 }
 
 export function selectCohort(trades: Trade[], question: string, model: CohortSelection['model']): CohortSelection {
@@ -78,14 +78,14 @@ export async function investigateTiming(selection: CohortSelection, version: Sys
       text = !rule ? '现有记录和手册无法定位适用的挂单触发条文。' : '缺少能核实挂单时刻与触发先后的原图。'
       if (rule && row.assetIds.length) {
         const images = await loadTradeVisionAssets(row.assetIds,isCurrent)
-        const readings = []
-        for (const image of images) {
-          if (!isCurrent()) throw new Error('已取消调查。')
-          readings.push(await readTimingImage(image.dataUrl,id,selection.model,call,{question:selection.question,rule:rule.text,claim:''},row.side))
-          details.evidence!.push({id:row.id+'/'+image.id,recordId:row.id,assetId:image.id,label:row.ref+' 原图 '+readings.length,ruleIds:[rule.id]})
-        }
+        const readings = await readTimingImages(images, isCurrent, id, selection.model, call,
+          {question:selection.question, rule:rule.text, claim:''}, row.side)
+        images.forEach((image, index) => {
+          details.evidence!.push({id:row.id+'/'+image.id, recordId:row.id, assetId:image.id,
+            label:row.ref+' 原图 '+(index+1), ruleIds:[rule.id]})
+        })
         if (!details.rules!.some(r=>r.id===rule.id)) details.rules!.push(rule)
-        if (images.length === row.assetIds.length) ({title,text}=judgeEntryTiming(readings,row.symbol,row.side))
+        if (images.length === row.assetIds.length) ({title,text}=judgeEntryTiming(readings, row.symbol, row.side, timingFillTime(trade)))
       }
     }
     if (title==='时序冲突') conflicts.push(row.id)
@@ -110,15 +110,20 @@ export async function investigateTiming(selection: CohortSelection, version: Sys
 export function timingEvidenceFollowUp(question: string, previous: ReviewAnswer, context: AssistantContext): ReviewAnswer | undefined {
   if (!previous.blocks.some(block => block.timingOutcome)) return
   const match = /^(?:请|帮我)?(?:查看|只看|列出|看看)?(?:上次|刚才)?(?:调查中)?(证据不足|时序冲突|触发在先)(?:的)?(?:是哪几笔|哪些记录|记录|几笔|交易)[。？?!！]?$/u.exec(question.trim())
-  if (!match) return
-  const kind = match[1] === '证据不足' ? 'unknown' : match[1] === '时序冲突' ? 'conflict' : 'supported'
+  const weakest = /^(?:请问|告诉我)?(?:这组里|其中)?哪(?:一|几)?笔(?:交易|记录)?(?:的)?证据最(?:薄弱|薄|弱)[？?。]?$/u.test(question.trim())
+  const label = match?.[1] ?? (weakest ? '证据不足' : undefined)
+  if (!label) return
+  const kind = label === '证据不足' ? 'unknown' : label === '时序冲突' ? 'conflict' : 'supported'
   const rows = previous.blocks.filter(block => block.timingOutcome === kind)
   const recordIds = new Set(rows.flatMap(row => row.evidence.map(ref => context.tradesByAlias[ref]?.id).filter(Boolean)))
   const sources = previous.systemReview
   const evidence = sources?.evidence?.filter(item => item.recordId && recordIds.has(item.recordId))
   const ruleIds = new Set(evidence?.flatMap(item => item.ruleIds ?? []))
-  return { actions: [], blocks: [{title: '上次时序调查', text: match[1] + '共 ' + rows.length + ' 笔。', evidence: [], verified: true},
+  return { actions: [], blocks: [{title: '上次时序调查', text: weakest && !rows.length
+      ? '本组记录均有足够证据核对时序，现有材料无法区分哪一笔最弱。'
+      : label + '共 ' + rows.length + ' 笔。' + (weakest && rows.length > 1 ? '这些记录均缺少关键证据。' : ''), evidence: [], verified: true},
     ...rows.map(({timingOutcome: _outcome, ...block}) => block)],
+    timingDrill: {conflicts: previous.timingConflicts ?? [], focus: kind},
     ...(sources && recordIds.size ? { systemReview: {versionId: sources.versionId, versionLabel: sources.versionLabel,
       evidence, rules: sources.rules?.filter(rule => ruleIds.has(rule.id))} } : {}) }
 }

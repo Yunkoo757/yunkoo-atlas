@@ -1,3 +1,5 @@
+import { timingSourceKey } from './entryTiming'
+import type { ReviewAnswer } from './contracts'
 import { countInQuestion } from './cohortReview'
 import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { isExecutedClosed } from '@/lib/tradeStatus'
@@ -46,20 +48,53 @@ export function planMissingReviewTag(question: AssistantQuestionPlan, context: A
   }
 }
 
-export function planTimingMarks(question: string, conflictIds: string[], env: ToolExecutionEnv): RichReviewAnswer | undefined {
-  const match = /^(?:请|帮我)?(?:把|给)?(?:刚才|上面|刚刚)(?:的)?(?:那|这)?([两一二三四五六七八九十\d]+|几|些)?笔(?:挂早的|记录|交易)?(?:都)?(?:标出来|做个标记|加上[「“"]([^」”"]{1,32})[」”"]标签)[。！!]?$/u.exec(question)
-  if (!match) return
-  const rows = env.trades.filter(t => !t.deletedAt && conflictIds.includes(t.id))
-  const count = match[1] && countInQuestion(match[1])
+export function planTimingMarks(question: string, conflictIds: string[], env: ToolExecutionEnv,
+  source?: { drill?: ReviewAnswer['timingDrill']; byAlias: AssistantContext['tradesByAlias']; starredIds: readonly string[] }): RichReviewAnswer | undefined {
+  const clauses = question.trim().replace(/[。！!]$/u, '').split(/\s*(?:[，,；;。]\s*(?:再|并且|同时|并)?|并且|同时|并把|并给)\s*/u)
+  const tagRequest = /^(?:请|帮我)?(?:把|给|将)?(?:刚才|上面|刚刚)?(?:的)?(?:那|这)?([两一二三四五六七八九十\d]+|几|些)?笔(?:时序冲突|挂早|提前挂单)?(?:的)?(?:记录|交易)?(?:都)?(?:标出来|做个标记|(?:加上?|打上|添加)[「“"]([^」”"\n]{1,32})[」”"]标签|(?:加上?|打上|添加)([\p{L}\d]{1,12})标签)$/u.exec(clauses[0])
+  if (!tagRequest || clauses.length > 2) return
+  const starRequest = clauses[1] && /^(?:给|把|将)?(?:其中)?第([两一二三四五六七八九十\d]+)笔(?:记录|交易)?(?:加入星标|加上星标|加星标|标星)$/u.exec(clauses[1])
+  if (clauses.length === 2 && !starRequest) return
   const answer = (text: string): RichReviewAnswer => ({blocks:[{text,evidence:[],verified:true}],actions:[]})
-  if (!rows.length || rows.length !== conflictIds.length || (typeof count === 'number' && count !== rows.length))
-    return answer('上次调查中可标记的时序冲突共有 '+rows.length+' 笔，请核对数量和原记录。')
-  const tag = match[2] ?? '挂单提前'
-  const targets = rows.filter(t=>!t.tags.includes(tag))
-  if (!targets.length) return answer('这些记录已经有「'+tag+'」标签。')
+  if (source?.drill && source.drill.focus !== 'conflict' && !/时序冲突|挂早|提前挂单/u.test(clauses[0])) {
+    return answer('刚才查看的是调查中的另一组记录。要标记挂早的交易，请明确指定「时序冲突的交易」。')
+  }
+  const remaining = new Map(env.trades.filter(t => !t.deletedAt).map(t => [t.id, t]))
+  const rows = conflictIds.flatMap(id => remaining.get(id) ?? [])
+  const count = tagRequest[1] && countInQuestion(tagRequest[1])
+  if (!rows.length || rows.length !== conflictIds.length || (typeof count === 'number' && count !== rows.length)) {
+    return answer('上次调查中可标记的时序冲突共有 ' + rows.length + ' 笔，请核对数量和原记录。')
+  }
+  if (source && rows.some(row => !source.byAlias[row.ref] || timingSourceKey(source.byAlias[row.ref]) !== timingSourceKey(row))) {
+    return answer('上次调查的交易或原图已变化，请重新核对时序后再标记。')
+  }
+  const ordinal = starRequest ? countInQuestion(starRequest[1]) : undefined
+  const star = ordinal ? rows[ordinal - 1] : undefined
+  if (starRequest && (!star || star.tradeKind === 'case')) return answer('这组交易中没有可按该序号加星标的交易，请核对记录。')
+  const tag = tagRequest[2] ?? tagRequest[3] ?? '挂单提前'
+  const targets = rows.filter(t => !t.tags.includes(tag))
   const effects = localEffects(targets)
-  const result = JSON.parse(executeAssistantTool('plan_update_trades',JSON.stringify({resultSet:'LOCAL',addTags:[tag]}),env,effects))
-  return {...answer(result.error ?? '准备为 '+targets.map(t=>t.ref).join('、')+' 添加「'+tag+'」标签。'),...localPlan(effects,env)}
+  const add = (records: Trade[], patch: { addTags: string[] } | { starred: true }) => {
+    effects.resultSets!.set('LOCAL', records)
+    const result = JSON.parse(executeAssistantTool('plan_update_trades', JSON.stringify({resultSet:'LOCAL', ...patch}), env, effects))
+    if (!result.error) {
+      const item = effects.actionItems.at(-1)!
+      item.timingSources = Object.fromEntries(records.map(row => [row.id, timingSourceKey(row)]))
+    }
+    return result.error as string | undefined
+  }
+  if (targets.length) {
+    const error = add(targets, {addTags:[tag]})
+    if (error) return answer(error)
+  }
+  if (star && !source?.starredIds.includes(star.id)) {
+    const error = add([star], {starred:true})
+    if (error) return answer(error)
+  }
+  if (!effects.actionItems.length) return answer('这些记录已经有「' + tag + '」标签。' + (star ? star.ref + ' 已有星标。' : ''))
+  const refs = rows.map(t => t.ref).join('、')
+  return {...answer(`时序冲突的 ${rows.length} 笔：${refs}。标签「${tag}」${targets.length ? '待添加 ' + targets.length + ' 笔' : '已齐全'}。` +
+    (star ? `第 ${ordinal} 笔 ${star.ref} ${source?.starredIds.includes(star.id) ? '已有星标' : '待加星标'}。` : '')), ...localPlan(effects, env)}
 }
 
 function localEffects(rows: Trade[] = []): ToolExecutionSideEffects {

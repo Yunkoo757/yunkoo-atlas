@@ -51,6 +51,7 @@ export interface AgentStepRequest {
   maxTokens?: number
   thinkingMode?: AgentThinkingMode
   expectedEndpoint?: { name: string; baseUrl: string }
+  independentChartRead?: true
 }
 
 export interface AgentStepResponse {

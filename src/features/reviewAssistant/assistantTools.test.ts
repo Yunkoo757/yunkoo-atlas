@@ -851,3 +851,32 @@ export function testVerifiedResultSetMetricsNeverBroadenAndNewSnapshotsRefreshIn
   assert.equal(JSON.parse(executeAssistantTool('get_trade_detail', JSON.stringify({ref:first.ref}),
     {...local, trades:[{...first, pnl:7}]},emptySideEffects())).netUsd, 7)
 }
+
+export async function testTimingCompoundUsesDisplayedOrderRejectsStaleEvidenceAndKeepsUnknownSeparate() {
+  const {planTimingMarks} = await import('./assistantBatchIntent')
+  const rows = [1,2,3].map(i => makeTrade(i, {tags:[]}))
+  const before = useStore.getState()
+  const fixture = {...env, trades:rows, librarySession:971}
+  const ids = [rows[2].id, rows[0].id]
+  const source = {drill:{focus:'unknown' as const, conflicts:ids}, byAlias:Object.fromEntries(rows.map(t => [t.ref,t])), starredIds:[]}
+  const question = '给刚才两笔时序冲突的交易加上「待核」标签，第一笔加入星标。'
+  const plan = planTimingMarks(question,ids,fixture,source)?.rich?.actionPlan
+  assert(plan && plan.items.length === 2)
+  assert(!planTimingMarks('把刚才那两笔标出来',ids,fixture,source)?.rich?.actionPlan)
+  assert(!planTimingMarks(question.replace('第一笔','第三笔'),ids,fixture,source)?.rich?.actionPlan)
+  assert(!planTimingMarks(question,ids,{...fixture,trades:rows.map(t => ({...t, note:'新证据'}))},source)?.rich?.actionPlan)
+  const selected = plan.items.map(item => item.id)
+  try {
+    useStore.setState({librarySession:971,trades:rows.map(t => ({...t, note:'已修改复盘正文'})),starredIds:[]})
+    await assert.rejects(executeAgentActionPlan(plan,selected), /重新调查/)
+    assert(useStore.getState().trades.every(row => !row.tags.length))
+    useStore.setState({trades:rows})
+    const receipt = await executeAgentActionPlan(plan,selected)
+    assert.deepEqual(useStore.getState().starredIds,[ids[0]])
+    assert.deepEqual(useStore.getState().trades.map(t=>t.tags),[['待核'],[],['待核']])
+    useStore.setState(state => ({trades:state.trades.map(t=>({...t,note:'用户后来补的复盘正文'}))}))
+    await undoAgentActionPlan(receipt)
+    assert.deepEqual(useStore.getState().starredIds,[])
+    assert(useStore.getState().trades.every(t => !t.tags.length && t.note === '用户后来补的复盘正文'))
+  } finally {useStore.setState(before)}
+}

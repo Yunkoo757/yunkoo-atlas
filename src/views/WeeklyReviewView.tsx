@@ -345,6 +345,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   const evidenceButtonRef = useRef<HTMLButtonElement>(null)
   const riskButtonRef = useRef<HTMLButtonElement>(null)
   const reconcileButtonRef = useRef<HTMLButtonElement>(null)
+  const weeklyCloseoutButton = useRef<HTMLButtonElement>(null)
   const openEvidence = useCallback((kind: 'evidence' | 'risk') => {
     const target = kind === 'evidence' ? evidenceRef.current : riskRef.current
     if (!target) return
@@ -891,9 +892,15 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
               <section className="wr-metrics" data-weekly-section="facts" aria-labelledby="weekly-facts-title">
                 <header className="wr-page-head wr-overview-head">
                   <h1 id="weekly-facts-title">本周交易</h1>
-                  <Button ref={reconcileButtonRef} variant="bordered" size="sm" onClick={() => setReconcileReviewId(review.id)}>
-                    <FileSpreadsheet size={ICON_SM} aria-hidden />核对券商账单
-                  </Button>
+                  <div className="wr-document-actions">
+                    <Button ref={reconcileButtonRef} variant="bordered" size="sm" onClick={() => setReconcileReviewId(review.id)}>
+                      <FileSpreadsheet size={ICON_SM} aria-hidden />核对券商账单
+                    </Button>
+                    {!locked && <Button ref={weeklyCloseoutButton} variant="bordered" size="sm" onClick={() =>
+                      setCloseoutTarget({librarySession, stageId: reviewLiveStageId, weekStart: selectedWeek})}>
+                      对账并收尾
+                    </Button>}
+                  </div>
                 </header>
                 {metrics.tradeCount > 0 ? (
                   <div className="wr-metric-grid">
@@ -1254,7 +1261,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
         <Suspense fallback={null}>
           <WeeklyReconciliationDialog scope={{
             stageId: reviewLiveStageId, weekStart: review.weekStart, weekEnd: review.weekEnd, startHour: tradingDayStartHour,
-          }} librarySession={librarySession} readOnly={locked} opener={reconcileButtonRef.current}
+          }} librarySession={librarySession} readOnly={locked} opener={closeoutHere ? weeklyCloseoutButton.current : reconcileButtonRef.current}
             onClose={() => { setCloseoutTarget(null); setReconcileReviewId(null) }}
             closeout={closeoutHere ? {
               review: storedReview, currentTradingDayKey: businessDateAnchor.currentTradingDayKey,
