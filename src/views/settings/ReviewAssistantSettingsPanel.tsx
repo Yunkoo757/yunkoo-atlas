@@ -3,7 +3,9 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/Button'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { InlineStatus } from '@/components/ui/InlineStatus'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { Select } from '@/components/ui/Select'
+import { useAssistantLauncherPosition, type AssistantLauncherPosition } from '@/features/reviewAssistant/launcherPosition'
 import { toast } from '@/lib/toast'
 import type { KeyChord, ShortcutBinding } from '@/shortcuts/types'
 import { useShortcutStore } from '@/store/shortcutStore'
@@ -22,8 +24,15 @@ import {
 import { getJournalBridge } from '@/storage/runtime'
 import './ReviewAssistantSettingsPanel.css'
 
+const LAUNCHER_POSITIONS: ReadonlyArray<{ value: AssistantLauncherPosition; label: string }> = [
+  { value: 'bottom-right', label: '右下角悬浮' },
+  { value: 'titlebar', label: '右上角窗口栏' },
+]
+
 export function ReviewAssistantSettingsPanel() {
   const api = getJournalBridge()?.reviewAssistant
+  const position = useAssistantLauncherPosition(state => state.position)
+  const setPosition = useAssistantLauncherPosition(state => state.setPosition)
   const [settings, setSettings] = useState<ReviewAssistantSettings | null>(null)
   const [model, setModel] = useState(DEFAULT_DEEPSEEK_MODEL)
   const [baseUrl, setBaseUrl] = useState(DEFAULT_AI_BASE_URL)
@@ -129,6 +138,12 @@ export function ReviewAssistantSettingsPanel() {
   return (
     <div className="settings-page settings-page--form" data-settings-route={REVIEW_ASSISTANT_SETTINGS_PATH}>
       <header className="settings-page-head"><h1 className="settings-page-title">复盘助手</h1></header>
+      {api && (
+        <section className="settings-card assistant-settings assistant-launcher-setting">
+          <h2>入口位置</h2>
+          <SegmentedControl label="复盘助手入口位置" value={position} options={LAUNCHER_POSITIONS} onChange={setPosition} />
+        </section>
+      )}
       {!api ? <InlineStatus tone="warning" title="AI 模型配置在 Atlas 桌面客户端可用。" /> : (
         <form className="settings-card assistant-settings" onSubmit={event => { event.preventDefault(); if (changed) void apply('save') }}>
           <h2>模型服务（支持 OpenAI 兼容协议）</h2>

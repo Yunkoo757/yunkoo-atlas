@@ -15,6 +15,13 @@
   margin-block-start: var(--space-section-gap);
 }
 
+.assistant-launcher-setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .assistant-settings label,
 .assistant-settings-field {
   display: grid;

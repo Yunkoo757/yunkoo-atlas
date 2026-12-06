@@ -16,6 +16,10 @@ body:has(.batch-action-bar.is-floating) .toast-host:not(.is-dialog) {
   bottom: calc(var(--batch-bar-bottom) + var(--batch-bar-height) + var(--sp-2));
 }
 
+body:has(.review-assistant-launcher):not(:has(.assistant-workspace)) .toast-host:not(.is-dialog) {
+  inset-inline-end: calc(var(--space-page-inset-compact) + var(--control-height-lg) + var(--toast-inset));
+}
+
 .toast-host.is-dialog {
   position: static;
   width: 100%;

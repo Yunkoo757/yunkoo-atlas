@@ -10,6 +10,8 @@ import { WindowTitlebar } from './WindowTitlebar'
 import { WINDOW_TITLEBAR_HEIGHT } from '../lib/windowBounds'
 import { useStore } from '../store/useStore'
 import { useShortcutHost } from '../shortcuts/ShortcutHost'
+import { ReviewAssistantLauncher } from '../features/reviewAssistant/ReviewAssistantLauncher'
+import { useAssistantLauncherPosition } from '../features/reviewAssistant/launcherPosition'
 import { AppFrame } from './ui/AppFrame'
 import { Toolbar, WindowToolbarHost } from './ui/Toolbar'
 
@@ -29,6 +31,7 @@ function nextFrame(): Promise<void> {
 
 function DesktopFixture({ onSearch }: { onSearch: (button: HTMLElement) => void }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null)
+  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
   const collapsed = useStore(state => state.display.sidebarCollapsed === true)
   const searchOpen = useShortcutStore(state => state.cmdkOpen)
@@ -36,13 +39,16 @@ function DesktopFixture({ onSearch }: { onSearch: (button: HTMLElement) => void 
   useShortcutHost({ onToggleCmdk: () => setSearchOpen(!searchOpen) })
   return (
     <AppFrame
-      titlebar={<WindowTitlebar pageToolbarRef={setHost} onOpenSearch={button => {
+      titlebar={<WindowTitlebar pageToolbarRef={setHost} assistantTriggerRef={setAssistantHost} onOpenSearch={button => {
         onSearch(button)
         setSearchOpen(true)
       }} searchOpen={searchOpen} sidebarCollapsed={collapsed} />}
       sidebarCollapsed={collapsed}
       sidebar={<Sidebar showSearch={false} />}
-      panel={<>{panelOpen && <section data-window-panel style={{ width: 180 }}>右侧窗格</section>}</>}
+      panel={<>
+        {panelOpen && <section data-window-panel style={{ width: 180 }}>右侧窗格</section>}
+        {assistantHost && <ReviewAssistantLauncher triggerHost={assistantHost} />}
+      </>}
     >
       <WindowToolbarHost.Provider value={host}>
         <Toolbar title="测试页标题" context="当前范围" actions={
@@ -144,6 +150,20 @@ async function run(): Promise<void> {
   const forward = titlebar.querySelector<HTMLButtonElement>('[aria-label="前进"]')!
   const pane = document.querySelector<HTMLElement>('.ui-main-frame')!.getBoundingClientRect()
   const bar = titlebar.getBoundingClientRect()
+  const launcher = () => {
+    const controls = document.querySelectorAll<HTMLButtonElement>('button[aria-label="复盘助手"]')
+    assert(controls.length === 1, '每个位置只应渲染一个复盘助手入口')
+    return controls[0]!
+  }
+  assert(launcher().closest('.review-assistant-launcher'), '首次使用应恢复右下角悬浮入口')
+  const { setPosition } = useAssistantLauncherPosition.getState()
+  setPosition('titlebar')
+  await nextFrame()
+  assert(titlebar.contains(launcher()), '右上角选项应将入口放到窗口栏')
+  assert(document.querySelector('main')!.getBoundingClientRect().width === pane.width, '切换入口不得占用内容宽度')
+  setPosition('bottom-right')
+  await nextFrame()
+  assert(launcher().closest('.review-assistant-launcher'), '切回悬浮后应立即恢复右下角入口')
   assert(bar.height === WINDOW_TITLEBAR_HEIGHT && bar.bottom === pane.top, '窗口工具栏必须直接衔接内容窗格')
   assert(title.getBoundingClientRect().left === pane.left, '位置标题必须与内容窗格对齐')
   assert(!document.querySelector('main .ui-toolbar') && !!titlebar.querySelector('[data-test-action]'), '桌面页面操作应由窗口栏承接，内容区不重复显示标题行')

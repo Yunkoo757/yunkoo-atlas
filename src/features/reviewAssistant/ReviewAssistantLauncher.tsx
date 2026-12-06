@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ShortcutTooltip } from '@/components/ShortcutTooltip'
 import { restoreFocusIfUnclaimed } from '@/lib/restoreFocus'
@@ -8,6 +9,7 @@ import { registerShortcutHandlers } from '@/shortcuts/engine'
 import { useShortcutHint } from '@/shortcuts/useShortcutHint'
 import { useStore } from '@/store/useStore'
 import { AssistantMark, type AssistantPhase } from './AssistantMark'
+import { useAssistantLauncherPosition } from './launcherPosition'
 import './ReviewAssistant.css'
 
 const Workspace = lazy(() => import('./AssistantWorkspace').then(m => ({ default: m.AssistantWorkspace })))
@@ -22,6 +24,8 @@ function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
   )
   const [phase, setPhase] = useState<AssistantPhase>('idle')
   const opener = useRef<HTMLElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const position = useAssistantLauncherPosition(state => state.position)
   const { hint } = useShortcutHint('global.toggleReviewAssistant')
 
   useLayoutEffect(() => {
@@ -32,7 +36,7 @@ function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
     }
     const target = opener.current
     if (!target) return
-    const frame = requestAnimationFrame(() => restoreFocusIfUnclaimed(target))
+    const frame = requestAnimationFrame(() => restoreFocusIfUnclaimed(target.isConnected ? target : triggerRef.current))
     return () => cancelAnimationFrame(frame)
   }, [state.visible])
 
@@ -59,22 +63,30 @@ function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
     return () => { off(); window.removeEventListener('atlas:ai-open', onOpen) }
   }, [open, toggle])
 
-  const trigger = (
-    <Button aria-label="复盘助手" size="sm" className="review-assistant-trigger" aria-expanded={state.visible}
-      aria-controls={state.visible ? 'atlas-review-assistant-workspace' : undefined} onClick={toggle}>
-      <AssistantMark phase={phase} />
-    </Button>
-  )
+  const triggerProps = {
+    ref: triggerRef,
+    className: 'review-assistant-trigger',
+    'aria-expanded': state.visible,
+    'aria-controls': state.visible ? 'atlas-review-assistant-workspace' : undefined,
+    onClick: toggle,
+  }
+  const mark = <AssistantMark phase={phase} />
+  const trigger = position === 'titlebar'
+    ? <Button {...triggerProps} size="sm" aria-label="复盘助手">{mark}</Button>
+    : <IconButton {...triggerProps} size="lg" label="复盘助手">{mark}</IconButton>
+  const control = hint
+    ? <ShortcutTooltip actionId="global.toggleReviewAssistant" label="复盘助手">{trigger}</ShortcutTooltip>
+    : <Tooltip asChild label="复盘助手" content="复盘助手">{trigger}</Tooltip>
 
-  return <>
-    {createPortal(hint
-      ? <ShortcutTooltip actionId="global.toggleReviewAssistant" label="复盘助手">{trigger}</ShortcutTooltip>
-      : <Tooltip asChild label="复盘助手" content="复盘助手">{trigger}</Tooltip>, triggerHost)}
+  return <div className="review-assistant-layout" data-launcher-position={position}>
+    {position === 'titlebar'
+      ? createPortal(control, triggerHost)
+      : <div className="review-assistant-launcher">{control}</div>}
     {state.mounted && (
       <Suspense fallback={null}>
         <Workspace visible={state.visible} onClose={close} onPhase={setPhase} pendingPrompt={state.prompt}
           onConsumePendingPrompt={() => setState(previous => ({ ...previous, prompt: null }))} />
       </Suspense>
     )}
-  </>
+  </div>
 }
