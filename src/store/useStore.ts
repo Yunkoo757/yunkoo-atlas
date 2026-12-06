@@ -489,58 +489,62 @@ const initialStage = createInitialLiveStage(
   'live-stage-initial',
 )
 
-function updateTradeFields(state: State, patches: ReadonlyMap<string, Parameters<State['updateTradeData']>[1]>) {
+type TradeFieldPatch = Parameters<State['updateTradeData']>[1]
+
+function applyTradeFieldPatch(previous: Trade, patch: TradeFieldPatch, tradingDayStartHour: number): Trade {
+  if ('tradeKind' in patch) return previous
+  if ('openingRisk' in patch && (previous.tradeKind !== 'live' ||
+    previous.status !== 'planned' || previous.openingRisk?.confirmedAt)) return previous
+  if ('decisionImageId' in patch && (previous.tradeKind !== 'case' || previous.deletedAt)) return previous
+  const reviewPatch = patch.reviewStatus === undefined
+    ? {}
+    : isReviewCompleted(patch.reviewStatus)
+      ? {
+          reviewedAt: isReviewCompleted(previous.reviewStatus)
+            ? previous.reviewedAt ?? new Date().toISOString()
+            : new Date().toISOString(),
+        }
+      : { reviewedAt: null }
+  const regularUpdated = reopenReviewAfterResultChange(previous, {
+    ...previous,
+    ...patch,
+    ...reviewPatch,
+    ...('closedAt' in patch
+      ? { closedTradingDayKey: closedTradingDayKeyFromClosedAt(patch.closedAt ?? null, tradingDayStartHour) ?? undefined }
+      : {}),
+  })
+  let updated = regularUpdated
+  if (previous.tradeKind === 'case' && containsCaseClassificationMutation(patch as Record<string, unknown>)) {
+    const classified = applyCaseClassificationMutation({
+      ...regularUpdated,
+      reviewCategory: previous.reviewCategory,
+      reviewStatus: previous.reviewStatus,
+    }, patch)
+    updated = previous.reviewCategory === 'focus' || previous.reviewStatus === 'focus'
+      ? { ...classified.trade, isFocusCase: true }
+      : classified.trade
+  }
+  return plainDataEqual(previous, updated) ? previous : updated
+}
+
+function recordTradeFieldUpdate(state: State, trades: Trade[], before: Trade[], after: Trade[]) {
+  const action = createStoreUndoAction('更新交易字段', before, after)
+  return action ? { trades, undoStack: appendBoundedHistory(state.undoStack, action), redoStack: [] } : state
+}
+
+function updateTradeFields(state: State, patches: ReadonlyMap<string, TradeFieldPatch>) {
   const before: Trade[] = []
   const after: Trade[] = []
   const trades = state.trades.map(previous => {
     const patch = patches.get(previous.id)
-    if (!patch || 'tradeKind' in patch) return previous
-    if ('openingRisk' in patch && (previous.tradeKind !== 'live' ||
-      previous.status !== 'planned' || previous.openingRisk?.confirmedAt)) return previous
-    if ('decisionImageId' in patch && (previous.tradeKind !== 'case' || previous.deletedAt)) return previous
-    const reviewPatch = patch.reviewStatus === undefined
-      ? {}
-      : isReviewCompleted(patch.reviewStatus)
-        ? {
-            reviewedAt: isReviewCompleted(previous.reviewStatus)
-              ? previous.reviewedAt ?? new Date().toISOString()
-              : new Date().toISOString(),
-          }
-        : { reviewedAt: null }
-    const regularUpdated = reopenReviewAfterResultChange(previous, {
-      ...previous,
-      ...patch,
-      ...reviewPatch,
-      ...('closedAt' in patch
-        ? {
-            closedTradingDayKey: closedTradingDayKeyFromClosedAt(
-              patch.closedAt ?? null,
-              state.display.tradingDayStartHour,
-            ) ?? undefined,
-          }
-        : {}),
-    })
-    let updated = regularUpdated
-    if (
-      previous.tradeKind === 'case' &&
-      containsCaseClassificationMutation(patch as Record<string, unknown>)
-    ) {
-      const classified = applyCaseClassificationMutation({
-        ...regularUpdated,
-        reviewCategory: previous.reviewCategory,
-        reviewStatus: previous.reviewStatus,
-      }, patch)
-      updated = previous.reviewCategory === 'focus' || previous.reviewStatus === 'focus'
-        ? { ...classified.trade, isFocusCase: true }
-        : classified.trade
-    }
-    if (plainDataEqual(previous, updated)) return previous
+    if (!patch) return previous
+    const updated = applyTradeFieldPatch(previous, patch, state.display.tradingDayStartHour)
+    if (updated === previous) return previous
     before.push(previous)
     after.push(updated)
     return updated
   })
-  const action = createStoreUndoAction('更新交易字段', before, after)
-  return action ? { trades, undoStack: appendBoundedHistory(state.undoStack, action), redoStack: [] } : state
+  return recordTradeFieldUpdate(state, trades, before, after)
 }
 
 const initializeStore: StateCreator<State> = (set, get, store) => ({
@@ -1363,7 +1367,16 @@ const initializeStore: StateCreator<State> = (set, get, store) => ({
           const trades = syncReviewCaseSourceNotes(withUpdatedSource)
           return trades === s.trades ? s : { trades }
         }),
-      updateTradeData: (id, patch) => set(state => updateTradeFields(state, new Map([[id, patch]]))),
+      updateTradeData: (id, patch) => set(state => {
+        const index = state.trades.findIndex(trade => trade.id === id)
+        const previous = state.trades[index]
+        if (!previous) return state
+        const updated = applyTradeFieldPatch(previous, patch, state.display.tradingDayStartHour)
+        if (updated === previous) return state
+        const trades = state.trades.slice()
+        trades[index] = updated
+        return recordTradeFieldUpdate(state, trades, [previous], [updated])
+      }),
       updateTradeFields: patches => set(state => updateTradeFields(state, patches)),
       transitionTradeKind: (id, target) => {
         let changed = false
