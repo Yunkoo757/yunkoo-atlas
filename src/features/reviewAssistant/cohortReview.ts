@@ -1,10 +1,12 @@
 import type { Trade } from '@/data/trades'
+import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import type { AgentStepRequest } from './agentContracts'
 import type { AssistantContext } from './conversationEvidence'
 import type { ReviewAnswer } from './contracts'
-import { entryTimingRule, judgeEntryTiming, readTimingImages, timingFillTime, timingSourceKey } from './entryTiming'
-import { indexSystemRules, type SystemRuleVersion } from './systemRules'
+import { chartOrderInstants, entryTimingRule, judgeRuleTiming, readTimingImages, timingFillTime, timingSourceKey } from './entryTiming'
+import type { timingCheckpoint } from './timingCheckpoint'
+import { historicalRuleResolver, indexSystemRules, type SystemRuleVersion } from './systemRules'
 import { systemReviewAssetIds } from './systemReview'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
 
@@ -41,6 +43,7 @@ export function asksCohortTiming(question: string) {
 }
 
 export type CohortSelection = {
+  investigationId?: string
   question: string
   model: NonNullable<AgentStepRequest['expectedEndpoint']>
   rows: Array<{ id: string; ref: string; symbol: string; strategyId: string; side: Trade['side']; assetIds: string[]; sourceKey?: string }>
@@ -52,14 +55,16 @@ function cohortRecord(trade: Trade): CohortSelection['rows'][number] {
 }
 
 export function selectCohort(trades: Trade[], question: string, model: CohortSelection['model']): CohortSelection {
-  return { question, model, rows: trades.map(cohortRecord) }
+  return { investigationId:crypto.randomUUID(), question, model, rows: trades.map(cohortRecord) }
 }
 
-export async function investigateTiming(selection: CohortSelection, version: SystemRuleVersion | undefined,
+export async function investigateTiming(selection: CohortSelection, versions: SystemRuleVersion[],
   trades: readonly Trade[], strategyName: (id: string) => string | undefined, id: string,
-  call: (step: AgentStepRequest) => Promise<{content:string}>, isCurrent: () => boolean, onProgress?: (label: string) => void) {
-  const rules = version ? indexSystemRules(version.markdown).excerpts : []
-  const answer: ReviewAnswer = { actions:[], blocks:[], systemReview:{ versionId:version?.id,versionLabel:version?.label,rules:[],evidence:[] } }
+  call: (step: AgentStepRequest) => Promise<{content:string}>, isCurrent: () => boolean, onProgress?: (label: string) => void,
+  checkpoint?: ReturnType<typeof timingCheckpoint>) {
+  const resolve = historicalRuleResolver(versions)
+  const indexed = new Map(versions.map(version => [version.id,indexSystemRules(version.markdown).excerpts]))
+  const answer: ReviewAnswer = { actions:[], blocks:[], systemReview:{ rules:[],evidence:[], timingVersions:{}, timingSources:{} } }
   const details = answer.systemReview!
   const conflicts: string[] = []
   let supported = 0
@@ -74,26 +79,42 @@ export async function investigateTiming(selection: CohortSelection, version: Sys
     if (trade && JSON.stringify(cohortRecord(trade)) === JSON.stringify(row)) {
       tradesByAlias[trade.ref] = trade
       const navigation = /导航\s*([1-5])(?!\d)/.exec(strategyName(row.strategyId) ?? '')
-      const rule = navigation && entryTimingRule(rules,trade.note,Number(navigation[1]),row.side)
-      text = !rule ? '现有记录和手册无法定位适用的挂单触发条文。' : '缺少能核实挂单时刻与触发先后的原图。'
+      const {version,reason} = resolve(trade.openedAt)
+      const match = version && navigation && entryTimingRule(indexed.get(version.id) ?? [],stripNoteToPlainText(trade.note),Number(navigation[1]),row.side)
+      const rule = version && match ? {...match,id:version.id+'/'+match.id,versionLabel:version.label} : undefined
+      if (version) details.timingVersions![row.id] = version.id
+      text = !rule ? '无法定位能单独核验的挂单收盘条件，请核对导航、执行分支和规则原文。' : '请补挂单当时的 '+rule.frames.map(n=>n+'M').join('、')+' 原图，需能辨认挂单时刻与连续收盘。'
+      if (rule && !details.rules!.some(r => r.id === rule.id)) details.rules!.push(rule)
       if (rule && row.assetIds.length) {
         const images = await loadTradeVisionAssets(row.assetIds,isCurrent)
-        const readings = await readTimingImages(images, isCurrent, id, selection.model, call,
-          {question:selection.question, rule:rule.text, claim:''}, row.side)
+        const readings = await readTimingImages(images, isCurrent, id, selection.model, call, row.side, checkpoint && ((i, transcribe) => {
+            const key = JSON.stringify([row.id,images[i].id,rule.id,row.symbol,row.side,selection.model,selection.question])
+            return checkpoint.read(key,images[i].dataUrl,transcribe,isCurrent)
+          }))
         images.forEach((image, index) => {
           details.evidence!.push({id:row.id+'/'+image.id, recordId:row.id, assetId:image.id,
-            label:row.ref+' 原图 '+(index+1), ruleIds:[rule.id]})
+            label:row.ref+' 原图 '+(index+1), observation:typeof readings[index]?.frame === 'string' ? String(readings[index].frame).slice(0,12)+' 图' : undefined, ruleIds:[rule.id]})
         })
-        if (!details.rules!.some(r=>r.id===rule.id)) details.rules!.push(rule)
-        if (images.length === row.assetIds.length) ({title,text}=judgeEntryTiming(readings, row.symbol, row.side, timingFillTime(trade)))
+        if (chartOrderInstants(readings,row.symbol).some(time => resolve(time).version?.id !== version?.id)) {
+          text = '原图挂单时与登记入场时适用的规则不同，请补可核对订单归属的挂单回执，再按挂单时规则判断。'
+        } else if (images.length === row.assetIds.length) ({title,text}=judgeRuleTiming(readings, row.symbol, row.side, timingFillTime(trade),rule.frames))
+        else text = '有原图无法读取，请重新附上本笔的 '+rule.frames.map(n=>n+'M').join('、')+' 挂单截图。'
       }
+      text = version ? reason.replace(/。$/,'')+'。'+text : reason
+      if (!isCurrent()) throw new Error('已取消调查。')
+      checkpoint?.complete(row.id)
     }
-    if (title==='时序冲突') conflicts.push(row.id)
+    if (title==='时序冲突') {
+      conflicts.push(row.id)
+      details.timingSources![row.id] = row.sourceKey ?? ''
+    }
     if (title==='有依据') supported++
     answer.blocks.push({title:row.ref+' · '+title,text,evidence:trade?[row.ref]:[],
       timingOutcome: title === '时序冲突' ? 'conflict' : title === '有依据' ? 'supported' : 'unknown'})
 
   }
+  const used = versions.filter(version => Object.values(details.timingVersions!).includes(version.id))
+  details.versionLabel = used.map(version => version.label).join('、')
   const total = selection.rows.length
   answer.blocks.unshift({title:'挂单时序调查',text:`共核对 ${total} 笔。挂早 ${conflicts.length} 笔，触发在先 ${supported} 笔，证据不足 ${total-supported-conflicts.length} 笔。`,evidence:[]})
   const conclusion = !total ? '' : supported > 0 ? ' 有记录等到了触发，样本中并非每笔都挂早。'
@@ -153,7 +174,7 @@ export function timingPreview(selection: CohortSelection | undefined, count: num
     title:'核对这组挂单的时序',
     text:range+' · '+count+' 笔，'+selection.rows.filter(row=>row.assetIds.length).length+' 笔有原图（'+
       selection.rows.slice(0,6).map(t=>t.ref).join('、')+(count>6?' 等':'')+'）。允许后向 '+selection.model.name+
-      ' 发送适用记录的原图及对应规则，逐笔核对挂单与触发的先后。',
+      ' 发送适用记录的原图。助手在本地逐笔比对交易当时的规则和触发时刻。',
     evidence:[],
   }]}
 }

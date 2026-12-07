@@ -49,7 +49,7 @@ export function planMissingReviewTag(question: AssistantQuestionPlan, context: A
 }
 
 export function planTimingMarks(question: string, conflictIds: string[], env: ToolExecutionEnv,
-  source?: { drill?: ReviewAnswer['timingDrill']; byAlias: AssistantContext['tradesByAlias']; starredIds: readonly string[] }): RichReviewAnswer | undefined {
+  source?: { drill?: ReviewAnswer['timingDrill']; byAlias: AssistantContext['tradesByAlias']; timingSources?: Record<string,string>; starredIds: readonly string[] }): RichReviewAnswer | undefined {
   const clauses = question.trim().replace(/[。！!]$/u, '').split(/\s*(?:[，,；;。]\s*(?:再|并且|同时|并)?|并且|同时|并把|并给)\s*/u)
   const tagRequest = /^(?:请|帮我)?(?:把|给|将)?(?:刚才|上面|刚刚)?(?:的)?(?:那|这)?([两一二三四五六七八九十\d]+|几|些)?笔(?:时序冲突|挂早|提前挂单)?(?:的)?(?:记录|交易)?(?:都)?(?:标出来|做个标记|(?:加上?|打上|添加)[「“"]([^」”"\n]{1,32})[」”"]标签|(?:加上?|打上|添加)([\p{L}\d]{1,12})标签)$/u.exec(clauses[0])
   if (!tagRequest || clauses.length > 2) return
@@ -65,7 +65,7 @@ export function planTimingMarks(question: string, conflictIds: string[], env: To
   if (!rows.length || rows.length !== conflictIds.length || (typeof count === 'number' && count !== rows.length)) {
     return answer('上次调查中可标记的时序冲突共有 ' + rows.length + ' 笔，请核对数量和原记录。')
   }
-  if (source && rows.some(row => !source.byAlias[row.ref] || timingSourceKey(source.byAlias[row.ref]) !== timingSourceKey(row))) {
+  if (source && rows.some(row => !source.byAlias[row.ref] || (source.timingSources?.[row.id] ?? timingSourceKey(source.byAlias[row.ref])) !== timingSourceKey(row))) {
     return answer('上次调查的交易或原图已变化，请重新核对时序后再标记。')
   }
   const ordinal = starRequest ? countInQuestion(starRequest[1]) : undefined

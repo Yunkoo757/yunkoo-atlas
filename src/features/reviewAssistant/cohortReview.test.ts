@@ -61,3 +61,33 @@ export async function testTimingEvidenceDrilldownCarriesOnlyItsOwnSourcesAndNoWr
   assert.deepEqual(answer.systemReview?.evidence?.map(row=>row.id),['a'])
   assert.equal(answer.timingConflicts,undefined)
 }
+
+export async function testTimingCheckpointIsBoundToInvestigationLibraryAndActualPixels() {
+  const {timingCheckpoint,clearTimingCheckpoint} = await import('./timingCheckpoint')
+  const items=new Map<string,string>()
+  const before=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:(key:string)=>items.get(key)??null, setItem:(key:string,value:string)=>items.set(key,value),
+    removeItem:(key:string)=>items.delete(key),
+  }})
+  try {
+    const selection={investigationId:'a',question:'时序',model:{name:'test',baseUrl:'https://example.invalid'},rows:[]}
+    const open=(library='L',id='a')=>timingCheckpoint(library,'scope',{...selection,investigationId:id})
+    let calls=0
+    const read=async(cp:ReturnType<typeof open>,pixels='original',current=true)=>cp.read('record/image/model',pixels,async()=>({floor:++calls}),()=>current)
+    const original=open()
+    await read(original);original.complete('record')
+    assert.equal(open().count,1)
+    assert.equal((await read(open())).floor,1)
+    assert.equal((await read(open(),'different pixels')).floor,2)
+    await read(open('other'));await read(open('L','next'))
+    assert.equal(calls,4)
+    clearTimingCheckpoint('L','scope')
+    await read(open(),'cancelled',false)
+    await read(open(),'cancelled')
+    assert.equal(calls,6)
+  } finally {
+    if(before) Object.defineProperty(globalThis,'localStorage',before)
+    else Reflect.deleteProperty(globalThis,'localStorage')
+  }
+}

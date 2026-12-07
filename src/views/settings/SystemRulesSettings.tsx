@@ -50,6 +50,7 @@ export function SystemRulesSettings() {
     <p className="assistant-settings-description">
       {stored ? `${stored.fileName} · ${stored.label} · 导航 1～5` : '导入包含五个导航的 Markdown，供「按我的交易系统核对这笔」引用。'}
     </p>
+    <p className="assistant-settings-description">历史复盘按入场日期（UTC）选版。请在手册开头注明生效日期，例如「生效日期：2026-10-01」。</p>
     <input type="file" accept=".md,text/markdown" hidden ref={chooser} aria-label="选择交易系统 Markdown"
       onChange={event => {
         const file = event.currentTarget.files?.[0]

@@ -63,7 +63,7 @@ export function SystemReviewSources({ review, internalLink }: { review: SystemRe
       <AssistantMarkdown text={review.originalNavigation} subsection />
     </details>}
     {review.rules?.map(rule => <details key={rule.id} data-system-rule={rule.id} className="assistant-answer-evidence assistant-system-rule">
-      <DisclosureSummary>原规则 · {rule.navigation ? `导航 ${rule.navigation}` : rule.heading} <span>第 {rule.line} 行</span></DisclosureSummary>
+      <DisclosureSummary>原规则 · {rule.versionLabel && rule.versionLabel + ' · '}{rule.navigation ? `导航 ${rule.navigation}` : rule.heading} <span>第 {rule.line} 行</span></DisclosureSummary>
       {rule.text.startsWith('|') ? <p>{rule.text.split('|').map(text => text.trim()).filter(Boolean).join(' · ')}</p>
         : <AssistantMarkdown text={rule.text} subsection />}
     </details>)}

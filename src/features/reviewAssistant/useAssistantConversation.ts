@@ -21,7 +21,8 @@ import type { ToolExecutionEnv } from './assistantTools'
 import type { AgentExecutionMode, AgentThinkingMode, RichReviewAnswer } from './agentContracts'
 import type { AgentExecutionReceipt } from './agentActionPlan'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
-import { indexSystemRules } from './systemRules'
+import { clearTimingCheckpoint, resumeTimingLabel, timingCheckpoint } from './timingCheckpoint'
+import { historicalRuleResolver, indexSystemRules } from './systemRules'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
 import { compareNoteReasoning, type NoteComparison, reviewPatternAnswer } from './reviewPatterns'
 import { assessReviewNote } from './reviewNoteAssessment'
@@ -164,6 +165,11 @@ export function useAssistantConversation(options: {
           const trade = activeByRef.get(ref.toUpperCase())
           return trade ? [[ref, trade]] : []
         })) : ctx.tradesByAlias
+        const selection = turn.answer.cohortSelection
+        if (selection && turn === item.turns.at(-1)) {
+          const {count} = timingCheckpoint(libraryKey,key,selection)
+          if (count) turn.answer = {...turn.answer,followUps:[resumeTimingLabel(count,selection.rows.length)]}
+        }
         turns.push({ ...turn, context: { ...ctx, tradesByAlias } })
       }
       if (turns.length || item.chosen) {
@@ -381,10 +387,11 @@ export function useAssistantConversation(options: {
         answer = timingPreview(selection,rows.length,attempt.scopeHint ?? '所选范围')
       } else if (attempt.cohort) {
         const env = agentEnvRef.current
-        const version = await api.readSystemRules?.()
-        if (version && !version.ok) throw new Error(version.error)
+        const versions = await api.listSystemRules?.()
+        if (!versions?.ok) throw new Error(versions?.error ?? '无法读取历史规则。')
         const names = new Map(env.strategies.map(s=>[s.id,s.name]))
-        const result = await investigateTiming(attempt.cohort,version?.value ?? undefined,env.trades,id=>names.get(id),attempt.request.id,callModel,isCurrent,onProgress)
+        const result = await investigateTiming(attempt.cohort,versions.value,env.trades,id=>names.get(id),attempt.request.id,callModel,isCurrent,onProgress,
+          timingCheckpoint(libraryKey,attempt.scopeKey,attempt.cohort))
         answer = result.answer
         finalContext = {...attempt.context,tradesByAlias:{...attempt.context.tradesByAlias,...result.tradesByAlias}}
       } else if (attempt.plan.reviewTask?.kind === 'patterns' || interpretation === 'notes') {
@@ -393,9 +400,16 @@ export function useAssistantConversation(options: {
         finalContext = result.context
       } else if (attempt.systemReview) {
         const review = attempt.systemReview
-        const loaded = await api.readSystemRules?.(review.versionId)
+        const history = review.trade ? await api.listSystemRules?.() : undefined
+        if (history && !history.ok) throw new Error(history.error)
+        const ruleAt = history?.ok && history.value.length ? historicalRuleResolver(history.value) : undefined
+        const chosen = review.trade && ruleAt?.(review.trade.openedAt)
+        const loaded = chosen ? {ok:true as const,value:chosen.version ?? null} : await api.readSystemRules?.(review.versionId)
         if (loaded && !loaded.ok) throw new Error(loaded.error)
-        if (review.assessNote && review.trade) {
+        if (chosen && (!chosen.version || (review.versionId && review.versionId !== chosen.version.id))) {
+          answer = systemReviewAnswer('历史规则待核实',chosen.version ? '适用的手册版本已变化，请重新发起本笔复盘并核对发送范围。' : chosen.reason,
+            {recordId:review.trade?.id,openSettings:true})
+        } else if (review.assessNote && review.trade) {
           const candidate = review.candidate
           if (candidate) {
             const memory = await api.listFeedbackMemories?.()
@@ -407,7 +421,7 @@ export function useAssistantConversation(options: {
               {kind:'noteAssessment',recordId:review.trade.id,reviewQuestion:review.question,versionId:loaded?.value?.id,
                 confirmImages:true,caseConsent:caseImageConsentKey(review.candidate,review.trade,review.model)},CASE_IMAGE_CONSENT)
           } else {
-            answer = await assessReviewNote(review,loaded?.value ?? undefined,attempt.request.id,callModel,isCurrent)
+            answer = await assessReviewNote(review,loaded?.value ?? undefined,attempt.request.id,callModel,isCurrent, ruleAt && (utc => ruleAt(utc).version?.id))
           }
         } else if (!loaded?.value) {
           answer = systemReviewAnswer('选择交易系统手册', review.versionId ? '本次核对的手册版本无法读取。' : '首次使用请导入您的 Markdown 手册。',
@@ -416,7 +430,10 @@ export function useAssistantConversation(options: {
           review.versionId = loaded.value.id
           answer = await runSystemReview(attempt.request.id, review, loaded.value, callModel, isCurrent)
         }
-        if (loaded?.value) {
+        if (chosen?.version && loaded?.value && (!review.versionId || review.versionId === chosen.version.id)) {
+          answer.blocks.push({text:chosen.reason,evidence:[],verified:true})
+        }
+        if (loaded?.value && (!review.versionId || review.versionId === loaded.value.id)) {
           const candidate = review.candidate
           if (candidate && review.trade && review.model && (!review.assessNote || review.caseOnly) && !answer.systemReview?.confirmImages && isCurrent()) {
             const liveMemory = await api.listFeedbackMemories?.()
@@ -525,6 +542,7 @@ export function useAssistantConversation(options: {
         scopeHint: attempt.scopeHint,
         readinessFilter: attempt.readinessFilter,
       }, attempt.replaceTurnId, attempt.plan.scope, attempt.scopeLabel)
+      if (attempt.cohort) clearTimingCheckpoint(libraryKey,attempt.scopeKey)
       mark(attempt.scopeKey, undefined)
       if (activeScopeKeyRef.current !== attempt.scopeKey) {
         setUnreadScopes(previous => new Set(previous).add(attempt.scopeKey))
@@ -729,6 +747,7 @@ export function useAssistantConversation(options: {
     const request = active.current
     if (!request || request.scopeKey !== targetKey) return
     active.current = null
+    if (request.cohort) clearTimingCheckpoint(libraryKey,targetKey)
     mark(request.scopeKey, { kind: 'cancelled', attempt: request })
     void api?.cancel(request.request.id).catch(() => {})
   }
@@ -742,6 +761,7 @@ export function useAssistantConversation(options: {
   }
 
   const resetCurrent = () => {
+    clearTimingCheckpoint(libraryKey,scopeKey)
     const request = active.current
     const cancellingHere = request && request.scopeKey === scopeKey
     if (cancellingHere) active.current = null

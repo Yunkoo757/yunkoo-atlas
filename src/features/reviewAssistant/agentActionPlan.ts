@@ -14,6 +14,7 @@ import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/
 import { stageStoreChanges, useStore } from '@/store/useStore'
 import { PERSISTED_STATE_REFERENCE_KEYS } from '@/storage/persistedKeys'
 import { plainDataEqual } from '@/lib/plainData'
+import { historicalRuleResolver } from './systemRules'
 import { timingSourceKey } from './entryTiming'
 import { PLAYBOOK_LIMIT } from './agentContracts'
 import { RECORD_ACTION_SAVED } from './contracts'
@@ -132,6 +133,7 @@ export interface AgentActionItem {
 }
 
 export interface AgentActionPlan {
+  timingVersions?: Record<string,string>
   timingRuleVersion?: string
   id: string
   librarySession: number
@@ -483,7 +485,18 @@ async function commitAgentPlan(
     const { receipt } = await commitSnapshotBatch({
       source: 'ReviewAssistant', beforeCommit: flushStorageBeforeCutover, persist: snapshot => getStorage().saveSnapshot(snapshot),
     }, async writer => {
-      if (plan.timingRuleVersion) {
+      if (plan.timingVersions) {
+        const versions = await api?.listSystemRules?.()
+        if (!versions?.ok) throw new Error('无法核实历史规则，请重新调查。')
+        const resolve = historicalRuleResolver(versions.value)
+        const rows = useStore.getState().trades
+        for (const item of plan.items.filter(item => selectedIds.includes(item.id))) {
+          for (const id of Object.keys(item.timingSources ?? {})) {
+            const trade = rows.find(row => row.id === id)
+            if (!trade || !plan.timingVersions[id] || resolve(trade.openedAt).version?.id !== plan.timingVersions[id]) throw new Error('本笔交易适用的历史规则已变化，请重新调查。')
+          }
+        }
+      } else if (plan.timingRuleVersion) {
         const current = await api?.readSystemRules?.()
         if (!current?.ok || current.value?.id !== plan.timingRuleVersion) {
           throw new Error('调查使用的交易系统版本已变化或无法读取，请重新核对再执行。')

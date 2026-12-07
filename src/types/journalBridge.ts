@@ -151,6 +151,7 @@ export interface JournalBridge {
     savePlaybook?(playbook: string, expected?: string): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
     listFeedbackMemories?(): Promise<ReviewAssistantResponse<FeedbackMemoryList>>
     changeFeedbackMemory?(token: string, change: FeedbackMemoryChange): Promise<ReviewAssistantResponse<FeedbackMemoryList & { item: FeedbackMemory }>>
+    listSystemRules?(): Promise<ReviewAssistantResponse<SystemRuleVersion[]>>
     readSystemRules?(id?: string): Promise<ReviewAssistantResponse<SystemRuleVersion | null>>
     saveSystemRules?(input: Pick<SystemRuleVersion, 'fileName' | 'markdown'>): Promise<ReviewAssistantResponse<SystemRuleVersion>>
     test(draft?: ReviewAssistantTestInput): Promise<ReviewAssistantResponse<{ model: string }>>

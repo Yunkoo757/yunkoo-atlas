@@ -66,6 +66,7 @@ export function registerReviewAssistantIpc(getMainWindow: () => BrowserWindow | 
   handle(channel.configure, store.configure)
   handle(channel.prompts, store.savePrompts)
   handle(AGENT_CHANNELS.playbook, store.savePlaybook)
+  handle(SYSTEM_RULE_CHANNELS.list, rules.list)
   handle(SYSTEM_RULE_CHANNELS.read, rules.read)
   handle(SYSTEM_RULE_CHANNELS.save, rules.save)
   handle(FEEDBACK_MEMORY_CHANNELS.list, () => withActiveLibraryIdentity(feedback.list))

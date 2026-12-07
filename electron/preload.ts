@@ -35,6 +35,7 @@ const bridge: NonNullable<Window['journalBridge']> = {
     savePlaybook: (playbook, expected) => ipcRenderer.invoke(agentChannel.playbook, playbook, expected),
     listFeedbackMemories: () => ipcRenderer.invoke(FEEDBACK_MEMORY_CHANNELS.list),
     changeFeedbackMemory: (token, change) => ipcRenderer.invoke(FEEDBACK_MEMORY_CHANNELS.change, change, token),
+    listSystemRules: () => ipcRenderer.invoke(SYSTEM_RULE_CHANNELS.list),
     readSystemRules: id => ipcRenderer.invoke(SYSTEM_RULE_CHANNELS.read, id),
     saveSystemRules: input => ipcRenderer.invoke(SYSTEM_RULE_CHANNELS.save, input),
     test: draft => ipcRenderer.invoke(assistantChannel.test, draft),

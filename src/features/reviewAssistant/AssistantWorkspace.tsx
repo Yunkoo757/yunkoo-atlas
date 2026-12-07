@@ -1,3 +1,4 @@
+import { historicalRuleResolver } from './systemRules'
 import { timingEvidenceFollowUp, needsCohortInterpretation, timingPreview, asksCohortTiming, recentReviewRows, selectCohort, COHORT_IMAGE_CONSENT } from './cohortReview'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -449,10 +450,13 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     const conflictIds = previous?.answer.timingDrill?.conflicts ?? previous?.answer.timingConflicts
     if (previous && conflictIds) {
       const markPlan = planTimingMarks(rawQuestion, conflictIds, agentEnv, {drill: previous.answer.timingDrill,
-        byAlias: previous.context.tradesByAlias, starredIds: useStore.getState().starredIds})
+        byAlias: previous.context.tradesByAlias, timingSources: investigation?.answer.systemReview?.timingSources, starredIds: useStore.getState().starredIds})
       if (markPlan) {
         const plan = markPlan.rich?.actionPlan
-        if (plan) plan.timingRuleVersion = investigation?.answer.systemReview?.versionId
+        if (plan) {
+          plan.timingRuleVersion = investigation?.answer.systemReview?.versionId
+          plan.timingVersions = investigation?.answer.systemReview?.timingVersions
+        }
         const timingDrill = plan && investigation ? {conflicts:conflictIds, focus:'conflict' as const, sourceTurnId:investigation.id}
           : previous.answer.timingDrill
         submit({...previous.plan, question:rawQuestion}, previous.context, {...markPlan, timingConflicts:conflictIds, timingDrill},
@@ -470,7 +474,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       submit(previous.plan,previous.context,undefined,{noteComparison:sample,questionText:rawQuestion,scopeHint:previous.scopeHint})
       return
     }
-    if (rawQuestion === COHORT_IMAGE_CONSENT && previous?.answer.cohortSelection) {
+    if ((rawQuestion === COHORT_IMAGE_CONSENT || (rawQuestion.startsWith('继续上次调查（') && previous?.answer.followUps?.includes(rawQuestion))) && previous?.answer.cohortSelection) {
       const selection = previous.answer.cohortSelection
       if (!visionSupported || model?.name !== selection.model.name || model.baseUrl !== selection.model.baseUrl) {
         setSendError('模型已变化，请重新发起调查并确认发送范围。')
@@ -547,10 +551,12 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
     if (correction && currentTrade) {
       if (correction.length > 240) { setSendError('请把这笔案例的决定性纠正缩短到 240 字以内。'); return }
       try {
-        const reply = await api?.readSystemRules?.(lastReview?.recordId === currentTrade.id ? lastReview.versionId : undefined)
+        const history = await api?.listSystemRules?.()
+        const chosen = history?.ok ? historicalRuleResolver(history.value)(currentTrade.openedAt) : undefined
         if (window.location.hash !== sentFrom || useStore.getState().librarySession !== sessionId) return
-        if (!reply?.ok || !reply.value) { setSendError('请先导入本地交易系统原文，再确认案例。'); return }
-        proposal = draftCase(currentTrade, correction, reply.value, lastReview?.rules?.map(rule => rule.id))
+        if (!chosen?.version) { setSendError(chosen?.reason ?? '请先导入本地交易系统原文，再确认案例。'); return }
+        if (lastReview?.recordId === currentTrade.id && lastReview.versionId && chosen.version.id !== lastReview.versionId) { setSendError('适用规则已经变化，请重新核对后确认案例。'); return }
+        proposal = draftCase(currentTrade, correction, chosen.version, lastReview?.rules?.map(rule => rule.id))
         if (!proposal) { setSendError('保存案例需要这笔的原图和可定位的导航 4 条文。请补图或说明需要纠正的结构。'); return }
       } catch { setSendError('无法读取案例规则，请重试。'); return }
     }

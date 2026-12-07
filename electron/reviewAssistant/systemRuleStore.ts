@@ -38,5 +38,5 @@ export function createSystemRuleStore(file: string) {
     return version
   }
 
-  return { read, save }
+  return { read, save, list: versions }
 }

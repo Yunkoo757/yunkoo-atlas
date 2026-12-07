@@ -42,6 +42,8 @@ type Evidence = {
 }
 
 export interface SystemReviewDetails {
+  timingSources?: Record<string,string>
+  timingVersions?: Record<string,string>
   kind?: 'noteAssessment'
   comparison?: import('./confirmedCase').CaseComparison
   reviewQuestion?: string

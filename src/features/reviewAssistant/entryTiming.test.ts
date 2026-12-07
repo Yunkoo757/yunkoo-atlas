@@ -32,3 +32,34 @@ export function testEntryTimingChecksOrderAgainstRecordedFillAndCompletePreOrder
   assert.equal(check({...chart,date:'2026-02-30'}, '2026-10-10T00:00:00Z'), '证据不足')
   assert.equal(check({...chart,bars:chart.bars.slice(1)}, '2026-10-10T00:00:00Z'), '证据不足')
 }
+
+export async function testHistoricalEffectiveDaysAndIndependentTimeframes() {
+  const {historicalRuleResolver,indexSystemRules} = await import('./systemRules')
+  const {entryTimingRule,judgeRuleTiming,chartOrderInstants} = await import('./entryTiming')
+  const rule = '右侧新位置须有 15M 与 5M 均须收盘跌破 Demand 下沿后才能挂空。'
+  const manual = [1,2,3,4,5].map(n=>'### 导航 '+n+'\n'+rule).join('\n')
+  const version = (id:string, day?:string,body=manual) => ({id,label:id,fileName:id+'.md',markdown:(day?'生效日期：'+day+'\n':'')+body})
+  const old = version('old','2026-10-01'), next = version('new','2026-10-10',manual.replace(/15M 与 5M 均须/g,'1M '))
+  const resolve = historicalRuleResolver([old,next])
+  assert.equal(resolve('2026-10-10T01:00:00+08:00').version?.id,'old')
+  assert.equal(resolve('2026-10-10T00:00:00Z').version?.id,'new')
+  assert.equal(resolve('2026-09-30').version,undefined)
+  assert.equal(historicalRuleResolver([next,{...next,id:'same-day',markdown:next.markdown+'\n附录'}])('2026-10-10').version,undefined)
+  assert.equal(historicalRuleResolver([old,version('unknown',undefined,manual+'\n其他')])('2026-10-09').version,undefined)
+  assert.equal(historicalRuleResolver([version('legacy'),old,next])('2026-10-09').version?.id,'old')
+  assert.throws(()=>indexSystemRules('生效日期：2026-02-30\n'+manual))
+  const rules = indexSystemRules(manual).excerpts, note='右侧新位置挂空前收盘触发'
+  assert.deepEqual(entryTimingRule(rules,note)?.frames,[15,5])
+  assert.equal(entryTimingRule(rules.map(r=>({...r,text:r.text.replace('与','或')})),note),undefined)
+  const candle = (time:string,close:number)=>({time,close})
+  const common={symbol:'X',zone:'UTC',date:'2026-10-09',start:'09:30',captured:'09:45:30',submitted:'09:45:30',floor:100}
+  const high={...common,frame:'15M',bars:[candle('09:30',102),candle('09:45',99)]}
+  const low={...common,frame:'M5',bars:[candle('09:30',102),candle('09:35',101),candle('09:40',99),candle('09:45',101)]}
+  const check=(rows:Parameters<typeof judgeRuleTiming>[0])=>judgeRuleTiming(rows,'X','short',undefined,[15,5])
+  assert.equal(check([high,low]).title,'有依据')
+  assert.match(check([low]).text,/规则要求 15M/)
+  assert.equal(check([high,{...low,floor:101}]).title,'证据不足')
+  assert.equal(check([high,{...low,bars:low.bars.map(b=>({...b,close:103}))}]).title,'时序冲突')
+  assert.match(check([high,{...low,bars:low.bars.filter(b=>b.time!=='09:35')}]).text,/09:35:00/)
+  assert.deepEqual(chartOrderInstants([{...high,zone:'UTC+8',submitted:'07:55',captured:'07:55'}],'X'),['2026-10-08T23:55:00.000Z'])
+}

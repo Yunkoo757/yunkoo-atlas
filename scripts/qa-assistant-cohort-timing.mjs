@@ -4,17 +4,19 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright'
 import developmentElectron from 'electron'
+import { verifyHistoricalReview } from './fixtures/assistant-historical-review.mjs'
 import { verifyTimingWorkflow } from './fixtures/assistant-timing-workflow.mjs'
 import { createDesktopVisualSnapshot } from './fixtures/desktop-visual-seed.mjs'
 
 // The isolated profile uses the official endpoint and is discarded after verification.
 const model = 'deepseek-flash'
-const key = process.env.ATLAS_QA_DEEPSEEK_KEY
+const key = process.env.ATLAS_QA_HISTORICAL === '1' && process.env.ATLAS_QA_HISTORICAL_FIXTURE === '1'
+  ? 'sk-synthetic-historical-qa-only' : process.env.ATLAS_QA_DEEPSEEK_KEY
 assert(key, '需要已授权的 DeepSeek API 密钥')
 const root = await mkdtemp(join(await realpath(tmpdir()), 'atlas-timing-blind-'))
 const library = join(root, 'library')
 const profile = join(root, 'profile')
-const output=resolve('test-results/assistant-cohort-timing',basename(root))
+const output=resolve(process.env.ATLAS_QA_OUTPUT || 'test-results/assistant-cohort-timing',basename(root))
 await Promise.all([library,profile,output].map(dir=>mkdir(dir,{recursive:true})))
 const navigation=Number(process.env.ATLAS_QA_NAVIGATION || 4)
 assert([1,2,3,4,5].includes(navigation))
@@ -67,6 +69,13 @@ const inspect = () => page.evaluate(async library => {
 }, library)
 try {
   await launch()
+  if (process.env.ATLAS_QA_HISTORICAL === '1') await verifyHistoricalReview({ session: () => ({app,page}), launch, go, ask, area, inspect, capture, library, output })
+  else await verifyStandardReview()
+} catch (error) { process.exitCode=1; throw error } finally {
+  await finish()
+}
+
+async function verifyStandardReview() {
   const snapshot = createDesktopVisualSnapshot()
   const strategy = { ...snapshot.strategies[0], name: '导航'+navigation, id: 'qa-nav'+navigation }
   snapshot.strategies.push(strategy)
@@ -224,9 +233,12 @@ try {
       }
     }
   }
-} catch (error) { process.exitCode=1; throw error } finally {
+}
+
+async function finish() {
   try {
     if(process.env.KEEP_OPEN==='1' && process.exitCode!==1) {
+      await rm(settingsFile,{force:true})
       await app.evaluate(({app})=>app.focus({steal:true}))
       await new Promise(r=>app.on('close',r))
     } else await app?.close()
