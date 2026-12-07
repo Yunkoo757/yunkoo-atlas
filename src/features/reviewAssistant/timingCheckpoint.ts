@@ -29,7 +29,7 @@ export function timingCheckpoint(library: string, scope: string, selection: Coho
       const bytes = await crypto.subtle.digest('SHA-256', typeof input==='string' ? new TextEncoder().encode(input) : await input.arrayBuffer())
       const digest = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,'0')).join('')
       const cached = state.images[imageKey]
-      if (cached?.digest === digest) return cached.reading
+      if (cached?.digest === digest && !cached.reading.transcriptionFailed) return cached.reading
       const reading = await transcribe()
       if (isCurrent()) {
         state.images[imageKey] = {digest,reading}

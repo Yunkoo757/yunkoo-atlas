@@ -106,7 +106,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   const variant=process.env.ATLAS_QA_BROKER
   if(variant && !['full','axis'].includes(variant))throw Error('未知券商测试组')
   const examples=variant?await brokerChartExamples(page,variant):new Map()
-  let supplement, replayDigest
+  let supplement, replayDigest, emptyDigest
   for(let i=0;i<12;i++){
     const older=i<6, frame=older?240:60, slot=i%6
     const end=Date.UTC(2024,9,older?8:11,0)+i*4*3600000
@@ -133,6 +133,8 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
       const layout=variant && [0,1,4,6,10].includes(i)?'axis':variant && i===9?'bare':undefined
       const withoutTable=Boolean(variant && (i===4 || (i===0 && maskTicket)))
       const bitmap=await page.evaluate(drawTerminal,{series,rows,header,ticket:printed,floor,side,maskTicket,maskPrice,layout,withoutTable,partial:process.env.ATLAS_QA_PARTIAL==='1'})
+      if(i===0 && maskTicket && process.env.ATLAS_QA_REPLAY_EMPTY==='1')
+        emptyDigest=createHash('sha256').update(bitmap.jpeg).digest('hex')
       fixture[bitmap.jpeg]=layout==='bare'?{bars:[]}:{...header,caption:side==='long'?'Supply upper edge':'Demand lower edge',orderId:maskTicket?null:printed,floor:maskPrice?null:floor,
         bars:withoutTable?[]:rows.map(c=>({date:day(c[0]),time:time(c[0]),close:c[4]}))}
       return bitmap.png
@@ -180,7 +182,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     }
   },{library,snapshot,assets})
   await page.reload();await go(truth[0].ref)
-  await meter(app,false,process.env.ATLAS_QA_HISTORICAL_FIXTURE==='1'?fixture:undefined,replayDigest)
+  await meter(app,false,process.env.ATLAS_QA_HISTORICAL_FIXTURE==='1'?fixture:undefined,replayDigest,emptyDigest)
   const actions=[]
   const button=name=>area().getByRole('button',{name:'直接追问：'+name,exact:true}).last()
   async function initialQuery(){
@@ -190,12 +192,22 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   const cards=()=>area().getByRole('heading',{name:'挂单时序调查',exact:true})
   async function results(n,field){
     const card=cards().nth(n).locator('xpath=ancestor::section[1]')
+    const retry=area().getByRole('button',{name:'重试',exact:true})
+    for(let attempt=0;attempt<2;attempt++){
+      await card.or(retry).first().waitFor({timeout:240000})
+      if(await card.isVisible())break
+      await retry.click();actions.push('重试读图')
+    }
     await card.waitFor({timeout:240000})
     const body=(await card.innerText()).replace(/\s+/g,' ')
     const rows=truth.map(t=>({...t,observed:[unknown,supported,conflict].find(v=>body.includes(t.ref+' · '+v))}))
     assert(rows.every(r=>r.observed))
     const details=rows.map((r,i)=>{
       const line=body.split(r.ref+' · '+r.observed)[1].split(/TRD-\d+ ·|交易证据/)[0]
+      if(i===0 && field==='initial' && process.env.ATLAS_QA_REPLAY_EMPTY==='1'){
+        const required=['订单号','提交日期','连续收盘']
+        return {ref:r.ref,missing:required.filter(token=>!line.includes(token))}
+      }
       if(variant && r.visible){
         const prices=Array.from(line.matchAll(/(?:下沿|上沿|收盘栏|价格轴标价|图示报价|图示价格)\s+((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![.\d])/g),
           match=>Number(match[1].replace(/,/g,'')))
@@ -267,8 +279,17 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     if(ref){await go(ref);actions.push('定位待标记记录')}
     await ask(ref?'给这笔交易加上「待核」标签。':'把刚才那'+wanted.length+'笔时序冲突的交易加上「待核」标签')
     const turn=area().locator('.assistant-turn').last()
-    await turn.getByRole('button',{name:/执行已选/}).click({timeout:90000})
-    await turn.getByRole('region',{name:'执行结果回执'}).waitFor();actions.push('填写标记指令','发送','确认标记')
+    actions.push('填写标记指令','发送')
+    try {
+      await turn.getByRole('button',{name:/执行已选/}).click({timeout:90000})
+      actions.push('确认标记')
+      await turn.getByRole('region',{name:'执行结果回执'}).waitFor()
+    } catch (error) {
+      const calls=priorCalls.concat(await app.evaluate(()=>globalThis.historicalQa.calls))
+      await writeFile(join(output,'incomplete-market.json'),JSON.stringify({phase:'标记交易',ref,first,last,
+        actions,ms:Date.now()-started,calls,supplementImages:supplementImages.length,repeatedImages},null,2))
+      throw error
+    }
   }
   assert.deepEqual((await inspect()).snapshot.trades.filter(t=>t.tags.includes('待核')).map(t=>t.ref).sort(),wanted.sort())
   for(const ref of batch?[null]:wanted.toReversed()){
@@ -309,8 +330,10 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     if(process.env.ATLAS_QA_REPLAY_8708==='1')assert.equal(report.calls.filter(call=>call.replayed).length,1)
     assert.equal(first.wrong,0);assert.equal(last.wrong,0)
     for(const report of [first,last]) assert.deepEqual(report.details.filter(row=>row.missing.length),[])
-    assert.equal(supplementImages.length,1);assert.equal(repeatedImages,0)
+    const retried=process.env.ATLAS_QA_REPLAY_EMPTY==='1'
+    if(retried)assert.equal(report.calls.filter(call=>call.replayedEmpty).length,2)
+    assert.equal(supplementImages.length,retried?2:1);assert.equal(repeatedImages,retried?1:0)
     const line=first.body.split(truth[0].ref+' · 证据不足')[1].split(/TRD-\d+ ·|交易证据/)[0]
-    assert(line.includes('订单号') && /下沿|上沿/.test(line))
+    if(!retried)assert(line.includes('订单号') && /下沿|上沿/.test(line))
   }
 }

@@ -90,6 +90,9 @@ export async function testTimingCheckpointIsBoundToInvestigationLibraryAndActual
     assert.equal((await source([1,2])).floor,7)
     assert.equal((await source([1,2])).floor,7)
     assert.equal((await source([1,3])).floor,8)
+    await open().read('malformed','pixels',async()=>({transcriptionFailed:true}),()=>true)
+    assert.equal((await open().read('malformed','pixels',async()=>({floor:++calls}),()=>true)).floor,9)
+    assert.equal((await open().read('malformed','pixels',async()=>({floor:++calls}),()=>true)).floor,9)
   } finally {
     if(before) Object.defineProperty(globalThis,'localStorage',before)
     else Reflect.deleteProperty(globalThis,'localStorage')

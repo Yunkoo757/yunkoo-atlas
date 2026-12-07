@@ -68,7 +68,13 @@ jobs:
           ATLAS_QA_MARKET_RESTART: '1'
           ATLAS_QA_PARTIAL: '1'
           ATLAS_QA_REQUIRE_DIRECT: '1'
-        run: node scripts/qa-assistant-cohort-timing.mjs
+        shell: pwsh
+        run: |
+          node scripts/qa-assistant-cohort-timing.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:ATLAS_QA_REPLAY_EMPTY = '1'
+          $env:ATLAS_QA_OUTPUT = 'test-results/assistant-windows/empty-reading'
+          node scripts/qa-assistant-cohort-timing.mjs
       - name: Upload assistant acceptance evidence
         if: always()
         uses: actions/upload-artifact@v4

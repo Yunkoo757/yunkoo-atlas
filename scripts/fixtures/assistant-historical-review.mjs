@@ -66,8 +66,8 @@ async function seed(page, library) {
 }
 
 // Hold the second record before any network dispatch. Every billable request is completed and metered.
-export async function meter(app, interrupt, fixture, replayDigest) {
-  await app.evaluate(({ipcMain},{interrupt,fixture,trackImages,replayDigest,tracePrices})=>{
+export async function meter(app, interrupt, fixture, replayDigest, emptyDigest) {
+  await app.evaluate(({ipcMain},{interrupt,fixture,trackImages,replayDigest,emptyDigest,tracePrices})=>{
     const channel='review-assistant:agent-step'
     const handle=ipcMain._invokeHandlers.get(channel)
     if (!handle) throw Error('缺少助手 IPC')
@@ -78,6 +78,10 @@ export async function meter(app, interrupt, fixture, replayDigest) {
       const uri=step.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).find(part=>part.type==='image_url')?.image_url?.url
       const photoDigest = trackImages && uri ? process.getBuiltinModule('node:crypto').createHash('sha256').update(uri).digest('hex') : undefined
       const text=step.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).find(part=>part.type==='text')?.text ?? ''
+      if(emptyDigest && photoDigest===emptyDigest && text.startsWith('JSON: orderId')){
+        state.calls.push({fixture:true,replayedEmpty:true,photoDigest})
+        return {ok:true,value:{content:'invalid JSON',toolCalls:[],finishReason:'stop'}}
+      }
       if(replayDigest && photoDigest===replayDigest && text.startsWith('JSON: orderId')){
         // v1.5.18 persisted transcription of the original failed read, paired by SHA-256.
         const reading={symbol:'BTCUSDT',frame:'60M',orderId:'AT-752444',date:'2024-10-12',zone:'UTC',
@@ -96,12 +100,16 @@ export async function meter(app, interrupt, fixture, replayDigest) {
         return {ok:true,value:{content:JSON.stringify(transcription),toolCalls:[],finishReason:'stop'}}
       }
       const start=Date.now(), reply=await handle(event,step)
-      if(!reply.ok || !reply.value?.usage) throw Error('未收到模型用量')
+      if(!reply.ok || !reply.value?.usage) {
+        if(!trackImages) throw Error('未收到模型用量')
+        state.calls.push({photoDigest,at:new Date(start).toISOString(),ms:Date.now()-start,missingUsage:true,ok:Boolean(reply.ok)})
+        return reply
+      }
       const diagnostics=tracePrices && uri ? {instruction:text.slice(0,45),answer:reply.value.content}:{}
       state.calls.push({photoDigest,...diagnostics,at:new Date(start).toISOString(),ms:Date.now()-start,...reply.value.usage})
       return reply
     })
-  },{interrupt,fixture,trackImages:process.env.ATLAS_QA_MARKET==='1',replayDigest,tracePrices:process.env.ATLAS_QA_BROKER_TRACE==='1' && Boolean(process.env.ATLAS_QA_BROKER)})
+  },{interrupt,fixture,trackImages:process.env.ATLAS_QA_MARKET==='1',replayDigest,emptyDigest,tracePrices:process.env.ATLAS_QA_BROKER_TRACE==='1' && Boolean(process.env.ATLAS_QA_BROKER)})
 }
 
 export async function verifyHistoricalReview({session,launch,go,ask,area,inspect,capture,library,output}) {

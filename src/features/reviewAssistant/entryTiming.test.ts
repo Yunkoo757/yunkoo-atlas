@@ -221,6 +221,10 @@ export async function testDataWindowClockAndPriceDoNotIdentifyAnOrder() {
   },'short',undefined,[60],'AT-1')
   assert.equal(row.submitted,null)
   assert.equal(timingPriceObservation(row,'short','EURUSD'),'图示价格 1.09795')
+  const missingMarker:unknown[]=[{...chart,priceMarker:null,barsSource:'plot'}, {kind:'close',text:'1.09795'}, {kind:'close',text:'1.09795'}]
+  const [dataWindow]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async()=>({content:JSON.stringify(missingMarker.shift())}),'short',undefined,[60],'AT-1')
+  assert.equal(dataWindow.submitted,null)
+  assert.equal(timingPriceObservation(dataWindow,'short','EURUSD'),'收盘栏 1.09795')
   assert.equal(row.floor,null)
   assert.equal(replies.length,0)
 }
@@ -242,5 +246,37 @@ export async function testEnlargedAxisCannotOverruleTheOriginalDisputedDigit() {
     assert.equal(replies.length,0)
     assert.equal(timingPriceObservation(row,'short','QQQ'),expected)
     assert.equal(row.floor,null)
+  }
+}
+
+export async function testCoveredReceiptWithoutTicketFragmentKeepsOnlyPricePrefix() {
+  const {readTimingImages}=await import('./entryTiming')
+  const chart={symbol:'BTCUSDT',frame:'4H',date:'2024-10-08',zone:'UTC',captured:'00:01:30',
+    submitted:'00:01:30',start:'20:00:00',startDate:'2024-10-06',orderId:null,floorClear:true,floor:62427,bars:[]}
+  const [row]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async()=>({content:JSON.stringify(chart)}),
+    'short',undefined,[240],'AT-751093')
+  assert.equal(row.floor,null)
+  assert.equal(row.floorFragment,62427)
+  assert.equal(row.orderId,null)
+}
+
+export async function testReceiptClockCorrectionRequiresTwoIndependentDatedReadings() {
+  const {readTimingImages}=await import('./entryTiming')
+  const chart={frame:'4H',date:'2024-10-08',orderId:'AT-1',captured:'03:37:00',submitted:'00:01:30',
+    start:'20:00:00',floor:62427.69,floorClear:true,bars:[['00:00',62224]]}
+  const clocks={snapshotDate:'2024-10-08',snapshotTime:'00:01:30',orderDate:'2024-10-08',orderTime:'00:01:30'}
+  for(const [more,expected] of [
+    [[clocks,clocks],'00:01:30'],
+    [[clocks,{...clocks,snapshotTime:'03:37:00'}],'03:37:00'],
+    [[{...clocks,orderDate:'2024-10-07'}],'03:37:00'],
+  ] as const){
+    const replies:unknown[]=[chart,...more]
+    const [row]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async step=>{
+      assert(!JSON.stringify(step.messages).includes('00:01:30'))
+      assert(replies.length)
+      return {content:JSON.stringify(replies.shift())}
+    },'short',undefined,[240],'AT-1')
+    assert.equal(row.captured,expected)
+    assert.equal(replies.length,0)
   }
 }

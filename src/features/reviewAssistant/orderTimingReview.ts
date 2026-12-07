@@ -73,7 +73,7 @@ export function timingOrderReview(versions: SystemRuleVersion[], trades: readonl
       evidence.every(row=>row.symbol===trade.symbol)
     const needsLink=competing || ids.length>0 || observed.some(Boolean) || at.some(utc=>utc.slice(0,10)!==openedDay)
     const chartOnly=!at.length && evidence.length>0 && evidence.every(row=>!row.submitted)
-    const uncertainDate=(chartOnly && versions.length>1) || at.length>1 || (!at.length && evidence.some(row=>row.submissionDatePending))
+    const uncertainDate=(!at.length && evidence.length>0 && versions.length>1) || at.length>1 || (!at.length && evidence.some(row=>row.submissionDatePending))
     const asOf=uncertainDate ? '' : at[0] ?? trade.openedAt
     const resolved=uncertainDate
       ? {version:undefined,reason:'无法确定当时适用的手册。请补同一订单的提交日期、时间、时区及挂单时的原图，截图日期与挂单日期需分别可读。'}
