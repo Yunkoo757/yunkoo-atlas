@@ -74,3 +74,29 @@ export async function testNormalizeExplicitDateAndMinutePrecisionWithoutDiscardi
   assert.deepEqual(row.bars,[{date:'2024-10-02',time:'20:00:00',close:85},{date:'2024-10-03',time:'00:00:00',close:86}])
   assert.equal(normalizeTimingReading({submittedDate:'2024-10-04',submitted:'2024-10-03 09:30'}).submitted,null)
 }
+
+export async function testPartialPriceFragmentsDoNotEstablishOrInvalidateTriggers() {
+  const {normalizeTimingReading}=await import('./entryTiming')
+  const chart={symbol:'X',frame:'1M',zone:'UTC',date:'2024-10-07',start:'09:00',captured:'09:01:30',submitted:'09:01:30',
+    bars:[{time:'09:00',close:62600},{time:'09:01',close:62300}]}
+  for (const obscured of [{floor:62,floorClear:true},{floor:62400,floorClear:false},{floor:'62xxx69',floorClear:true},{floor:62400}]) {
+    const row=normalizeTimingReading({...chart,...obscured})
+    assert.equal(row.floor,null)
+    assert.equal(judgeEntryTiming([row],'X').title,'证据不足')
+  }
+  assert.equal(judgeEntryTiming([normalizeTimingReading({...chart,floor:'62400.00',floorClear:true})],'X').title,'有依据')
+}
+
+export async function testRecoverOmittedSetupTimeButKeepExplicitUnknown() {
+  const {readTimingImages}=await import('./entryTiming')
+  const chart={frame:'4H',floor:100,floorClear:true,bars:[['10:00',102]]}
+  for(const [response,expectedCalls] of [[chart,2],[{...chart,start:null},1]] as const) {
+    let calls=0
+    const [row]=await readTimingImages([{dataUrl:'data:image/png;base64,AA=='}],()=>true,'q',undefined,async()=>{
+      calls++
+      return {content:JSON.stringify(calls===1?response:{start:'08:00',startDate:'2024-10-01'})}
+    })
+    assert.equal(calls,expectedCalls)
+    assert.equal(row.start,expectedCalls===2?'08:00:00':null)
+  }
+}

@@ -79,7 +79,7 @@ export async function meter(app, interrupt, fixture) {
         const uri=step.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).find(part=>part.type==='image_url')?.image_url?.url
         if (!fixture[uri]) throw Error('受控端点只接受已登记的隔离原图')
         state.calls.push({fixture:true})
-        return {ok:true,value:{content:JSON.stringify(fixture[uri]),toolCalls:[],finishReason:'stop'}}
+        return {ok:true,value:{content:JSON.stringify({...fixture[uri],floorClear:typeof fixture[uri].floor==='number'}),toolCalls:[],finishReason:'stop'}}
       }
       const start=Date.now(), reply=await handle(event,step)
       if(!reply.ok || !reply.value?.usage) throw Error('未收到模型用量')

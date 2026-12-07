@@ -23,7 +23,7 @@ async function marketSeries() {
 }
 
 // The field masks are burned into the image. No source values or expected outcomes reach the model.
-function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice}) {
+function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice,partial}) {
   const canvas=document.createElement('canvas')
   canvas.width=1250; canvas.height=790
   const g=canvas.getContext('2d')
@@ -56,7 +56,7 @@ function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice
   g.stroke()
   text('Volume   BTC      MA(5)',24,570,17)
   text('Order ID: '+ticket,835,86,20)
-  if(maskTicket){g.fillStyle='#627081';g.fillRect(951,65,265,27)}
+  if(maskTicket){g.fillStyle='#627081';g.fillRect(partial?1005:951,65,partial?67:265,27)}
   text('Snapshot: '+header.date,835,135,20)
   text(header.captured+' UTC',835,164,20)
   text('Submitted: '+header.submittedDate,835,211,20)
@@ -65,7 +65,7 @@ function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice
   text(header.start+' UTC',835,319,20)
   text(side==='long'?'Supply upper edge':'Demand lower edge',835,370,20)
   text(String(floor),835,401,24)
-  if(maskPrice){g.fillStyle='#627081';g.fillRect(832,376,256,32)}
+  if(maskPrice){g.fillStyle='#627081';g.fillRect(partial?(maskTicket?862:909):832,376,partial?66:256,32)}
   text('Limit  /  Good till cancelled',835,464,19)
   text('Closed candles  |  UTC   •   close time / price',24,609,20,'#fff')
   rows.forEach((c,i)=>{
@@ -100,7 +100,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     if(slot===5) header.date=day(at+2*86400000)
     const maskedId=i===0 || (slot===2 && !older), maskedPrice=i===0 || slot===4
     const print=async (maskTicket,maskPrice,printed)=>{
-      const bitmap=await page.evaluate(drawTerminal,{series,rows,header,ticket:printed,floor,side,maskTicket,maskPrice})
+      const bitmap=await page.evaluate(drawTerminal,{series,rows,header,ticket:printed,floor,side,maskTicket,maskPrice,partial:process.env.ATLAS_QA_PARTIAL==='1'})
       fixture[bitmap.jpeg]={...header,orderId:maskTicket?null:printed,floor:maskPrice?null:floor,
         bars:rows.map(c=>({date:day(c[0]),time:time(c[0]),close:c[4]}))}
       return bitmap.png
