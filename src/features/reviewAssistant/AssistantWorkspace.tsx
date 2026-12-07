@@ -1,5 +1,5 @@
 import { historicalRuleResolver } from './systemRules'
-import { timingEvidenceFollowUp, needsCohortInterpretation, timingPreview, asksCohortTiming, recentReviewRows, selectCohort, COHORT_IMAGE_CONSENT } from './cohortReview'
+import { refreshTimingSelection, RECHECK_EVIDENCE, timingEvidenceFollowUp, needsCohortInterpretation, timingPreview, asksCohortTiming, recentReviewRows, selectCohort, COHORT_IMAGE_CONSENT } from './cohortReview'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
@@ -35,7 +35,8 @@ import { resolveBinding } from '@/shortcuts/bindingRules'
 import { eventMatchesChord, isSequence, isTypingTarget } from '@/shortcuts/chords'
 import { isStorageCutoverInteractionLocked } from '@/storage/cutover'
 import { getJournalBridge } from '@/storage/runtime'
-import { getNoteDraft, noteDraftKey } from '@/storage/noteDrafts'
+import { waitForPendingStorageOperations } from '@/storage/pendingOperations'
+import { flushNoteDraftToStore, getNoteDraft, noteDraftKey } from '@/storage/noteDrafts'
 import { useStore } from '@/store/useStore'
 import { useShortcutStore } from '@/store/shortcutStore'
 import { AssistantAttachments } from './AssistantAttachments'
@@ -467,6 +468,30 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       }
     }
     const model = settings?.configured ? {name:settings.model,baseUrl:settings.baseUrl ?? DEFAULT_AI_BASE_URL} : undefined
+    if (investigation?.answer.timingRecheck && (rawQuestion === RECHECK_EVIDENCE || /^(?:我)?(?:已|刚)?补(?:好|完|了)?(?:证据|证|图).{0,10}(?:继续|再查|重查|核对)/.test(rawQuestion))) {
+      const prior = investigation.answer.timingRecheck
+      try {
+        await waitForPendingStorageOperations()
+      } catch {
+        setSendError('补证原图保存失败，请核对正文里的原图后再继续。')
+        return
+      }
+      if (window.location.hash !== sentFrom || useStore.getState().librarySession !== sessionId) return
+      const saved = await Promise.all(prior.rows.map(row=>flushNoteDraftToStore(noteDraftKey('trade',row.id))))
+      if (window.location.hash !== sentFrom || useStore.getState().librarySession !== sessionId) return
+      if (saved.includes(false)) { setSendError('补证原图仍在保存，请在保存完成后继续。'); return }
+      const selection = refreshTimingSelection(prior,useStore.getState().trades)
+      if (!visionSupported || model?.name !== selection.model.name || model.baseUrl !== selection.model.baseUrl) {
+        setSendError('模型已变化，请重新发起调查并确认发送范围。')
+        return
+      }
+      if (rawQuestion === RECHECK_EVIDENCE) {
+        submit(investigation.plan,investigation.context,undefined,{questionText:rawQuestion,cohort:selection,scopeHint:investigation.scopeHint})
+      } else {
+        submit(investigation.plan,investigation.context,timingPreview(selection,selection.rows.length,'原调查范围'),{questionText:rawQuestion,scopeHint:investigation.scopeHint})
+      }
+      return
+    }
     if (rawQuestion === COMPARE_NOTE_REASONING && previous?.answer.noteComparison) {
       const sample = previous.answer.noteComparison
       if (model?.name !== sample.model.name || model.baseUrl !== sample.model.baseUrl) {

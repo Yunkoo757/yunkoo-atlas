@@ -63,3 +63,14 @@ export async function testHistoricalEffectiveDaysAndIndependentTimeframes() {
   assert.match(check([high,{...low,bars:low.bars.filter(b=>b.time!=='09:35')}]).text,/09:35:00/)
   assert.deepEqual(chartOrderInstants([{...high,zone:'UTC+8',submitted:'07:55',captured:'07:55'}],'X'),['2026-10-08T23:55:00.000Z'])
 }
+
+export async function testNormalizeExplicitDateAndMinutePrecisionWithoutDiscardingConflicts() {
+  const {normalizeTimingReading} = await import('./entryTiming')
+  const row=normalizeTimingReading({date:'2024-10-04',captured:'08:01',submitted:'2024-10-04 08:01:15',
+    start:'2024-10-02T20:00',bars:[['2024-10-02 20:00',85],['2024-10-03','00:00',86]]})
+  assert.equal(row.start,'20:00:00')
+  assert.equal(row.startDate,'2024-10-02')
+  assert.equal(row.submittedDate,'2024-10-04')
+  assert.deepEqual(row.bars,[{date:'2024-10-02',time:'20:00:00',close:85},{date:'2024-10-03',time:'00:00:00',close:86}])
+  assert.equal(normalizeTimingReading({submittedDate:'2024-10-04',submitted:'2024-10-03 09:30'}).submitted,null)
+}

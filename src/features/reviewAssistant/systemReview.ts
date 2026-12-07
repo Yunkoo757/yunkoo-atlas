@@ -20,11 +20,15 @@ export function requestedSystemNavigation(text: string): SystemNavigation | unde
   return match ? Number(match[1]) as SystemNavigation : undefined
 }
 
-export function systemReviewAssetIds(trade: Trade): string[] {
+export function timingAssetIds(trade: Trade): string[] {
   return [...new Set([
     ...(trade.decisionImageId ? [trade.decisionImageId] : []),
     ...extractTradeAssetIds(trade.note),
-  ])].slice(0, 4)
+  ])]
+}
+
+export function systemReviewAssetIds(trade: Trade): string[] {
+  return timingAssetIds(trade).slice(0,4)
 }
 
 export function caseImageConsentKey(candidate: NonNullable<SystemReviewRequest['candidate']>,

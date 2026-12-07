@@ -22,3 +22,40 @@ export function testOrderOwnershipAndRuleCutover() {
   assert.equal(timingOrderReview(manuals,[t,other])(t,4,[chart],true).verdict.title,'证据不足')
   assert.equal(review(t,4,[{...chart,date:'2026-10-11'}],true).verdict.title,'证据不足')
 }
+
+export function testMultiDayReceiptsRequireDatedClosesAndRejectForeignOrLaterSnapshots() {
+  const manual = {id:'oct',label:'oct',fileName:'oct.md',markdown:'生效日期：2024-10-01\n'+
+    [1,2,3,4,5].map(n=>'### 导航 '+n+'\n等待 4H 收盘跌破 Demand 下沿后才能挂空。').join('\n')}
+  const trade = {id:'first',symbol:'X',note:'订单号：0027。挂空前已收盘触发',side:'short',
+    tradeKind:'live',status:'open',openedAt:'2024-10-09T00:00:00Z'} as Trade
+  const bars = Array.from({length:8},(_,i)=>{
+    const closeAt=new Date(Date.parse('2024-10-03T00:00:00Z')+i*4*3600000).toISOString()
+    return {date:closeAt.slice(0,10),time:closeAt.slice(11,19),close:i===5?9:11}
+  })
+  const chart = {symbol:'X',frame:'4H',zone:'UTC',date:'2024-10-04',captured:'04:01:00',submitted:'04:01:00',
+    startDate:'2024-10-03',start:'00:00:00',floor:10,orderId:'0027',bars}
+  const check=timingOrderReview([manual],[trade])
+  const verdict=(rows:Parameters<typeof check>[2])=>check(trade,4,rows,true).verdict
+  assert.equal(verdict([chart]).title,'有依据')
+  assert.equal(verdict([{...chart,bars:bars.map(b=>({...b,close:11}))}]).title,'时序冲突')
+  assert.match(verdict([{...chart,bars:bars.slice(1)}]).text,/2024-10-03 00:00:00/)
+  assert.equal(verdict([{...chart,bars:bars.map(({time,close})=>({time,close}))}]).title,'证据不足')
+  assert.equal(verdict([{...chart,date:'2024-10-06',submittedDate:'2024-10-04'}]).title,'证据不足')
+  const masked = {...chart,floor:null,orderId:null}
+  assert.equal(verdict([masked]).title,'证据不足')
+  assert.equal(verdict([masked,chart]).title,'有依据')
+  assert.equal(verdict([{...masked,orderId:'0099'},chart]).title,'证据不足')
+  assert.equal(verdict([{...masked,submitted:'08:01:00'},chart]).title,'证据不足')
+  assert.equal(verdict([{...masked,bars:[{...bars[1],close:123}]},chart]).title,'证据不足')
+}
+
+export function testLaterDatedReceiptSelectsContemporaneousRuleButCannotProveTrigger() {
+  const versions=['01','05'].map((day,i)=>({id:day,label:day,fileName:day+'.md',
+    markdown:'生效日期：2024-10-'+day+'\n'+[1,2,3,4,5].map(n=>'### 导航 '+n+'\n等待 '+(i?'1M':'4H')+' 收盘跌破 Demand 下沿后才能挂空。').join('\n')}))
+  const trade={id:'one',symbol:'X',tradeKind:'live',note:'订单号：007。收盘触发挂空',status:'open',side:'short',openedAt:'2024-10-08T10:00:00Z'} as Trade
+  const result=timingOrderReview(versions,[trade])(trade,4,[{orderId:'007',symbol:'X',frame:'4H',date:'2024-10-07',zone:'UTC',
+    submittedDate:'2024-10-03',submitted:'08:00:30',captured:'08:00:30',start:'04:00',floor:100,
+    bars:[{time:'04:00',close:101},{time:'08:00',close:99}]}],true)
+  assert.equal(result.version?.id,'01')
+  assert.equal(result.verdict.title,'证据不足')
+}

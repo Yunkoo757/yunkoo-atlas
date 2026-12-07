@@ -7,10 +7,11 @@ import type { ReviewAnswer } from './contracts'
 import { readTimingImages, timingSourceKey } from './entryTiming'
 import type { timingCheckpoint } from './timingCheckpoint'
 import { type SystemRuleVersion } from './systemRules'
-import { systemReviewAssetIds } from './systemReview'
+import { timingAssetIds } from './systemReview'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
 
 export const COHORT_IMAGE_CONSENT = '允许核对这组原图'
+export const RECHECK_EVIDENCE = '允许核对补证后的原图'
 const digits = '零一二三四五六七八九'
 export function countInQuestion(value: string): number | undefined {
   if (/^\d+$/.test(value)) return Number(value)
@@ -51,11 +52,19 @@ export type CohortSelection = {
 
 function cohortRecord(trade: Trade): CohortSelection['rows'][number] {
   return { id: trade.id, ref: trade.ref, symbol: trade.symbol, strategyId: trade.strategyId,
-    side: trade.side, sourceKey: timingSourceKey(trade), assetIds: systemReviewAssetIds(trade) }
+    side: trade.side, sourceKey: timingSourceKey(trade), assetIds: timingAssetIds(trade) }
 }
 
 export function selectCohort(trades: Trade[], question: string, model: CohortSelection['model']): CohortSelection {
   return { investigationId:crypto.randomUUID(), question, model, rows: trades.map(cohortRecord) }
+}
+
+export function refreshTimingSelection(selection: CohortSelection, trades: readonly Trade[]): CohortSelection {
+  const active = new Map(trades.filter(t=>!t.deletedAt).map(t=>[t.id,t]))
+  return {...selection, rows:selection.rows.map(row=>{
+    const current = active.get(row.id)
+    return current ? cohortRecord(current) : row
+  })}
 }
 
 export async function investigateTiming(selection: CohortSelection, versions: SystemRuleVersion[],
@@ -78,11 +87,12 @@ export async function investigateTiming(selection: CohortSelection, versions: Sy
     if (trade && JSON.stringify(cohortRecord(trade)) === JSON.stringify(row)) {
       tradesByAlias[trade.ref] = trade
       const navigation = /导航\s*([1-5])(?!\d)/.exec(strategyName(row.strategyId) ?? '')
-      const images = navigation && review.canInspect(trade,Number(navigation[1])) ? await loadTradeVisionAssets(row.assetIds,isCurrent) : []
+      const frames = navigation ? review.framesFor(trade,Number(navigation[1])) : []
+      const images = frames.length ? await loadTradeVisionAssets(row.assetIds,isCurrent) : []
       const readings = await readTimingImages(images,isCurrent,id,selection.model,call,row.side,checkpoint && ((i,transcribe)=>{
-        const key=JSON.stringify(['order-id-v1',row.id,images[i].id,row.symbol,row.side,selection.model])
+        const key=JSON.stringify(['dated-closes-v2',row.id,images[i].id,row.symbol,row.side,selection.model,frames])
         return checkpoint.read(key,images[i].dataUrl,transcribe,isCurrent)
-      }))
+      }),frames)
       const result=review(trade,Number(navigation?.[1]),readings,images.length===row.assetIds.length)
       const {version,rule,verdict}=result
       if(version){
@@ -93,7 +103,7 @@ export async function investigateTiming(selection: CohortSelection, versions: Sy
       const citation=version && rule ? {...rule,id:version.id+'/'+rule.id,versionLabel:version.label} : undefined
       if(citation && !details.rules!.some(r=>r.id===citation.id))details.rules!.push(citation)
       images.forEach((image,i)=>details.evidence!.push({id:row.id+'/'+image.id,recordId:row.id,assetId:image.id,
-        label:row.ref+' 原图 '+(i+1),observation:typeof readings[i].frame==='string'?String(readings[i].frame).slice(0,12)+' 图':undefined,ruleIds:citation?[citation.id]:[]}))
+        label:row.ref+' 原图 '+(i+1),observation:result.omitted.has(readings[i]) ? '遮挡图，已按同一时点的完整回执另行核对' : typeof readings[i].frame==='string'?String(readings[i].frame).slice(0,12)+' 图':undefined,ruleIds:citation?[citation.id]:[]}))
       title=verdict.title
       text=(version?result.reason.replace(/。$/,'')+'。':'')+verdict.text
       if (!isCurrent()) throw new Error('已取消调查。')
@@ -117,7 +127,10 @@ export async function investigateTiming(selection: CohortSelection, versions: Sy
     : ' 现有证据不足以判断每笔是否都挂早。'
   answer.blocks[0].text += conclusion
   if (conflicts.length) answer.followUps = ['把刚才那'+conflicts.length+'笔标出来']
-  if (total > supported + conflicts.length) (answer.followUps ??= []).push('查看证据不足的记录')
+  if (total > supported + conflicts.length) {
+    answer.timingRecheck = selection
+    answer.followUps = [...(answer.followUps ?? []),'查看证据不足的记录',RECHECK_EVIDENCE]
+  }
   answer.timingConflicts = conflicts
   return {answer,tradesByAlias}
 }
@@ -139,6 +152,7 @@ export function timingEvidenceFollowUp(question: string, previous: ReviewAnswer,
       ? '本组记录均有足够证据核对时序，现有材料无法区分哪一笔最弱。'
       : label + '共 ' + rows.length + ' 笔。' + (weakest && rows.length > 1 ? '这些记录均缺少关键证据。' : ''), evidence: [], verified: true},
     ...rows.map(({timingOutcome: _outcome, ...block}) => block)],
+    ...(kind === 'unknown' && previous.timingRecheck ? {followUps:[RECHECK_EVIDENCE]} : {}),
     timingDrill: {conflicts: previous.timingConflicts ?? [], focus: kind},
     ...(sources && recordIds.size ? { systemReview: {versionId: sources.versionId, versionLabel: sources.versionLabel,
       evidence, rules: sources.rules?.filter(rule => ruleIds.has(rule.id))} } : {}) }
@@ -167,7 +181,7 @@ export function timingPreview(selection: CohortSelection | undefined, count: num
   if (!selection || !count) return {actions:[],blocks:[{text:count ? '请在复盘助手设置中连接支持图片的模型。' : '所选范围没有记录。',evidence:[]}]}
   return {cohortSelection:selection,followUps:[COHORT_IMAGE_CONSENT],actions:[],blocks:[{
     title:'核对这组挂单的时序',
-    text:range+' · '+count+' 笔，'+selection.rows.filter(row=>row.assetIds.length).length+' 笔有原图（'+
+    text:range+' · '+count+' 笔，'+selection.rows.filter(row=>row.assetIds.length).length+' 笔有原图，共 '+selection.rows.reduce((sum,row)=>sum+row.assetIds.length,0)+' 张（'+
       selection.rows.slice(0,6).map(t=>t.ref).join('、')+(count>6?' 等':'')+'）。允许后向 '+selection.model.name+
       ' 发送适用记录的原图。助手在本地逐笔比对交易当时的规则和触发时刻。',
     evidence:[],

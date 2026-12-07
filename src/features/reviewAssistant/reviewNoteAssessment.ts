@@ -5,7 +5,7 @@ import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
 import type { AgentStepRequest } from './agentContracts'
 import { indexSystemRules, type SystemRuleVersion } from './systemRules'
-import { SYSTEM_IMAGE_CONSENT, systemReviewAnswer, systemReviewAssetIds, type SystemReviewRequest } from './systemReview'
+import { SYSTEM_IMAGE_CONSENT, systemReviewAnswer, systemReviewAssetIds, timingAssetIds, type SystemReviewRequest } from './systemReview'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
 
 export function asksAboutReviewContent(question: string) {
@@ -34,11 +34,13 @@ export async function assessReviewNote(request: SystemReviewRequest, version: Sy
     if (!request.seeImages && ids.length && request.supportsVision) return systemReviewAnswer('核对挂单前的触发',
       '需要查看本笔的挂单时刻与当时已收盘的 '+(timing?timing.frames.map(n=>n+'M').join('、'):'规则对应周期')+' 图。允许后将发送本笔原图，在本地按所引规则核对。', { ...sources, confirmImages:true }, SYSTEM_IMAGE_CONSENT)
     if (!request.supportsVision || !ids.length) return systemReviewAnswer('证据不足',ids.length ? '请连接看图模型核对本笔的挂单与触发时刻。' : '缺少本笔的当时原图，无法核实挂单与触发的先后。',sources)
-    const readings = await readTimingImages(images, isCurrent, id, request.model, call, trade.side)
-    const checked=timingOrderReview(versions,trades)(trade,Number(nav),readings,images.length===ids.length)
+    const review = timingOrderReview(versions,trades)
+    const readings = await readTimingImages(images,isCurrent,id,request.model,call,trade.side,undefined,review.framesFor(trade,Number(nav)))
+    const checked = review(trade,Number(nav),readings,images.length===timingAssetIds(trade).length)
+    if (ids.length < timingAssetIds(trade).length) checked.verdict.text += ' 单笔入口只读取前四张，请在整组时序调查中核对全部原图。'
     return systemReviewAnswer(checked.verdict.title,(checked.version ? checked.reason.replace(/。$/,'')+'。' : '')+checked.verdict.text,
       {...details,timingInstants:{[trade.id]:checked.asOf},versionId:checked.version?.id,versionLabel:checked.version?.label,rules:checked.rule?[checked.rule]:[],
-        evidence:images.map((img,i)=>({id:'I'+(i+1),assetId:img.id,label:'本笔原图 '+(i+1),ruleIds:checked.rule?[checked.rule.id]:[]}))})
+        evidence:images.map((img,i)=>({id:'I'+(i+1),assetId:img.id,label:'本笔原图 '+(i+1),observation:checked.omitted.has(readings[i])?'遮挡图，已按完整回执另行核对':undefined,ruleIds:checked.rule?[checked.rule.id]:[]}))})
   }
   if (version && /挂早|挂单.{0,3}早|提前挂单/.test(request.question)) return systemReviewAnswer('证据不足',
     '此导航的条文无法定位到可核验的收盘触发，需核实当时适用的执行分支和对应周期。',{...details,rules:rules.slice(0,3)})

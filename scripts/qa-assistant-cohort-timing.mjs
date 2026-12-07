@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright'
 import developmentElectron from 'electron'
+import {verifyMarketReview} from './fixtures/assistant-market-review.mjs'
 import {verifyOrderReview} from './fixtures/assistant-order-review.mjs'
 import { verifyHistoricalReview } from './fixtures/assistant-historical-review.mjs'
 import { verifyTimingWorkflow } from './fixtures/assistant-timing-workflow.mjs'
@@ -70,7 +71,8 @@ const inspect = () => page.evaluate(async library => {
 }, library)
 try {
   await launch()
-  if (process.env.ATLAS_QA_ORDERS === '1') await verifyOrderReview({session:()=>({app,page}),go,ask,area,inspect,capture,library,output})
+  if (process.env.ATLAS_QA_MARKET === '1') await verifyMarketReview({session:()=>({app,page}),launch,go,ask,area,inspect,capture,library,output})
+  else if (process.env.ATLAS_QA_ORDERS === '1') await verifyOrderReview({session:()=>({app,page}),go,ask,area,inspect,capture,library,output})
   else if (process.env.ATLAS_QA_HISTORICAL === '1') await verifyHistoricalReview({ session: () => ({app,page}), launch, go, ask, area, inspect, capture, library, output })
   else await verifyStandardReview()
 } catch (error) { process.exitCode=1; throw error } finally {

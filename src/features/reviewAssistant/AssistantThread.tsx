@@ -420,7 +420,7 @@ export function AssistantThread({
               {showFollowUps && <div className="assistant-follow-ups" aria-label="建议追问">
                 <p className="assistant-follow-ups-label"><Sparkles size={ICON_SM} aria-hidden />继续追问</p>
                 <ul>
-                  {followUps.slice(0, 2).map(prompt => <li key={prompt}>
+                  {followUps.slice(0, turn.answer.timingRecheck ? 3 : 2).map(prompt => <li key={prompt}>
                     <Button size="sm" variant="ghost" aria-label={`直接追问：${prompt}`} onClick={() => onSendFollowUp(prompt)}>
                       <span>{prompt}</span><ArrowUpRight size={ICON_SM} aria-hidden />
                     </Button>

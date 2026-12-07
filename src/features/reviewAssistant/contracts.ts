@@ -221,6 +221,7 @@ export interface ReviewAnswer {
   savedFeedback?: import('./feedbackMemory').FeedbackCitation
   appliedFeedback?: import('./feedbackMemory').FeedbackCitation[]
   noteComparison?: import('./reviewPatterns').NoteComparison
+  timingRecheck?: import('./cohortReview').CohortSelection
   cohortSelection?: import('./cohortReview').CohortSelection
   timingConflicts?: string[]
   timingDrill?: { conflicts: string[]; sourceTurnId?: string; focus: NonNullable<ReviewAnswerBlock['timingOutcome']> }

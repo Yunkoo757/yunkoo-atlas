@@ -390,7 +390,7 @@ export function useAssistantConversation(options: {
         const versions = await api.listSystemRules?.()
         if (!versions?.ok) throw new Error(versions?.error ?? '无法读取历史规则。')
         const names = new Map(env.strategies.map(s=>[s.id,s.name]))
-        const result = await investigateTiming(attempt.cohort,versions.value,env.trades,id=>names.get(id),attempt.request.id,callModel,isCurrent,onProgress,
+        const result = await investigateTiming(attempt.cohort,versions.value,useStore.getState().trades,id=>names.get(id),attempt.request.id,callModel,isCurrent,onProgress,
           timingCheckpoint(libraryKey,attempt.scopeKey,attempt.cohort))
         answer = result.answer
         finalContext = {...attempt.context,tradesByAlias:{...attempt.context.tradesByAlias,...result.tradesByAlias}}
@@ -542,7 +542,7 @@ export function useAssistantConversation(options: {
         scopeHint: attempt.scopeHint,
         readinessFilter: attempt.readinessFilter,
       }, attempt.replaceTurnId, attempt.plan.scope, attempt.scopeLabel)
-      if (attempt.cohort) clearTimingCheckpoint(libraryKey,attempt.scopeKey)
+      if (attempt.cohort && !answer.timingRecheck) clearTimingCheckpoint(libraryKey,attempt.scopeKey)
       mark(attempt.scopeKey, undefined)
       if (activeScopeKeyRef.current !== attempt.scopeKey) {
         setUnreadScopes(previous => new Set(previous).add(attempt.scopeKey))
