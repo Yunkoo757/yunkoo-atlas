@@ -14,6 +14,7 @@ import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/
 import { stageStoreChanges, useStore } from '@/store/useStore'
 import { PERSISTED_STATE_REFERENCE_KEYS } from '@/storage/persistedKeys'
 import { plainDataEqual } from '@/lib/plainData'
+import {timingOwnershipIndex} from './orderTimingReview'
 import { historicalRuleResolver } from './systemRules'
 import { timingSourceKey } from './entryTiming'
 import { PLAYBOOK_LIMIT } from './agentContracts'
@@ -133,6 +134,8 @@ export interface AgentActionItem {
 }
 
 export interface AgentActionPlan {
+  timingOwnership?: Record<string,string>
+  timingInstants?: Record<string,string>
   timingVersions?: Record<string,string>
   timingRuleVersion?: string
   id: string
@@ -490,10 +493,12 @@ async function commitAgentPlan(
         if (!versions?.ok) throw new Error('无法核实历史规则，请重新调查。')
         const resolve = historicalRuleResolver(versions.value)
         const rows = useStore.getState().trades
+        const ownership=timingOwnershipIndex(rows)
         for (const item of plan.items.filter(item => selectedIds.includes(item.id))) {
           for (const id of Object.keys(item.timingSources ?? {})) {
             const trade = rows.find(row => row.id === id)
-            if (!trade || !plan.timingVersions[id] || resolve(trade.openedAt).version?.id !== plan.timingVersions[id]) throw new Error('本笔交易适用的历史规则已变化，请重新调查。')
+            if (trade && (plan.timingOwnership ? ownership(trade).key !== plan.timingOwnership[id] : ownership(trade).competing)) throw new Error('同品种订单归属已变化，请重新调查。')
+            if (!trade || !plan.timingVersions[id] || resolve(plan.timingInstants?.[id] ?? trade.openedAt).version?.id !== plan.timingVersions[id]) throw new Error('本笔交易适用的历史规则已变化，请重新调查。')
           }
         }
       } else if (plan.timingRuleVersion) {

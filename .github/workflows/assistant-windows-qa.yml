@@ -47,6 +47,16 @@ jobs:
           ATLAS_QA_HISTORICAL: '1'
           ATLAS_QA_HISTORICAL_FIXTURE: '1'
         run: node scripts/qa-assistant-cohort-timing.mjs
+      - name: Verify competing and overnight orders in installed client
+        env:
+          ATLAS_QA_EXECUTABLE: ${{ env.ATLAS_CLOSEOUT_EXECUTABLE }}
+          ATLAS_QA_OUTPUT: test-results/assistant-windows/orders
+          ATLAS_QA_HISTORICAL_FIXTURE: '1'
+          ATLAS_QA_HISTORICAL: '1'
+          ATLAS_QA_ORDERS: '1'
+          ATLAS_QA_ORDER_HOLDOUT: '1'
+          ATLAS_QA_REQUIRE_DIRECT: '1'
+        run: node scripts/qa-assistant-cohort-timing.mjs
       - name: Upload assistant acceptance evidence
         if: always()
         uses: actions/upload-artifact@v4

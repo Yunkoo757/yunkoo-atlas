@@ -43,6 +43,8 @@ type Evidence = {
 
 export interface SystemReviewDetails {
   timingSources?: Record<string,string>
+  timingOwnership?: Record<string,string>
+  timingInstants?: Record<string,string>
   timingVersions?: Record<string,string>
   kind?: 'noteAssessment'
   comparison?: import('./confirmedCase').CaseComparison
@@ -60,6 +62,7 @@ export interface SystemReviewDetails {
 }
 
 export interface SystemReviewRequest {
+  ruleInstant?: string
   assessNote?: boolean
   strategyName?: string
   candidate?: import('./confirmedCase').ConfirmedExample

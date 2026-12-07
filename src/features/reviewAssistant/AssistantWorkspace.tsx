@@ -455,6 +455,8 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
         const plan = markPlan.rich?.actionPlan
         if (plan) {
           plan.timingRuleVersion = investigation?.answer.systemReview?.versionId
+          plan.timingOwnership = investigation?.answer.systemReview?.timingOwnership
+          plan.timingInstants = investigation?.answer.systemReview?.timingInstants
           plan.timingVersions = investigation?.answer.systemReview?.timingVersions
         }
         const timingDrill = plan && investigation ? {conflicts:conflictIds, focus:'conflict' as const, sourceTurnId:investigation.id}
@@ -552,7 +554,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       if (correction.length > 240) { setSendError('请把这笔案例的决定性纠正缩短到 240 字以内。'); return }
       try {
         const history = await api?.listSystemRules?.()
-        const chosen = history?.ok ? historicalRuleResolver(history.value)(currentTrade.openedAt) : undefined
+        const chosen = history?.ok ? historicalRuleResolver(history.value)(lastReview?.recordId===currentTrade.id ? lastReview.timingInstants?.[currentTrade.id] ?? currentTrade.openedAt : currentTrade.openedAt) : undefined
         if (window.location.hash !== sentFrom || useStore.getState().librarySession !== sessionId) return
         if (!chosen?.version) { setSendError(chosen?.reason ?? '请先导入本地交易系统原文，再确认案例。'); return }
         if (lastReview?.recordId === currentTrade.id && lastReview.versionId && chosen.version.id !== lastReview.versionId) { setSendError('适用规则已经变化，请重新核对后确认案例。'); return }
@@ -619,6 +621,7 @@ ${proposal.rule.text}`, evidence: [], verified: true }
           question: caseQuestion,
           lookup,
           followUp: supplement,
+          ruleInstant: sameRecord && (consent || supplement || recheck) && currentTrade ? lastReview?.timingInstants?.[currentTrade.id] : undefined,
           versionId: consent || supplement || recheck ? lastReview?.versionId : undefined,
           seeImages: consent || (targetScope.kind === 'record' && scope.kind === 'record' && targetScope.tradeId === scope.tradeId && conversation.includeImages),
           customPrompt: settings?.prompts?.[currentTrade?.tradeKind === 'case' ? 'single-case' : 'single-trade'],
@@ -1018,6 +1021,7 @@ ${proposal.rule.text}`, evidence: [], verified: true }
       systemReview: review ? {
         trade, strategyName: name, question: review.question, assessNote: review.kind === 'assessment',
         lookup: review.lookup, caseOnly: review.caseOnly, followUp: review.followUp, versionId: prior?.versionId,
+        ruleInstant: trade && prior?.timingInstants?.[trade.id],
         candidate: trade && !review.lookup ? findSimilarCase(feedbackMemory.list?.items ?? [], trade, trades, name ?? '', review.question) : undefined,
         supportsVision: visionSupported, seeImages: false,
         model: settings?.configured ? { name: settings.model, baseUrl: settings.baseUrl ?? DEFAULT_AI_BASE_URL } : undefined,

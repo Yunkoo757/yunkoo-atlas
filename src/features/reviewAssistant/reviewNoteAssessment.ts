@@ -1,4 +1,6 @@
-import { chartOrderInstants, entryTimingRule, judgeRuleTiming, readTimingImages, timingFillTime } from './entryTiming'
+import { entryTimingRule, readTimingImages } from './entryTiming'
+import {timingOrderReview} from './orderTimingReview'
+import type { Trade } from '@/data/trades'
 import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
 import type { AgentStepRequest } from './agentContracts'
@@ -15,7 +17,7 @@ export function asksAboutReviewContent(question: string) {
 }
 
 export async function assessReviewNote(request: SystemReviewRequest, version: SystemRuleVersion | undefined,
-  id: string, call: (step: AgentStepRequest) => Promise<{content:string}>, isCurrent: () => boolean, ruleIdAt?: (utc: string) => string | undefined) {
+  id: string, call: (step: AgentStepRequest) => Promise<{content:string}>, isCurrent: () => boolean, versions: SystemRuleVersion[] = version ? [version] : [], trades: readonly Trade[] = [request.trade!]) {
   const trade = request.trade!
   const note = stripNoteToPlainText(trade.note).slice(0, 8000)
   const details = { kind:'noteAssessment' as const, recordId:trade.id, reviewQuestion:request.question, versionId:version?.id, versionLabel:version?.label }
@@ -26,16 +28,17 @@ export async function assessReviewNote(request: SystemReviewRequest, version: Sy
   const nav = request.strategyName?.match(/导航\s*([1-5])/u)?.[1]
   const rules = version ? indexSystemRules(version.markdown).excerpts.filter(r => nav && r.navigation === Number(nav)) : []
   const timing = nav && entryTimingRule(rules, note, Number(nav), trade.side)
-  if (timing) {
-    const sources = { ...details, rules:[timing] }
+  const otherTiming = !timing && nav && versions.some(v=>entryTimingRule(indexSystemRules(v.markdown).excerpts,note,Number(nav),trade.side))
+  if (timing || otherTiming) {
+    const sources = { ...details, rules:timing?[timing]:[] }
     if (!request.seeImages && ids.length && request.supportsVision) return systemReviewAnswer('核对挂单前的触发',
-      '需要查看本笔的挂单时刻与当时已收盘的 '+timing.frames.map(n=>n+'M').join('、')+' 图。允许后将发送本笔原图，在本地按所引规则核对。', { ...sources, confirmImages:true }, SYSTEM_IMAGE_CONSENT)
+      '需要查看本笔的挂单时刻与当时已收盘的 '+(timing?timing.frames.map(n=>n+'M').join('、'):'规则对应周期')+' 图。允许后将发送本笔原图，在本地按所引规则核对。', { ...sources, confirmImages:true }, SYSTEM_IMAGE_CONSENT)
     if (!request.supportsVision || !ids.length) return systemReviewAnswer('证据不足',ids.length ? '请连接看图模型核对本笔的挂单与触发时刻。' : '缺少本笔的当时原图，无法核实挂单与触发的先后。',sources)
     const readings = await readTimingImages(images, isCurrent, id, request.model, call, trade.side)
-    if (ruleIdAt && chartOrderInstants(readings,trade.symbol).some(utc => ruleIdAt(utc) !== version?.id)) return systemReviewAnswer('证据不足','挂单与登记入场跨越规则生效边界，请补订单回执核对挂单归属。',sources)
-    const verdict=judgeRuleTiming(images.length === ids.length ? readings : [], trade.symbol, trade.side, timingFillTime(trade), timing.frames)
-    return systemReviewAnswer(verdict.title,verdict.text,
-      {...sources,evidence:ids.map((assetId,i)=>({id:'I'+(i+1),assetId,label:'本笔原图 '+(i+1),ruleIds:[timing.id]}))})
+    const checked=timingOrderReview(versions,trades)(trade,Number(nav),readings,images.length===ids.length)
+    return systemReviewAnswer(checked.verdict.title,(checked.version ? checked.reason.replace(/。$/,'')+'。' : '')+checked.verdict.text,
+      {...details,timingInstants:{[trade.id]:checked.asOf},versionId:checked.version?.id,versionLabel:checked.version?.label,rules:checked.rule?[checked.rule]:[],
+        evidence:images.map((img,i)=>({id:'I'+(i+1),assetId:img.id,label:'本笔原图 '+(i+1),ruleIds:checked.rule?[checked.rule.id]:[]}))})
   }
   if (version && /挂早|挂单.{0,3}早|提前挂单/.test(request.question)) return systemReviewAnswer('证据不足',
     '此导航的条文无法定位到可核验的收盘触发，需核实当时适用的执行分支和对应周期。',{...details,rules:rules.slice(0,3)})

@@ -1,12 +1,12 @@
 import type { Trade } from '@/data/trades'
-import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
+import { timingOrderReview } from './orderTimingReview'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import type { AgentStepRequest } from './agentContracts'
 import type { AssistantContext } from './conversationEvidence'
 import type { ReviewAnswer } from './contracts'
-import { chartOrderInstants, entryTimingRule, judgeRuleTiming, readTimingImages, timingFillTime, timingSourceKey } from './entryTiming'
+import { readTimingImages, timingSourceKey } from './entryTiming'
 import type { timingCheckpoint } from './timingCheckpoint'
-import { historicalRuleResolver, indexSystemRules, type SystemRuleVersion } from './systemRules'
+import { type SystemRuleVersion } from './systemRules'
 import { systemReviewAssetIds } from './systemReview'
 import { loadTradeVisionAssets } from './tradeImageEvidence'
 
@@ -62,9 +62,8 @@ export async function investigateTiming(selection: CohortSelection, versions: Sy
   trades: readonly Trade[], strategyName: (id: string) => string | undefined, id: string,
   call: (step: AgentStepRequest) => Promise<{content:string}>, isCurrent: () => boolean, onProgress?: (label: string) => void,
   checkpoint?: ReturnType<typeof timingCheckpoint>) {
-  const resolve = historicalRuleResolver(versions)
-  const indexed = new Map(versions.map(version => [version.id,indexSystemRules(version.markdown).excerpts]))
-  const answer: ReviewAnswer = { actions:[], blocks:[], systemReview:{ rules:[],evidence:[], timingVersions:{}, timingSources:{} } }
+  const review = timingOrderReview(versions,trades)
+  const answer: ReviewAnswer = { actions:[], blocks:[], systemReview:{ rules:[],evidence:[], timingVersions:{}, timingInstants:{}, timingOwnership:{}, timingSources:{} } }
   const details = answer.systemReview!
   const conflicts: string[] = []
   let supported = 0
@@ -79,28 +78,24 @@ export async function investigateTiming(selection: CohortSelection, versions: Sy
     if (trade && JSON.stringify(cohortRecord(trade)) === JSON.stringify(row)) {
       tradesByAlias[trade.ref] = trade
       const navigation = /导航\s*([1-5])(?!\d)/.exec(strategyName(row.strategyId) ?? '')
-      const {version,reason} = resolve(trade.openedAt)
-      const match = version && navigation && entryTimingRule(indexed.get(version.id) ?? [],stripNoteToPlainText(trade.note),Number(navigation[1]),row.side)
-      const rule = version && match ? {...match,id:version.id+'/'+match.id,versionLabel:version.label} : undefined
-      if (version) details.timingVersions![row.id] = version.id
-      text = !rule ? '无法定位能单独核验的挂单收盘条件，请核对导航、执行分支和规则原文。' : '请补挂单当时的 '+rule.frames.map(n=>n+'M').join('、')+' 原图，需能辨认挂单时刻与连续收盘。'
-      if (rule && !details.rules!.some(r => r.id === rule.id)) details.rules!.push(rule)
-      if (rule && row.assetIds.length) {
-        const images = await loadTradeVisionAssets(row.assetIds,isCurrent)
-        const readings = await readTimingImages(images, isCurrent, id, selection.model, call, row.side, checkpoint && ((i, transcribe) => {
-            const key = JSON.stringify([row.id,images[i].id,rule.id,row.symbol,row.side,selection.model,selection.question])
-            return checkpoint.read(key,images[i].dataUrl,transcribe,isCurrent)
-          }))
-        images.forEach((image, index) => {
-          details.evidence!.push({id:row.id+'/'+image.id, recordId:row.id, assetId:image.id,
-            label:row.ref+' 原图 '+(index+1), observation:typeof readings[index]?.frame === 'string' ? String(readings[index].frame).slice(0,12)+' 图' : undefined, ruleIds:[rule.id]})
-        })
-        if (chartOrderInstants(readings,row.symbol).some(time => resolve(time).version?.id !== version?.id)) {
-          text = '原图挂单时与登记入场时适用的规则不同，请补可核对订单归属的挂单回执，再按挂单时规则判断。'
-        } else if (images.length === row.assetIds.length) ({title,text}=judgeRuleTiming(readings, row.symbol, row.side, timingFillTime(trade),rule.frames))
-        else text = '有原图无法读取，请重新附上本笔的 '+rule.frames.map(n=>n+'M').join('、')+' 挂单截图。'
+      const images = navigation && review.canInspect(trade,Number(navigation[1])) ? await loadTradeVisionAssets(row.assetIds,isCurrent) : []
+      const readings = await readTimingImages(images,isCurrent,id,selection.model,call,row.side,checkpoint && ((i,transcribe)=>{
+        const key=JSON.stringify(['order-id-v1',row.id,images[i].id,row.symbol,row.side,selection.model])
+        return checkpoint.read(key,images[i].dataUrl,transcribe,isCurrent)
+      }))
+      const result=review(trade,Number(navigation?.[1]),readings,images.length===row.assetIds.length)
+      const {version,rule,verdict}=result
+      if(version){
+        details.timingVersions![row.id]=version.id
+        details.timingInstants![row.id]=result.asOf
+        details.timingOwnership![row.id]=result.ownershipKey
       }
-      text = version ? reason.replace(/。$/,'')+'。'+text : reason
+      const citation=version && rule ? {...rule,id:version.id+'/'+rule.id,versionLabel:version.label} : undefined
+      if(citation && !details.rules!.some(r=>r.id===citation.id))details.rules!.push(citation)
+      images.forEach((image,i)=>details.evidence!.push({id:row.id+'/'+image.id,recordId:row.id,assetId:image.id,
+        label:row.ref+' 原图 '+(i+1),observation:typeof readings[i].frame==='string'?String(readings[i].frame).slice(0,12)+' 图':undefined,ruleIds:citation?[citation.id]:[]}))
+      title=verdict.title
+      text=(version?result.reason.replace(/。$/,'')+'。':'')+verdict.text
       if (!isCurrent()) throw new Error('已取消调查。')
       checkpoint?.complete(row.id)
     }

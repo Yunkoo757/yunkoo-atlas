@@ -66,7 +66,7 @@ async function seed(page, library) {
 }
 
 // Hold the second record before any network dispatch. Every billable request is completed and metered.
-async function meter(app, interrupt, fixture) {
+export async function meter(app, interrupt, fixture) {
   await app.evaluate(({ipcMain},{interrupt,fixture})=>{
     const channel='review-assistant:agent-step'
     const handle=ipcMain._invokeHandlers.get(channel)

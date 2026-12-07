@@ -403,7 +403,7 @@ export function useAssistantConversation(options: {
         const history = review.trade ? await api.listSystemRules?.() : undefined
         if (history && !history.ok) throw new Error(history.error)
         const ruleAt = history?.ok && history.value.length ? historicalRuleResolver(history.value) : undefined
-        const chosen = review.trade && ruleAt?.(review.trade.openedAt)
+        const chosen = review.trade && ruleAt?.(review.ruleInstant ?? review.trade.openedAt)
         const loaded = chosen ? {ok:true as const,value:chosen.version ?? null} : await api.readSystemRules?.(review.versionId)
         if (loaded && !loaded.ok) throw new Error(loaded.error)
         if (chosen && (!chosen.version || (review.versionId && review.versionId !== chosen.version.id))) {
@@ -421,7 +421,7 @@ export function useAssistantConversation(options: {
               {kind:'noteAssessment',recordId:review.trade.id,reviewQuestion:review.question,versionId:loaded?.value?.id,
                 confirmImages:true,caseConsent:caseImageConsentKey(review.candidate,review.trade,review.model)},CASE_IMAGE_CONSENT)
           } else {
-            answer = await assessReviewNote(review,loaded?.value ?? undefined,attempt.request.id,callModel,isCurrent, ruleAt && (utc => ruleAt(utc).version?.id))
+            answer = await assessReviewNote(review,loaded?.value ?? undefined,attempt.request.id,callModel,isCurrent, history?.ok ? history.value : undefined, agentEnvRef.current.trades)
           }
         } else if (!loaded?.value) {
           answer = systemReviewAnswer('选择交易系统手册', review.versionId ? '本次核对的手册版本无法读取。' : '首次使用请导入您的 Markdown 手册。',
@@ -430,7 +430,7 @@ export function useAssistantConversation(options: {
           review.versionId = loaded.value.id
           answer = await runSystemReview(attempt.request.id, review, loaded.value, callModel, isCurrent)
         }
-        if (chosen?.version && loaded?.value && (!review.versionId || review.versionId === chosen.version.id)) {
+        if (chosen?.version && loaded?.value && !(review.assessNote && review.seeImages) && (!review.versionId || review.versionId === chosen.version.id)) {
           answer.blocks.push({text:chosen.reason,evidence:[],verified:true})
         }
         if (loaded?.value && (!review.versionId || review.versionId === loaded.value.id)) {
