@@ -44,6 +44,7 @@ export function testMultiDayReceiptsRequireDatedClosesAndRejectForeignOrLaterSna
   const masked = {...chart,floor:null,orderId:null}
   assert.equal(verdict([masked]).title,'证据不足')
   assert.equal(verdict([masked,chart]).title,'有依据')
+  assert.equal(verdict([{...masked,ticketConflict:true},chart]).title,'证据不足')
   assert.equal(verdict([{...masked,bars:[],orderFragment:'002',floorFragment:10},{...chart,floor:10.25}]).title,'有依据')
   assert.equal(verdict([{...masked,bars:[],orderFragment:'002',floorFragment:12},{...chart,floor:10.25}]).title,'证据不足')
   assert.equal(verdict([{...masked,orderId:'0099'},chart]).title,'证据不足')

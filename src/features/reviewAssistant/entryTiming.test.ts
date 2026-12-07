@@ -129,7 +129,7 @@ export async function testMalformedChartResponseGetsOneIndependentRetry() {
 
 export async function testAVisibleTicketPrefixRequiresIndependentVerificationWithoutSendingLedgerId() {
   const {readTimingImages}=await import('./entryTiming')
-  for (const [visibility,orderId,expected] of [['partial',null,null],['full','AT-7','AT-7'],['full','AT-751093','AT-751093']] as const){
+  for (const [visibility,orderId,expected] of [['partial',null,null],['partial','AT-7',null],['partial','AT-75',null],['partial','AT-9',null],['full','AT-7','AT-7'],['full','AT-751093','AT-751093']] as const){
     let calls=0
     const [row]=await readTimingImages([{dataUrl:'data:image/png;base64,AA=='}],()=>true,'ticket',undefined,async step=>{
       assert(!JSON.stringify(step.messages).includes('AT-751093'))
@@ -137,6 +137,10 @@ export async function testAVisibleTicketPrefixRequiresIndependentVerificationWit
     },'short',undefined,[60],'AT-751093')
     assert.equal(calls,2)
     assert.equal(row.orderId,expected)
+    if (visibility==='partial') {
+      assert.equal(row.orderFragment,orderId==='AT-75'?'AT-75':'AT-7')
+      assert.equal(Boolean(row.ticketConflict),orderId==='AT-9')
+    }
   }
 }
 

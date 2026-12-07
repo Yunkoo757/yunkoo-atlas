@@ -135,7 +135,8 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
       const bitmap=await page.evaluate(drawTerminal,{series,rows,header,ticket:printed,floor,side,maskTicket,maskPrice,layout,withoutTable,partial:process.env.ATLAS_QA_PARTIAL==='1'})
       if(i===0 && maskTicket && process.env.ATLAS_QA_REPLAY_EMPTY==='1')
         emptyDigest=createHash('sha256').update(bitmap.jpeg).digest('hex')
-      fixture[bitmap.jpeg]=layout==='bare'?{bars:[]}:{...header,caption:side==='long'?'Supply upper edge':'Demand lower edge',orderId:maskTicket?null:printed,floor:maskPrice?null:floor,
+      fixture[bitmap.jpeg]=layout==='bare'?{bars:[]}:{...header,caption:side==='long'?'Supply upper edge':'Demand lower edge',orderId:maskTicket?null:printed,
+        clippedTicket:maskTicket && process.env.ATLAS_QA_PARTIAL==='1' ? printed.slice(0,4) : undefined,floor:maskPrice?null:floor,
         bars:withoutTable?[]:rows.map(c=>({date:day(c[0]),time:time(c[0]),close:c[4]}))}
       return bitmap.png
     }

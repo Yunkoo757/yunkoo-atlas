@@ -93,10 +93,14 @@ export async function meter(app, interrupt, fixture, replayDigest, emptyDigest) 
       if (fixture) {
         if (!fixture[uri]) throw Error('受控端点只接受已登记的隔离原图')
         state.calls.push({fixture:true,photoDigest})
-        const chart=fixture[uri], hasPrice=typeof chart.floor==='number'
+        const {clippedTicket,...chart}=fixture[uri]
+        if (clippedTicket && text.startsWith('Inspect only the Order ID')) {
+          return {ok:true,value:{content:JSON.stringify({visibility:'partial',orderId:clippedTicket}),toolCalls:[],finishReason:'stop'}}
+        }
+        const hasPrice=typeof chart.floor==='number'
         const transcription={...chart,snapshotDate:chart.date,rightEdge:hasPrice?'unobstructed':'covered',
           visibility:hasPrice?'clear':'covered',printedPrice:hasPrice?String(chart.floor):null,
-          ticketClear:typeof chart.orderId==='string',floorClear:hasPrice}
+          orderId:clippedTicket ?? chart.orderId,ticketClear:typeof chart.orderId==='string',floorClear:hasPrice}
         return {ok:true,value:{content:JSON.stringify(transcription),toolCalls:[],finishReason:'stop'}}
       }
       const start=Date.now(), reply=await handle(event,step)

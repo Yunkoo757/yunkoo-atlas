@@ -36,7 +36,7 @@ export function timingOwnershipIndex(trades: readonly Trade[]) {
 // An obscured image is never used to establish ownership. An independently legible copy
 // can replace it only when the visible chart coordinates and prices agree.
 function coveredByReceipt(row: TimingReading, other: TimingReading, ticket: string, symbol: string) {
-  if (other === row || other.orderId !== ticket || other.symbol !== symbol || !row.frame ||
+  if (row.ticketConflict || other === row || other.orderId !== ticket || other.symbol !== symbol || !row.frame ||
       row.symbol !== symbol || row.frame !== other.frame || row.zone !== other.zone ||
       row.date !== other.date || row.submitted !== other.submitted || row.captured !== other.captured ||
       (row.submittedDate ?? row.date) !== (other.submittedDate ?? other.date) ||

@@ -40,7 +40,7 @@ function seconds(value: unknown) {
   return h*3600+m*60+s
 }
 
-export type TimingReading = { transcriptionFailed?:true; orderId?:unknown; orderFragment?:unknown; symbol?:unknown; date?:unknown; zone?:unknown; frame?:unknown; captured?:unknown
+export type TimingReading = { transcriptionFailed?:true; orderId?:unknown; orderFragment?:unknown; ticketConflict?:true; symbol?:unknown; date?:unknown; zone?:unknown; frame?:unknown; captured?:unknown
   submitted?:unknown; submittedDate?:unknown; submissionDatePending?: boolean; startDate?:unknown; start?:unknown; floor?:unknown; floorFragment?:number; priceMarker?:unknown; bars?:unknown }
 
 function price(value: unknown) {
@@ -326,8 +326,14 @@ export async function readTimingImages(images: readonly { dataUrl: string; origi
     if (isCurrent() && fragment && (shorter || value.ticketClear === false)) {
       // The expected ID is never sent. A matching prefix cannot establish ownership.
       const ticket = await requestFields(image,'Inspect only the Order ID field, including the area immediately after the last visible character. Return visibility ("full" or "partial") and orderId (exact full string or null). An overlay abutting a prefix makes the field partial.')
-      if (ticket.visibility === 'partial' && ticket.orderId == null) value.ticketClear = false
-      else if (ticket.visibility === 'full' && typeof ticket.orderId === 'string' &&
+      if (ticket.visibility === 'partial') {
+        value.ticketClear=false
+        const visible=typeof ticket.orderId==='string' ? ticket.orderId.trim() : ''
+        if (visible && visible!==fragment) {
+          if (visible.startsWith(fragment) || visible.endsWith(fragment)) value.orderId=visible
+          else if (!fragment.startsWith(visible) && !fragment.endsWith(visible)) value.ticketConflict=true
+        }
+      } else if (ticket.visibility === 'full' && typeof ticket.orderId === 'string' &&
           (ticket.orderId === fragment || (shorter && (ticket.orderId.startsWith(fragment) || ticket.orderId.endsWith(fragment))))) {
         value.orderId = ticket.orderId
         value.ticketClear = true
