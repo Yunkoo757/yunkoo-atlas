@@ -288,7 +288,7 @@ function singleMissingDatedClose(row: TimingReading) {
   }
 }
 
-export async function readTimingImages(images: readonly { dataUrl: string }[], isCurrent: () => boolean, id:string, expectedEndpoint:AgentStepRequest['expectedEndpoint'],
+export async function readTimingImages(images: readonly { dataUrl: string; original?:Blob }[], isCurrent: () => boolean, id:string, expectedEndpoint:AgentStepRequest['expectedEndpoint'],
   call:(step:AgentStepRequest)=>Promise<{content:string}>, side: 'long' | 'short' = 'short',
   reuse?: (index: number, transcribe: () => Promise<TimingReading>) => Promise<TimingReading>, frames?: readonly number[], expectedTicket?: string): Promise<TimingReading[]> {
   const multiDayHint = frames?.some(frame=>frame >= 60)
@@ -308,7 +308,7 @@ export async function readTimingImages(images: readonly { dataUrl: string }[], i
       return value && typeof value==='object' && !Array.isArray(value) ? value : {}
     } catch { return {} }
   }
-  async function transcribe(image: string): Promise<TimingReading> {
+  async function transcribe(image: string, original?:Blob): Promise<TimingReading> {
     let value = await requestFields(image,prompt+' '+markerPrompt)
     if (isCurrent() && !Object.keys(value).length) value = await requestFields(image,prompt+' '+markerPrompt+' Return one compact JSON object without any prose.')
     // Recover an omitted key once. Explicit null already reports unreadable evidence.
@@ -386,19 +386,27 @@ export async function readTimingImages(images: readonly { dataUrl: string }[], i
     if (chartWithoutOrder && isCurrent()) {
       const instruction='Read a printed price and identify its source. Prefer Close in the data window / OHLC legend. Otherwise take the highlighted price on the axis, or the topmost complete tick. Return a JSON object with quoted keys "kind", "text" and "box". Kind is close, axis, bid, ask or last. Text is the exact printed number. Box coordinates are left, top, right, bottom on 0..1000. Bid/Ask/Last require a literal label. Ignore controls and account values. Never infer from a candle. If the entire number is not legible return {}.'
       const initial=printedMarker(firstMarker)
-      const detailed=await timingImageDetail(image,undefined)
+      const markerBox=firstMarker && typeof firstMarker==='object' && 'box' in firstMarker ? firstMarker.box : undefined
+      const rightAxis=initial?.kind==='axis' && Array.isArray(markerBox) && markerBox.length===4 && Number(markerBox[0])>=780
+      const detailed=await timingImageDetail(image,rightAxis ? [900,0,1000,1000] : undefined,original)
       if (!isCurrent()) throw new Error('已取消本次核对。')
-      const found=await requestFields(detailed,instruction)
+      const found=await requestFields(detailed,rightAxis ? instruction+' This is a price-scale detail. Read the colored main price badge, otherwise the topmost complete tick on the main price scale.' : instruction)
       const candidate=printedMarker(found)
       const corroborate = (a: ReturnType<typeof printedMarker>, b: ReturnType<typeof printedMarker>) =>
         a && b && price(a.text)===price(b.text) ? {kind:a.kind===b.kind ? a.kind : 'price',text:a.text} : undefined
       row.priceMarker=corroborate(candidate,initial)
       if (!row.priceMarker && (initial || candidate) && isCurrent()) {
-        const markerBox=firstMarker && typeof firstMarker==='object' && 'box' in firstMarker ? firstMarker.box : undefined
-        const closeup=await timingImageDetail(image,found.box ?? markerBox ?? ((candidate ?? initial)?.kind==='axis' ? [855,0,1000,850] : undefined))
+        // Coordinates returned on the narrow view are not coordinates on the original.
+        const region=rightAxis ? markerBox : found.box ?? markerBox ?? ((candidate ?? initial)?.kind==='axis' ? [855,0,1000,850] : undefined)
+        const closeup=await timingImageDetail(image,region,original)
         if (!isCurrent()) throw new Error('已取消本次核对。')
         const confirmed=printedMarker(await requestFields(closeup,instruction))
-        row.priceMarker=corroborate(confirmed,candidate) ?? corroborate(confirmed,initial)
+        // Enlarging a disputed last digit does not authorize replacing an independent
+        // reading of the same field. A genuinely different named field must be clear twice.
+        const sameFieldDisagrees = initial && candidate && initial.kind===candidate.kind && price(initial.text)!==price(candidate.text)
+        row.priceMarker=corroborate(confirmed,initial)
+        if (!row.priceMarker && !sameFieldDisagrees && confirmed?.kind===candidate?.kind)
+          row.priceMarker=corroborate(confirmed,candidate)
       }
     }
     if (value.barsSource==='plot' || (chartWithoutOrder && !row.start)) row.bars=[]
@@ -417,7 +425,7 @@ export async function readTimingImages(images: readonly { dataUrl: string }[], i
   for (let index = 0; index < images.length; index += 2) {
     if (!isCurrent()) throw new Error('已取消本次核对。')
     const results = await Promise.allSettled(images.slice(index, index + 2).map((image, offset) =>
-      reuse ? reuse(index+offset, () => transcribe(image.dataUrl)) : transcribe(image.dataUrl)))
+      reuse ? reuse(index+offset, () => transcribe(image.dataUrl,image.original)) : transcribe(image.dataUrl,image.original)))
     if (!isCurrent()) throw new Error('已取消本次核对。')
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason

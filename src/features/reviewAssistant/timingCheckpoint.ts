@@ -25,8 +25,8 @@ export function timingCheckpoint(library: string, scope: string, selection: Coho
   }
   return {
     count: state.completed.length,
-    async read(imageKey: string, input: string, transcribe: () => Promise<TimingReading>, isCurrent: () => boolean) {
-      const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
+    async read(imageKey: string, input: string | Blob, transcribe: () => Promise<TimingReading>, isCurrent: () => boolean) {
+      const bytes = await crypto.subtle.digest('SHA-256', typeof input==='string' ? new TextEncoder().encode(input) : await input.arrayBuffer())
       const digest = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,'0')).join('')
       const cached = state.images[imageKey]
       if (cached?.digest === digest) return cached.reading

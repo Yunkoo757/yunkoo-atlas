@@ -224,3 +224,23 @@ export async function testDataWindowClockAndPriceDoNotIdentifyAnOrder() {
   assert.equal(row.floor,null)
   assert.equal(replies.length,0)
 }
+
+export async function testEnlargedAxisCannotOverruleTheOriginalDisputedDigit() {
+  const {readTimingImages,timingPriceObservation}=await import('./entryTiming')
+  const broad={priceMarker:{kind:'axis',text:'470.80'},frame:null,bars:[]}
+  for (const [detail,third,expected] of [
+    [{kind:'axis',text:'470.90'},{kind:'close',text:'470.90'},undefined],
+    [{kind:'axis',text:'470.90'},{kind:'axis',text:'470.90'},undefined],
+    [{kind:'axis',text:'470.90'},{kind:'axis',text:'470.80'},'价格轴标价 470.80'],
+    [{kind:'close',text:'470.72'},{kind:'close',text:'470.72'},'收盘栏 470.72'],
+  ] as const) {
+    const replies:unknown[]=[broad,detail,third]
+    const [row]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async()=>{
+      assert(replies.length)
+      return {content:JSON.stringify(replies.shift())}
+    },'short',undefined,[60],'AT-1')
+    assert.equal(replies.length,0)
+    assert.equal(timingPriceObservation(row,'short','QQQ'),expected)
+    assert.equal(row.floor,null)
+  }
+}

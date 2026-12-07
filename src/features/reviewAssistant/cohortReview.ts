@@ -88,12 +88,12 @@ export async function investigateTiming(selection: CohortSelection, versions: Sy
       tradesByAlias[trade.ref] = trade
       const navigation = /导航\s*([1-5])(?!\d)/.exec(strategyName(row.strategyId) ?? '')
       const frames = navigation ? review.framesFor(trade,Number(navigation[1])) : []
-      const images = frames.length ? await loadTradeVisionAssets(row.assetIds,isCurrent) : []
+      const images = frames.length ? await loadTradeVisionAssets(row.assetIds,isCurrent,true) : []
       const tickets = recordedOrderIds(trade)
       const ticket = tickets.length === 1 ? tickets[0] : undefined
       const readings = await readTimingImages(images,isCurrent,id,selection.model,call,row.side,checkpoint && ((i,transcribe)=>{
-        const key=JSON.stringify(['dated-closes-v7',row.id,images[i].id,row.symbol,row.side,selection.model,frames,ticket])
-        return checkpoint.read(key,images[i].dataUrl,transcribe,isCurrent)
+        const key=JSON.stringify(['dated-closes-v8',row.id,images[i].id,row.symbol,row.side,selection.model,frames,ticket])
+        return checkpoint.read(key,images[i].original ?? images[i].dataUrl,transcribe,isCurrent)
       }),frames,ticket)
       const result=review(trade,Number(navigation?.[1]),readings,images.length===row.assetIds.length)
       const {version,rule,verdict}=result

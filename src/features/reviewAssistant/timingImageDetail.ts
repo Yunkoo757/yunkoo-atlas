@@ -1,10 +1,11 @@
 // Coordinates refer to the supplied original. Include the field caption and leave
 // the pixels around clipped digits visible. Never infer a price from the position.
-export async function timingImageDetail(source: string, box: unknown): Promise<string> {
+export async function timingImageDetail(source: string, box: unknown, original?: Blob): Promise<string> {
   if (typeof Image === 'undefined' || !source.startsWith('data:image/')) return source
+  const originalUrl=original ? URL.createObjectURL(original) : undefined
   try {
     const image = new Image()
-    image.src = source
+    image.src = originalUrl ?? source
     await image.decode()
     const {naturalWidth: width, naturalHeight: height} = image
     let x = 0, y = 0, w = width, h = height
@@ -17,8 +18,8 @@ export async function timingImageDetail(source: string, box: unknown): Promise<s
         h = Math.min(height, Math.ceil((bottom + 100) * height / 1000)) - y
       }
     }
-    const scale = Math.min(3, 1600 / w, 1200 / h)
-    if (scale <= 1 && w === width && h === height) return source
+    const scale = Math.min(w < width ? 5 : 3, 1600 / w, 1200 / h)
+    if (!original && scale <= 1 && w === width && h === height) return source
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(w * scale))
     canvas.height = Math.max(1, Math.round(h * scale))
@@ -32,5 +33,7 @@ export async function timingImageDetail(source: string, box: unknown): Promise<s
     return jpeg.length <= 2_200_000 ? jpeg : source
   } catch {
     return source
+  } finally {
+    if (originalUrl) URL.revokeObjectURL(originalUrl)
   }
 }

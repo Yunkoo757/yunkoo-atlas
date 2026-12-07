@@ -86,6 +86,10 @@ export async function testTimingCheckpointIsBoundToInvestigationLibraryAndActual
     await read(open(),'cancelled',false)
     await read(open(),'cancelled')
     assert.equal(calls,6)
+    const source=(bytes:number[])=>open().read('lossless',new Blob([new Uint8Array(bytes)]),async()=>({floor:++calls}),()=>true)
+    assert.equal((await source([1,2])).floor,7)
+    assert.equal((await source([1,2])).floor,7)
+    assert.equal((await source([1,3])).floor,8)
   } finally {
     if(before) Object.defineProperty(globalThis,'localStorage',before)
     else Reflect.deleteProperty(globalThis,'localStorage')

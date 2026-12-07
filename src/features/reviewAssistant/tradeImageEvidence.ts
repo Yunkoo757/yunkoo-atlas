@@ -20,11 +20,10 @@ export function extractTradeAssetIds(noteHtml: string | null | undefined): strin
   return ids
 }
 
-async function compressImageBytesToDataUrl(bytes: Uint8Array, mime: string): Promise<string | null> {
+type VisionAsset = {id:string; dataUrl:string; original?:Blob}
+
+async function compressImage(blob: Blob): Promise<string | null> {
   if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return null
-  const copy = new Uint8Array(bytes.byteLength)
-  copy.set(bytes)
-  const blob = new Blob([copy], { type: mime || 'image/png' })
   const objectUrl = URL.createObjectURL(blob)
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -57,17 +56,18 @@ export async function loadTradeVisionImages(noteHtml: string | null | undefined,
   return images.map(image => image.dataUrl)
 }
 
-export async function loadTradeVisionAssets(ids: readonly string[], isCurrent = () => true): Promise<Array<{ id: string; dataUrl: string }>> {
+export async function loadTradeVisionAssets(ids: readonly string[], isCurrent = () => true, keepOriginal = false): Promise<VisionAsset[]> {
   const bridge = getJournalBridge()
   if (!bridge?.getAssetBytes) return []
-  const results: Array<{ id: string; dataUrl: string }> = []
+  const results: VisionAsset[] = []
   for (const id of ids) {
     if (!isCurrent()) break
     try {
       const asset = await bridge.getAssetBytes(id)
       if (!asset?.bytes?.byteLength) continue
-      const dataUrl = await compressImageBytesToDataUrl(asset.bytes, asset.mime)
-      if (dataUrl && dataUrl.length <= 2_200_000) results.push({ id, dataUrl })
+      const original = new Blob([new Uint8Array(asset.bytes)], {type: asset.mime || 'image/png'})
+      const dataUrl = await compressImage(original)
+      if (dataUrl && dataUrl.length <= 2_200_000) results.push(keepOriginal ? {id,dataUrl,original} : {id,dataUrl})
     } catch {
       // 单张读取失败跳过，不阻断整体复盘
     }
