@@ -1,6 +1,6 @@
 import type { Trade } from '@/data/trades'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
-import { chartOrderInstants, documentedSubmissionInstants, entryTimingRule, judgeRuleTiming, timingFillTime, type TimingReading } from './entryTiming'
+import { chartOrderInstants, documentedSubmissionInstants, entryTimingRule, timingPriceObservation, judgeRuleTiming, timingFillTime, type TimingReading } from './entryTiming'
 import { historicalRuleResolver, indexSystemRules, type SystemRuleVersion } from './systemRules'
 
 /** Only labelled broker order IDs are comparable. Execution IDs and Atlas record references have different namespaces. */
@@ -45,6 +45,7 @@ function coveredByReceipt(row: TimingReading, other: TimingReading, ticket: stri
   if (row.orderId != null && row.orderId !== ticket) return false
   // A visible fragment can rule a receipt out; it never establishes the identity.
   if (typeof row.orderFragment === 'string' && !ticket.includes(row.orderFragment)) return false
+  if (row.floorFragment != null && Math.trunc(Number(other.floor))!==row.floorFragment) return false
   if (row.orderId && row.floor != null) return false
   if (row.start != null && row.start !== other.start || row.startDate != null && row.startDate !== other.startDate ||
       row.floor != null && Number(row.floor) !== Number(other.floor)) return false
@@ -71,7 +72,8 @@ export function timingOrderReview(versions: SystemRuleVersion[], trades: readonl
     const linked=unique && evidence.length>0 && observed.every(id=>id===ids[0]) &&
       evidence.every(row=>row.symbol===trade.symbol)
     const needsLink=competing || ids.length>0 || observed.some(Boolean) || at.some(utc=>utc.slice(0,10)!==openedDay)
-    const uncertainDate=at.length>1 || (!at.length && evidence.some(row=>row.submissionDatePending))
+    const chartOnly=!at.length && evidence.length>0 && evidence.every(row=>!row.submitted)
+    const uncertainDate=(chartOnly && versions.length>1) || at.length>1 || (!at.length && evidence.some(row=>row.submissionDatePending))
     const asOf=uncertainDate ? '' : at[0] ?? trade.openedAt
     const resolved=uncertainDate
       ? {version:undefined,reason:'无法确定当时适用的手册。请补同一订单的提交日期、时间、时区及挂单时的原图，截图日期与挂单日期需分别可读。'}
@@ -84,6 +86,7 @@ export function timingOrderReview(versions: SystemRuleVersion[], trades: readonl
     if(fill && at.some(utc=>Date.parse(utc)>Date.parse(fill))) missing.push('图示挂单晚于登记成交，请核对订单回执的提交、成交时间与时区。')
     if(at.length>1) missing.push('图中出现多个挂单时刻。')
     if(!version) missing.push(reason)
+    if(chartOnly) missing.push('请提供挂单时标明'+(trade.side==='short'?'Demand 下沿':'Supply 上沿')+'的原图，并用数据窗口显示观察起点到挂单时刻的连续收盘时间和价格。')
     else if(!rule) missing.push('请补交易当时适用的导航、执行分支及触发周期条文。')
     if(rule && (!complete || !readings.length)) missing.push('请补挂单当时可读取的原图，显示品种、日期时区、挂单时刻、边界价格和观察区间的连续收盘。')
     if(rule && readings.length){
@@ -91,6 +94,8 @@ export function timingOrderReview(versions: SystemRuleVersion[], trades: readonl
       if(verdict.title==='证据不足')missing.push(verdict.text)
       if(!missing.length)return {version,rule,reason,asOf,ownershipKey:key,omitted,verdict}
     }
+    const visible=[...new Set(evidence.map(row=>timingPriceObservation(row,trade.side,trade.symbol,unique?ids[0]:undefined)).filter(Boolean))]
+    if(visible.length) missing.push('原图可读：'+visible.join('、')+'。')
     return {version,rule,reason,asOf,ownershipKey:key,omitted,verdict:{title:'证据不足',text:[...new Set(missing)].join(' ')}}
   }
   return Object.assign(assess, {

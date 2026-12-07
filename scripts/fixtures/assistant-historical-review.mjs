@@ -66,8 +66,8 @@ async function seed(page, library) {
 }
 
 // Hold the second record before any network dispatch. Every billable request is completed and metered.
-export async function meter(app, interrupt, fixture) {
-  await app.evaluate(({ipcMain},{interrupt,fixture,trackImages})=>{
+export async function meter(app, interrupt, fixture, replayDigest) {
+  await app.evaluate(({ipcMain},{interrupt,fixture,trackImages,replayDigest,tracePrices})=>{
     const channel='review-assistant:agent-step'
     const handle=ipcMain._invokeHandlers.get(channel)
     if (!handle) throw Error('缺少助手 IPC')
@@ -77,18 +77,31 @@ export async function meter(app, interrupt, fixture) {
       if(interrupt && state.calls.length>=1) {state.pending=true;await new Promise(()=>{})}
       const uri=step.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).find(part=>part.type==='image_url')?.image_url?.url
       const photoDigest = trackImages && uri ? process.getBuiltinModule('node:crypto').createHash('sha256').update(uri).digest('hex') : undefined
+      const text=step.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).find(part=>part.type==='text')?.text ?? ''
+      if(replayDigest && photoDigest===replayDigest && text.startsWith('JSON: orderId')){
+        // v1.5.18 persisted transcription of the original failed read, paired by SHA-256.
+        const reading={symbol:'BTCUSDT',frame:'60M',orderId:'AT-752444',date:'2024-10-12',zone:'UTC',
+          captured:'04:01:30',submitted:'04:01:30',submittedDate:null,start:'01:00:00',startDate:'2024-10-12',floorClear:false,floor:null,
+          bars:[['01:00:00',62840],['02:00:00',62733.67],['03:00:00',62554.97],['04:00:00',62568]].map(([time,close])=>({date:'2024-10-12',time,close}))}
+        state.calls.push({fixture:true,replayed:true,photoDigest})
+        return {ok:true,value:{content:JSON.stringify(reading),toolCalls:[],finishReason:'stop'}}
+      }
       if (fixture) {
         if (!fixture[uri]) throw Error('受控端点只接受已登记的隔离原图')
         state.calls.push({fixture:true,photoDigest})
         const chart=fixture[uri], hasPrice=typeof chart.floor==='number'
-        return {ok:true,value:{content:JSON.stringify({...chart,snapshotDate:chart.date,rightEdge:hasPrice?'unobstructed':'covered',printedPrice:hasPrice?String(chart.floor):null,ticketClear:typeof fixture[uri].orderId==='string',floorClear:typeof fixture[uri].floor==='number'}),toolCalls:[],finishReason:'stop'}}
+        const transcription={...chart,snapshotDate:chart.date,rightEdge:hasPrice?'unobstructed':'covered',
+          visibility:hasPrice?'clear':'covered',printedPrice:hasPrice?String(chart.floor):null,
+          ticketClear:typeof chart.orderId==='string',floorClear:hasPrice}
+        return {ok:true,value:{content:JSON.stringify(transcription),toolCalls:[],finishReason:'stop'}}
       }
       const start=Date.now(), reply=await handle(event,step)
       if(!reply.ok || !reply.value?.usage) throw Error('未收到模型用量')
-      state.calls.push({photoDigest,at:new Date(start).toISOString(),ms:Date.now()-start,...reply.value.usage})
+      const diagnostics=tracePrices && uri ? {instruction:text.slice(0,45),answer:reply.value.content}:{}
+      state.calls.push({photoDigest,...diagnostics,at:new Date(start).toISOString(),ms:Date.now()-start,...reply.value.usage})
       return reply
     })
-  },{interrupt,fixture,trackImages:process.env.ATLAS_QA_MARKET==='1'})
+  },{interrupt,fixture,trackImages:process.env.ATLAS_QA_MARKET==='1',replayDigest,tracePrices:process.env.ATLAS_QA_BROKER_TRACE==='1' && Boolean(process.env.ATLAS_QA_BROKER)})
 }
 
 export async function verifyHistoricalReview({session,launch,go,ask,area,inspect,capture,library,output}) {

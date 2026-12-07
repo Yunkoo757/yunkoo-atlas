@@ -64,6 +64,7 @@ jobs:
           ATLAS_QA_HISTORICAL_FIXTURE: '1'
           ATLAS_QA_HISTORICAL: '1'
           ATLAS_QA_MARKET: '1'
+          ATLAS_QA_REPLAY_8708: '1'
           ATLAS_QA_MARKET_RESTART: '1'
           ATLAS_QA_PARTIAL: '1'
           ATLAS_QA_REQUIRE_DIRECT: '1'

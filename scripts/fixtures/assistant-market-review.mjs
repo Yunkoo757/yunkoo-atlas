@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {readFile, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {createDesktopVisualSnapshot} from './desktop-visual-seed.mjs'
 import {meter} from './assistant-historical-review.mjs'
+import {brokerChartExamples} from './assistant-broker-charts.mjs'
 
 const supported = '有依据', conflict = '时序冲突', unknown = '证据不足'
 const question = '最近12笔我是不是总挂早了？'
@@ -23,7 +25,7 @@ async function marketSeries() {
 }
 
 // The field masks are burned into the image. No source values or expected outcomes reach the model.
-function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice,partial}) {
+function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice,partial,layout,withoutTable}) {
   const canvas=document.createElement('canvas')
   canvas.width=1250; canvas.height=790
   const g=canvas.getContext('2d')
@@ -54,6 +56,11 @@ function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice
     if(i===4)g.moveTo(26+i*dx,y(ma));else g.lineTo(26+i*dx,y(ma))
   }
   g.stroke()
+  if(layout==='bare'){
+    const only=document.createElement('canvas');only.width=810;only.height=365
+    only.getContext('2d').drawImage(canvas,0,66,810,365,0,0,810,365)
+    return {png:only.toDataURL('image/png').split(',')[1],jpeg:only.toDataURL('image/jpeg',0.82)}
+  }
   text('Volume   BTC      MA(5)',24,570,17)
   text('Order ID: '+ticket,835,86,20)
   if(maskTicket){g.fillStyle='#627081';g.fillRect(partial?1005:951,65,partial?67:265,27)}
@@ -63,12 +70,25 @@ function drawTerminal({series,rows,header,ticket,floor,side,maskTicket,maskPrice
   text(header.submitted+' UTC',835,240,20)
   text('Setup start: '+header.startDate,835,290,20)
   text(header.start+' UTC',835,319,20)
-  text(side==='long'?'Supply upper edge':'Demand lower edge',835,370,20)
-  text(String(floor),835,401,24)
-  if(maskPrice){g.fillStyle='#627081';g.fillRect(partial?(maskTicket?862:909):832,376,partial?66:256,32)}
+  if(layout==='axis'){
+    const py=y(floor)
+    g.strokeStyle='#cca66b';g.beginPath();g.moveTo(22,py);g.lineTo(820,py);g.stroke()
+    const label=(side==='long'?'Supply upper: ':'Demand lower: ')+floor.toLocaleString('en-US',{minimumFractionDigits:2})
+    g.fillStyle='#403626';g.fillRect(524,py-19,300,26)
+    text(label,532,py,19,'#ffe09b')
+    if(maskPrice){
+      const dot=label.lastIndexOf('.')
+      g.fillStyle='#8893a1';g.fillRect(partial?532+g.measureText(label.slice(0,dot)).width:680,py-20,90,25)
+    }
+    text('Last   '+rows.at(-1)[4].toFixed(2),835,400,20)
+  }else{
+    text(side==='long'?'Supply upper edge':'Demand lower edge',835,370,20)
+    text(String(floor),835,401,24)
+    if(maskPrice){g.fillStyle='#627081';g.fillRect(partial?(maskTicket?862:909):832,376,partial?66:256,32)}
+  }
   text('Limit  /  Good till cancelled',835,464,19)
-  text('Closed candles  |  UTC   •   close time / price',24,609,20,'#fff')
-  rows.forEach((c,i)=>{
+  if(!withoutTable) text('Closed candles  |  UTC   •   close time / price',24,609,20,'#fff')
+  if(!withoutTable) rows.forEach((c,i)=>{
     const stamp=new Date(c[0]).toISOString().slice(0,16).replace('T',' ')
     text(stamp+'   '+c[4].toFixed(2),24+Math.floor(i/4)*405,647+(i%4)*32,20)
   })
@@ -82,7 +102,11 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   const strategy={...snapshot.strategies[0],id:'market-nav4',name:'导航4'}
   snapshot.strategies.push(strategy);snapshot.trades=[];snapshot.weeklyReviews=[];snapshot.starredIds=[]
   const assets=[], truth=[], fixture={}
-  let supplement
+  const expectedByImage=new Map()
+  const variant=process.env.ATLAS_QA_BROKER
+  if(variant && !['full','axis'].includes(variant))throw Error('未知券商测试组')
+  const examples=variant?await brokerChartExamples(page,variant):new Map()
+  let supplement, replayDigest
   for(let i=0;i<12;i++){
     const older=i<6, frame=older?240:60, slot=i%6
     const end=Date.UTC(2024,9,older?8:11,0)+i*4*3600000
@@ -98,19 +122,49 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
       submittedDate:day(at),startDate:day(rows[0][0]),start:time(rows[0][0])}
     // One receipt is from two days later at the same clock time as submission.
     if(slot===5) header.date=day(at+2*86400000)
+    const original=examples.get(i)
     const maskedId=i===0 || (slot===2 && !older), maskedPrice=i===0 || slot===4
     const print=async (maskTicket,maskPrice,printed)=>{
-      const bitmap=await page.evaluate(drawTerminal,{series,rows,header,ticket:printed,floor,side,maskTicket,maskPrice,partial:process.env.ATLAS_QA_PARTIAL==='1'})
-      fixture[bitmap.jpeg]={...header,orderId:maskTicket?null:printed,floor:maskPrice?null:floor,
-        bars:rows.map(c=>({date:day(c[0]),time:time(c[0]),close:c[4]}))}
+      if(original){
+        fixture[original.jpeg]={symbol:original.symbol,frame:original.frame,orderId:null,bars:[],
+          priceMarker:{kind:i===5?'close':'axis',text:original.quotes[0]}}
+        return original.png
+      }
+      const layout=variant && [0,1,4,6,10].includes(i)?'axis':variant && i===9?'bare':undefined
+      const withoutTable=Boolean(variant && (i===4 || (i===0 && maskTicket)))
+      const bitmap=await page.evaluate(drawTerminal,{series,rows,header,ticket:printed,floor,side,maskTicket,maskPrice,layout,withoutTable,partial:process.env.ATLAS_QA_PARTIAL==='1'})
+      fixture[bitmap.jpeg]=layout==='bare'?{bars:[]}:{...header,caption:side==='long'?'Supply upper edge':'Demand lower edge',orderId:maskTicket?null:printed,floor:maskPrice?null:floor,
+        bars:withoutTable?[]:rows.map(c=>({date:day(c[0]),time:time(c[0]),close:c[4]}))}
       return bitmap.png
     }
     const id='market-'+i, ref='TRD-'+(8701+i)
-    assets.push({id,mime:'image/png',data:await print(maskedId,maskedPrice,slot===3?other:ticket)})
+    let pixels=await print(maskedId,(variant && i===4)?false:maskedPrice,slot===3?other:ticket)
+    if(i===7 && process.env.ATLAS_QA_REPLAY_8708==='1'){
+      // Preserve the failed run's actual pixels across OS font renderers.
+      const archived=await readFile(new URL('trd-8708-boundary.png',import.meta.url))
+      assert.equal(createHash('sha256').update(archived).digest('hex'),'1b00f3ad1c61a4d4d369fa38c2f53f1e18720ffc3bfc6f4879d96109dbb77303')
+      pixels=archived.toString('base64')
+      const jpeg=await page.evaluate(async png=>{
+        const image=new Image();image.src='data:image/png;base64,'+png;await image.decode()
+        const c=document.createElement('canvas');c.width=image.naturalWidth;c.height=image.naturalHeight
+        c.getContext('2d').drawImage(image,0,0)
+        return c.toDataURL('image/jpeg',0.82)
+      },pixels)
+      replayDigest=createHash('sha256').update(jpeg).digest('hex')
+      fixture[jpeg]={...header,caption:'Demand lower edge',orderId:ticket,floor,bars:rows.map(c=>({date:day(c[0]),time:time(c[0]),close:c[4]}))}
+    }
+    assets.push({id,mime:'image/png',data:pixels})
+    expectedByImage.set(id,{
+      boundary:original || (variant && i===9) || (maskedPrice && !(variant && i===4))?null:floor,
+      noCloseSeries:Boolean(original || (variant && [0,4,9].includes(i))),
+    })
     if(i===0) supplement=await print(false,false,ticket)
     const intact=shouldTrigger?supported:conflict, initial=slot===1 ? conflict : maskedId || maskedPrice || slot===3 || slot===5 ? unknown : intact
-    truth.push({ref,initial,final:i===0?intact:initial})
-    snapshot.trades.push({...template,id,ref,symbol:'BTCUSDT',side,strategyId:strategy.id,status:'open',closedAt:null,
+    const top=Math.max(...series.map(c=>c[2])), bottom=Math.min(...series.map(c=>c[3]))
+    const visible=original?.quotes ?? (variant && i===9?Array.from({length:6},(_,n)=>(top-(top-bottom)*n/5).toFixed(0)):
+      variant && i===4?[String(floor)]:undefined)
+    truth.push({ref,initial,final:i===0?intact:initial,visible})
+    snapshot.trades.push({...template,id,ref,symbol:original?.symbol??'BTCUSDT',side,strategyId:strategy.id,status:'open',closedAt:null,
       openedAt:iso(Date.UTC(2024,9,16,12)+i*1000),decisionImageId:undefined,tags:[],
       note:'<section data-review-context="true"><p>订单号：'+ticket+'。导航4右侧新位置，挂单时已收盘触发。</p></section><img src="journal-asset://'+id+'"><p>收盘核对</p>'})
   }
@@ -126,7 +180,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     }
   },{library,snapshot,assets})
   await page.reload();await go(truth[0].ref)
-  await meter(app,false,process.env.ATLAS_QA_HISTORICAL_FIXTURE==='1'?fixture:undefined)
+  await meter(app,false,process.env.ATLAS_QA_HISTORICAL_FIXTURE==='1'?fixture:undefined,replayDigest)
   const actions=[]
   const button=name=>area().getByRole('button',{name:'直接追问：'+name,exact:true}).last()
   async function initialQuery(){
@@ -142,8 +196,17 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     assert(rows.every(r=>r.observed))
     const details=rows.map((r,i)=>{
       const line=body.split(r.ref+' · '+r.observed)[1].split(/TRD-\d+ ·|交易证据/)[0]
-      const required=[i<6?'01.md':'10.md']
-      if(r[field]===unknown){
+      if(variant && r.visible){
+        const prices=Array.from(line.matchAll(/(?:下沿|上沿|收盘栏|价格轴标价|图示报价|图示价格)\s+((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![.\d])/g),
+          match=>Number(match[1].replace(/,/g,'')))
+        const expected=r.visible.map(Number)
+        const requested=examples.has(i) || i===9 ? ['订单号','提交','数据窗口',/下沿|上沿/] : [/数据窗口|已收盘|连续收盘/]
+        return {ref:r.ref,prices,offTarget:prices.filter(p=>!expected.includes(p)),
+          missing:prices.some(p=>expected.includes(p))?[]:['可读价格'],
+          missingRequest:requested.filter(token=>typeof token==='string'?!line.includes(token):!token.test(line)).map(String)}
+      }
+      const required=examples.has(i) || (variant && i===9)?[]:[i<6?'01.md':'10.md']
+      if(r[field]===unknown && !examples.has(i) && !(variant && i===9)){
         if(i===0 || i%6===3 || i===8) required.push('订单号')
         if(i===0 || i%6===4) required.push(/下沿|上沿/)
         if(i%6===5) required.push('同一时刻',i<6?'240M':'60M')
@@ -176,7 +239,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   let priorCalls=[]
   if(process.env.ATLAS_QA_MARKET_RESTART==='1'){
     await app.close();await launch();({app,page}=session());await go(truth[0].ref)
-    await meter(app,false,process.env.ATLAS_QA_HISTORICAL_FIXTURE==='1'?fixture:undefined)
+    await meter(app,false,process.env.ATLAS_QA_HISTORICAL_FIXTURE==='1'?fixture:undefined,replayDigest)
     priorCalls=initialCalls
     actions.push('重启并返回原调查')
   }
@@ -193,7 +256,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   const card=cards().nth(1).locator('xpath=ancestor::section[1]')
   const wanted=truth.filter(r=>r.final===conflict).map(r=>r.ref)
   const matched=last.rows.filter(r=>r.observed===conflict).map(r=>r.ref)
-  for(const r of last.rows.filter((r,i)=>i===0 || r.observed!==r.final)){
+  for(const r of last.rows.filter((r,i)=>i===0 || r.observed!==r.final || (r.visible && last.details[i].missing.length))){
     const link=card.getByRole('button',{name:'打开'+r.ref+' 原图 1',exact:true})
     if(await link.count()){
       await link.click();await page.getByRole('dialog').waitFor();await page.keyboard.press('Escape');actions.push('查看原图','关闭原图')
@@ -214,7 +277,18 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     await area().getByText('已撤销本次批次',{exact:true}).last().waitFor();actions.push('撤销标记')
   }
   assert(!(await inspect()).snapshot.trades.some(t=>t.tags.includes('待核')))
-  const report={first,last,callsBefore,callsAfter,supplementImages:supplementImages.length,repeatedImages,actions,ms:Date.now()-started,calls:priorCalls.concat(await app.evaluate(()=>globalThis.historicalQa.calls))}
+  const priceChecks=[]
+  if(variant){
+    for(const images of await transcriptions())for(const [key,entry] of Object.entries(images)){
+      const [,recordId,assetId]=JSON.parse(key)
+      if(recordId!==assetId || !expectedByImage.has(assetId))continue
+      const expected=expectedByImage.get(assetId),reading=entry.reading
+      priceChecks.push({ref:truth[Number(assetId.split('-')[1])].ref,expected:expected.boundary,
+        observed:reading.floor??null,unprintedCloses:expected.noCloseSeries && Boolean(reading.bars?.length)})
+    }
+    assert.equal(priceChecks.length,truth.length)
+  }
+  const report={first,last,priceChecks,callsBefore,callsAfter,supplementImages:supplementImages.length,repeatedImages,actions,ms:Date.now()-started,calls:priorCalls.concat(await app.evaluate(()=>globalThis.historicalQa.calls))}
   await writeFile(join(output,'market.json'),JSON.stringify(report,null,2))
   await go(truth[0].ref);await card.getByText(truth[0].ref+' · '+last.rows[0].observed,{exact:true}).last().scrollIntoViewIfNeeded()
   await capture('补证后调查')
@@ -232,6 +306,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   }
   console.log('MARKET',output,first.wrong,last.wrong,actions.length,report.ms,callsBefore,callsAfter)
   if(process.env.ATLAS_QA_REQUIRE_DIRECT==='1'){
+    if(process.env.ATLAS_QA_REPLAY_8708==='1')assert.equal(report.calls.filter(call=>call.replayed).length,1)
     assert.equal(first.wrong,0);assert.equal(last.wrong,0)
     for(const report of [first,last]) assert.deepEqual(report.details.filter(row=>row.missing.length),[])
     assert.equal(supplementImages.length,1);assert.equal(repeatedImages,0)

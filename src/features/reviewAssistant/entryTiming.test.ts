@@ -169,3 +169,58 @@ export async function testClippedDecimalAndGenuinelyRoundLevelAreDistinguished()
     assert.equal(row.floor,expected)
   }
 }
+
+export async function testRecoveryRequiresTwoMatchingCompleteNamedPricesOnOwnReceipt() {
+  const {readTimingImages}=await import('./entryTiming')
+  const chart={frame:'1H',orderId:'AT-752444',submitted:'04:01:30',captured:'04:01:30',start:'01:00',
+    floorClear:false,floor:null,bars:[['01:00',62840],['03:00',62554.97]]}
+  const correct={caption:'Demand lower edge',visibility:'clear',printedPrice:'62,544.97'}
+  for(const [ticket,answers,expected] of [
+    ['AT-752444',[correct,correct],62544.97],
+    ['AT-752444',[{...correct,visibility:'covered'}],null],
+    ['AT-752444',[{...correct,printedPrice:'62544'}],null],
+    ['AT-752444',[{...correct,caption:'Last'}],null],
+    ['AT-752444',[correct,{...correct,printedPrice:'62544.79'}],null],
+    ['AT-000001',[],null],
+  ] as const){
+    const replies=[chart,...answers]
+    const [row]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async step=>{
+      assert(!JSON.stringify(step.messages).includes('62544.97'))
+      assert(replies.length)
+      return {content:JSON.stringify(replies.shift())}
+    },'short',undefined,[60],ticket)
+    assert.equal(replies.length,0)
+    assert.equal(row.floor,expected)
+  }
+}
+
+export async function testAxisMarkerCannotProveBoundaryOrCandleSeries() {
+  const {readTimingImages,timingPriceObservation}=await import('./entryTiming')
+  const correct={kind:'axis',text:'470.80'}
+  const chart={frame:'5M',submitted:null,start:null,floor:470.8,floorClear:true,priceMarker:correct,barsSource:'plot',bars:[['03:00',470.8]]}
+  for(const [answers,expected] of [[[correct],'价格轴标价 470.80'],[[{...correct,text:'471'},{}],undefined]] as const){
+    const replies:unknown[]=[chart,...answers]
+    const [row]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async()=>{
+      assert(replies.length)
+      return {content:JSON.stringify(replies.shift())}
+    },'short',undefined,[60],'AT-1')
+    assert.equal(timingPriceObservation(row,'short','QQQ'),expected)
+    assert.deepEqual(row.bars,[])
+    assert.equal(row.floor,null)
+    assert.equal(replies.length,0)
+  }
+}
+
+export async function testDataWindowClockAndPriceDoNotIdentifyAnOrder() {
+  const {readTimingImages,timingPriceObservation}=await import('./entryTiming')
+  const chart={frame:'30M',date:'2015-05-29',submitted:'14:30',priceMarker:{kind:'close',text:'1.09795'},bars:[]}
+  const replies:unknown[]=[chart,{kind:'axis',text:'1.09795'}]
+  const [row]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async()=>{
+    assert(replies.length)
+    return {content:JSON.stringify(replies.shift())}
+  },'short',undefined,[60],'AT-1')
+  assert.equal(row.submitted,null)
+  assert.equal(timingPriceObservation(row,'short','EURUSD'),'图示价格 1.09795')
+  assert.equal(row.floor,null)
+  assert.equal(replies.length,0)
+}
