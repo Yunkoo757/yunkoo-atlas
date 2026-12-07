@@ -1,5 +1,5 @@
 import type { Trade } from '@/data/trades'
-import { timingOrderReview } from './orderTimingReview'
+import { recordedOrderIds, timingOrderReview } from './orderTimingReview'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import type { AgentStepRequest } from './agentContracts'
 import type { AssistantContext } from './conversationEvidence'
@@ -89,10 +89,12 @@ export async function investigateTiming(selection: CohortSelection, versions: Sy
       const navigation = /导航\s*([1-5])(?!\d)/.exec(strategyName(row.strategyId) ?? '')
       const frames = navigation ? review.framesFor(trade,Number(navigation[1])) : []
       const images = frames.length ? await loadTradeVisionAssets(row.assetIds,isCurrent) : []
+      const tickets = recordedOrderIds(trade)
+      const ticket = tickets.length === 1 ? tickets[0] : undefined
       const readings = await readTimingImages(images,isCurrent,id,selection.model,call,row.side,checkpoint && ((i,transcribe)=>{
-        const key=JSON.stringify(['dated-closes-v4',row.id,images[i].id,row.symbol,row.side,selection.model,frames])
+        const key=JSON.stringify(['dated-closes-v5',row.id,images[i].id,row.symbol,row.side,selection.model,frames,ticket])
         return checkpoint.read(key,images[i].dataUrl,transcribe,isCurrent)
-      }),frames)
+      }),frames,ticket)
       const result=review(trade,Number(navigation?.[1]),readings,images.length===row.assetIds.length)
       const {version,rule,verdict}=result
       if(version){

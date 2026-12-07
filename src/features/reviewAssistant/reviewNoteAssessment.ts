@@ -1,5 +1,5 @@
 import { entryTimingRule, readTimingImages } from './entryTiming'
-import {timingOrderReview} from './orderTimingReview'
+import {recordedOrderIds,timingOrderReview} from './orderTimingReview'
 import type { Trade } from '@/data/trades'
 import { reviewNoteContent } from '@/lib/reviewCompletion'
 import { stripNoteToPlainText } from '@/lib/tradeDuplicates'
@@ -35,7 +35,8 @@ export async function assessReviewNote(request: SystemReviewRequest, version: Sy
       '需要查看本笔的挂单时刻与当时已收盘的 '+(timing?timing.frames.map(n=>n+'M').join('、'):'规则对应周期')+' 图。允许后将发送本笔原图，在本地按所引规则核对。', { ...sources, confirmImages:true }, SYSTEM_IMAGE_CONSENT)
     if (!request.supportsVision || !ids.length) return systemReviewAnswer('证据不足',ids.length ? '请连接看图模型核对本笔的挂单与触发时刻。' : '缺少本笔的当时原图，无法核实挂单与触发的先后。',sources)
     const review = timingOrderReview(versions,trades)
-    const readings = await readTimingImages(images,isCurrent,id,request.model,call,trade.side,undefined,review.framesFor(trade,Number(nav)))
+    const tickets = recordedOrderIds(trade)
+    const readings = await readTimingImages(images,isCurrent,id,request.model,call,trade.side,undefined,review.framesFor(trade,Number(nav)),tickets.length===1?tickets[0]:undefined)
     const checked = review(trade,Number(nav),readings,images.length===timingAssetIds(trade).length)
     if (ids.length < timingAssetIds(trade).length) checked.verdict.text += ' 单笔入口只读取前四张，请在整组时序调查中核对全部原图。'
     return systemReviewAnswer(checked.verdict.title,(checked.version ? checked.reason.replace(/。$/,'')+'。' : '')+checked.verdict.text,

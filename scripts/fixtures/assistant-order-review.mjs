@@ -63,6 +63,8 @@ export async function verifyOrderReview({session,go,ask,area,inspect,capture,lib
   const start=Date.now();await ask('最近24笔我是不是总挂早了？');await area().getByRole('button',{name:'直接追问：允许核对这组原图'}).last().click()
   const card=area().getByRole('heading',{name:'挂单时序调查'}).last().locator('xpath=ancestor::section[1]')
   await card.waitFor({timeout:360000})
+  const readings=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('atlas.reviewAssistant.timing.v1.')).map(k=>JSON.parse(localStorage.getItem(k)).images))
+  await writeFile(join(output,'first-readings.json'),JSON.stringify(readings))
   const text=(await card.innerText()).replace(/\s+/g,' ')
   const rows=expected.map(row=>({...row,observed:statuses.find(s=>text.includes(row.ref+' · '+s))}))
   assert(rows.every(row=>row.observed))

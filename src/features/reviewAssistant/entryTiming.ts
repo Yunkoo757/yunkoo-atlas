@@ -194,7 +194,7 @@ function normalizeClock(record: Record<string,unknown>, field: string, dateField
 export function normalizeTimingReading(value: Record<string,unknown>): TimingReading {
   const minutes = frameMinutes(value.frame)
   if (minutes) value.frame = minutes+'M'
-  if (value.orderId != null && value.ticketClear !== true) {
+  if (value.orderId != null && value.ticketClear === false) {
     value.orderFragment = value.orderId
     value.orderId = null
   }
@@ -235,10 +235,10 @@ function singleMissingDatedClose(row: TimingReading) {
 
 export async function readTimingImages(images: readonly { dataUrl: string }[], isCurrent: () => boolean, id:string, expectedEndpoint:AgentStepRequest['expectedEndpoint'],
   call:(step:AgentStepRequest)=>Promise<{content:string}>, side: 'long' | 'short' = 'short',
-  reuse?: (index: number, transcribe: () => Promise<TimingReading>) => Promise<TimingReading>, frames?: readonly number[]): Promise<TimingReading[]> {
+  reuse?: (index: number, transcribe: () => Promise<TimingReading>) => Promise<TimingReading>, frames?: readonly number[], expectedTicket?: string): Promise<TimingReading[]> {
   const multiDayHint = frames?.some(frame=>frame >= 60)
     ? ' Read every printed data-window row across all columns, including the last completed close before submission. Use the printed close timestamp, not the candle open. For dates spanning midnight include the calendar date on every row.' : ''
-  const prompt = 'JSON: ticketClear (all broker ticket characters visible?), orderId (exact string or null if partial), symbol, frame (e.g. 5M), date (snapshot YYYY-MM-DD), zone (e.g. UTC), captured (snapshot HH:MM:SS), submitted (submission HH:MM:SS), submittedDate if visibly different.'+
+  const prompt = 'JSON: orderId (full printed broker ticket string, null if covered or partial), symbol, frame (e.g. 5M), date (snapshot YYYY-MM-DD), zone (e.g. UTC), captured (snapshot HH:MM:SS), submitted (submission HH:MM:SS), submittedDate if visibly different.'+
         (frames?.length ? ' Stop here for frames outside '+frames.map(n=>n+'M').join('/')+'.' : '')+
         ' Otherwise add start (setup time), startDate (printed setup date), floorClear (true only if the entire boundary number including decimals is visible; false if an overlay covers any digit), floor ('+(side==='long'?'Supply upper edge':'Demand lower edge')+'; null if not fully visible, never a numeric fragment), bars as [time,close] or [YYYY-MM-DD,time,close] for multi-day setups. Only printed completed closes in setup window. Null if illegible; never infer prices from axes.'+multiDayHint
   async function requestFields(image: string, text: string): Promise<Record<string,unknown>> {
@@ -262,9 +262,18 @@ export async function readTimingImages(images: readonly { dataUrl: string }[], i
       if (value.startDate == null) value.startDate = setup.startDate
       else if (setup.startDate != null && value.startDate !== setup.startDate) value.start = null
     }
-    if (isCurrent() && value.ticketClear === false && typeof value.orderId === 'string' && value.orderId.trim()) {
-      const ticket = await requestFields(image,'Inspect the broker order ticket on this image alone. Return {ticketClear,orderId}. True only if all characters are legible. Return null for a cropped or covered number.')
-      if (ticket.ticketClear === true && ticket.orderId === value.orderId) value.ticketClear = true
+    const fragment = typeof value.orderId === 'string' ? value.orderId.trim() : ''
+    const shorter = expectedTicket && fragment && fragment.length < expectedTicket.length &&
+      (expectedTicket.startsWith(fragment) || expectedTicket.endsWith(fragment))
+    if (isCurrent() && fragment && (shorter || value.ticketClear === false)) {
+      // The expected ID is never sent. A matching prefix cannot establish ownership.
+      const ticket = await requestFields(image,'Inspect only the Order ID field, including the area immediately after the last visible character. Return visibility ("full" or "partial") and orderId (exact full string or null). An overlay abutting a prefix makes the field partial.')
+      if (ticket.visibility === 'partial' && ticket.orderId == null) value.ticketClear = false
+      else if (ticket.visibility === 'full' && typeof ticket.orderId === 'string' &&
+          (ticket.orderId === fragment || (shorter && (ticket.orderId.startsWith(fragment) || ticket.orderId.endsWith(fragment))))) {
+        value.orderId = ticket.orderId
+        value.ticketClear = true
+      }
     }
     const row = normalizeTimingReading(value)
     const missing = singleMissingDatedClose(row)

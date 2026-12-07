@@ -126,3 +126,16 @@ export async function testMalformedChartResponseGetsOneIndependentRetry() {
   assert.equal(row.orderId,'0019')
   assert.equal(row.frame,'60M')
 }
+
+export async function testAVisibleTicketPrefixRequiresIndependentVerificationWithoutSendingLedgerId() {
+  const {readTimingImages}=await import('./entryTiming')
+  for (const [visibility,orderId,expected] of [['partial',null,null],['full','AT-7','AT-7'],['full','AT-751093','AT-751093']] as const){
+    let calls=0
+    const [row]=await readTimingImages([{dataUrl:'data:image/png;base64,AA=='}],()=>true,'ticket',undefined,async step=>{
+      assert(!JSON.stringify(step.messages).includes('AT-751093'))
+      return {content:JSON.stringify(++calls===1?{frame:'1H',orderId:'AT-7'}:{visibility,orderId})}
+    },'short',undefined,[60],'AT-751093')
+    assert.equal(calls,2)
+    assert.equal(row.orderId,expected)
+  }
+}
