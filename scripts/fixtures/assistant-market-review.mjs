@@ -140,7 +140,17 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     const body=(await card.innerText()).replace(/\s+/g,' ')
     const rows=truth.map(t=>({...t,observed:[unknown,supported,conflict].find(v=>body.includes(t.ref+' · '+v))}))
     assert(rows.every(r=>r.observed))
-    return {rows,body,wrong:rows.filter(r=>r.observed!==r[field]).length}
+    const details=rows.map((r,i)=>{
+      const line=body.split(r.ref+' · '+r.observed)[1].split(/TRD-\d+ ·|交易证据/)[0]
+      const required=[i<6?'01.md':'10.md']
+      if(r[field]===unknown){
+        if(i===0 || i%6===3 || i===8) required.push('订单号')
+        if(i===0 || i%6===4) required.push(/下沿|上沿/)
+        if(i%6===5) required.push('同一时刻',i<6?'240M':'60M')
+      }
+      return {ref:r.ref,missing:required.filter(token=>typeof token==='string'?!line.includes(token):!token.test(line)).map(String)}
+    })
+    return {rows,body,details,wrong:rows.filter(r=>r.observed!==r[field]).length}
   }
   const started=Date.now()
   await initialQuery()
@@ -222,7 +232,9 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   }
   console.log('MARKET',output,first.wrong,last.wrong,actions.length,report.ms,callsBefore,callsAfter)
   if(process.env.ATLAS_QA_REQUIRE_DIRECT==='1'){
-    assert.equal(first.wrong,0);assert.equal(last.wrong,0);assert.equal(supplementImages.length,1);assert.equal(repeatedImages,0)
+    assert.equal(first.wrong,0);assert.equal(last.wrong,0)
+    for(const report of [first,last]) assert.deepEqual(report.details.filter(row=>row.missing.length),[])
+    assert.equal(supplementImages.length,1);assert.equal(repeatedImages,0)
     const line=first.body.split(truth[0].ref+' · 证据不足')[1].split(/TRD-\d+ ·|交易证据/)[0]
     assert(line.includes('订单号') && /下沿|上沿/.test(line))
   }

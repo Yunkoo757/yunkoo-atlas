@@ -71,15 +71,18 @@ export function timingOrderReview(versions: SystemRuleVersion[], trades: readonl
     const linked=unique && evidence.length>0 && observed.every(id=>id===ids[0]) &&
       evidence.every(row=>row.symbol===trade.symbol)
     const needsLink=competing || ids.length>0 || observed.some(Boolean) || at.some(utc=>utc.slice(0,10)!==openedDay)
-    const asOf=at.length===1 ? at[0] : trade.openedAt
-    const resolved=resolve(asOf)
+    const uncertainDate=at.length>1 || (!at.length && evidence.some(row=>row.submissionDatePending))
+    const asOf=uncertainDate ? '' : at[0] ?? trade.openedAt
+    const resolved=uncertainDate
+      ? {version:undefined,reason:'无法确定当时适用的手册。请补同一订单的提交日期、时间、时区及挂单时的原图，截图日期与挂单日期需分别可读。'}
+      : resolve(asOf)
     const {version}=resolved
     const reason=needsLink && !linked && at.length===1 ? '若此图确属本笔，按图示提交日核对：'+resolved.reason : resolved.reason
     const rule=version && findRule(trade,navigation,version.id)
     const missing:string[]=[]
     if(needsLink && !linked) missing.push('订单归属未核实。请提供本笔的券商订单号（正文可写「订单号：编号」）及显示相同订单号的原图。若编号被遮挡，可将同一时点的完整回执补入正文；不同订单的原图请移回对应记录。')
     if(fill && at.some(utc=>Date.parse(utc)>Date.parse(fill))) missing.push('图示挂单晚于登记成交，请核对订单回执的提交、成交时间与时区。')
-    if(at.length>1) missing.push('图中出现多个挂单时刻，请用同一订单的回执标明提交日期、时间和时区。')
+    if(at.length>1) missing.push('图中出现多个挂单时刻。')
     if(!version) missing.push(reason)
     else if(!rule) missing.push('请补交易当时适用的导航、执行分支及触发周期条文。')
     if(rule && (!complete || !readings.length)) missing.push('请补挂单当时可读取的原图，显示品种、日期时区、挂单时刻、边界价格和观察区间的连续收盘。')

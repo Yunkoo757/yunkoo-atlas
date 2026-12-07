@@ -80,7 +80,8 @@ export async function meter(app, interrupt, fixture) {
       if (fixture) {
         if (!fixture[uri]) throw Error('受控端点只接受已登记的隔离原图')
         state.calls.push({fixture:true,photoDigest})
-        return {ok:true,value:{content:JSON.stringify({...fixture[uri],ticketClear:typeof fixture[uri].orderId==='string',floorClear:typeof fixture[uri].floor==='number'}),toolCalls:[],finishReason:'stop'}}
+        const chart=fixture[uri], hasPrice=typeof chart.floor==='number'
+        return {ok:true,value:{content:JSON.stringify({...chart,snapshotDate:chart.date,rightEdge:hasPrice?'unobstructed':'covered',printedPrice:hasPrice?String(chart.floor):null,ticketClear:typeof fixture[uri].orderId==='string',floorClear:typeof fixture[uri].floor==='number'}),toolCalls:[],finishReason:'stop'}}
       }
       const start=Date.now(), reply=await handle(event,step)
       if(!reply.ok || !reply.value?.usage) throw Error('未收到模型用量')

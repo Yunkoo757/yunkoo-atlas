@@ -40,7 +40,7 @@ function seconds(value: unknown) {
 }
 
 export type TimingReading = { orderId?:unknown; orderFragment?:unknown; symbol?:unknown; date?:unknown; zone?:unknown; frame?:unknown; captured?:unknown
-  submitted?:unknown; submittedDate?:unknown; startDate?:unknown; start?:unknown; floor?:unknown; bars?:unknown }
+  submitted?:unknown; submittedDate?:unknown; submissionDatePending?: boolean; startDate?:unknown; start?:unknown; floor?:unknown; bars?:unknown }
 
 function price(value: unknown) {
   return (typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)))
@@ -75,7 +75,7 @@ function chartUtcOffset(zone: unknown) {
 }
 
 function snapshotAtSubmission(row: TimingReading) {
-  return Number.isFinite(seconds(row.submitted)) && seconds(row.submitted) === seconds(row.captured)
+  return !row.submissionDatePending && Number.isFinite(seconds(row.submitted)) && seconds(row.submitted) === seconds(row.captured)
     && (row.submittedDate == null || row.submittedDate === row.date)
 }
 
@@ -93,7 +93,7 @@ export function documentedSubmissionInstants(readings: TimingReading[], symbol: 
   const instants = chartOrderInstants(readings,symbol)
   for (const row of readings) {
     const day = parseCalendarDay(row.submittedDate), offset = chartUtcOffset(row.zone), clock = seconds(row.submitted)
-    if (row.symbol === symbol && day && Number.isFinite(offset) && Number.isFinite(clock))
+    if (!row.submissionDatePending && row.symbol === symbol && day && Number.isFinite(offset) && Number.isFinite(clock))
       instants.push(new Date(day.getTime() + (clock-offset)*1000).toISOString())
   }
   return [...new Set(instants)]
@@ -213,6 +213,30 @@ export function normalizeTimingReading(value: Record<string,unknown>): TimingRea
   return value
 }
 
+// A table ending on an earlier day cannot supply the missing submission date.
+function needsReceiptDateCheck(row: TimingReading) {
+  const snapshot = parseCalendarDay(row.date)
+  if (!snapshot || (parseCalendarDay(row.submittedDate) && row.submittedDate !== row.date)) return false
+  const snapshotTime = snapshot.getTime()/1000 + seconds(row.captured)
+  const closes: number[] = []
+  if (Array.isArray(row.bars)) for (const bar of row.bars) {
+    const day = parseCalendarDay(bar?.date), clock = seconds(bar?.time)
+    if (day && Number.isFinite(clock)) closes.push(day.getTime()/1000 + clock)
+  }
+  if (closes.length) return snapshotTime - Math.max(...closes) >= 86_400
+  const start = parseCalendarDay(row.startDate)
+  return start !== null && snapshot.getTime() - start.getTime() >= 2 * 86_400_000
+}
+
+// A clipped decimal can still be close to the traded price. Independently inspect
+// the edge of the label when the returned boundary has fewer places than the closes.
+function needsPriceLabelCheck(row: TimingReading) {
+  const boundary = price(row.floor)
+  if (!Number.isFinite(boundary) || !Array.isArray(row.bars)) return false
+  const places = (n: number) => String(n).split('.')[1]?.length ?? 0
+  return row.bars.some(bar => Number.isFinite(price(bar?.close)) && places(price(bar.close)) > places(boundary))
+}
+
 function singleMissingDatedClose(row: TimingReading) {
   const startDay = parseCalendarDay(row.startDate), day = parseCalendarDay(row.date)
   const step = (frameMinutes(row.frame) ?? 0) * 60
@@ -276,6 +300,18 @@ export async function readTimingImages(images: readonly { dataUrl: string }[], i
       }
     }
     const row = normalizeTimingReading(value)
+    if (isCurrent() && needsReceiptDateCheck(row)) {
+      const receipt = await requestFields(image,'Read the two date labels independently. Return snapshotDate (printed capture date YYYY-MM-DD) and submittedDate (calendar date printed beside order submission YYYY-MM-DD). Use null for any missing label. Never derive the order date from candle timestamps or the capture date.')
+      if (receipt.snapshotDate === row.date && parseCalendarDay(receipt.submittedDate)) {
+        row.submittedDate = receipt.submittedDate
+      } else {
+        row.submissionDatePending = true
+      }
+    }
+    if (isCurrent() && needsPriceLabelCheck(row)) {
+      const label = await requestFields(image,'Inspect only the '+(side==='long'?'Supply upper':'Demand lower')+' boundary label. Read its last visible digit AND the area immediately to its right. Return rightEdge ("unobstructed", "covered", or "uncertain") and printedPrice (verbatim string including all visible decimals). A block touching or clipping the number, even after readable whole digits, is covered. Do not estimate from candles.')
+      if (label.rightEdge !== 'unobstructed' || typeof label.printedPrice !== 'string' || price(label.printedPrice) !== row.floor) row.floor = null
+    }
     const missing = singleMissingDatedClose(row)
     if (missing && isCurrent() && Array.isArray(row.bars)) {
       const found = await requestFields(image,'Check the printed completed-candle table for '+missing.date+' '+missing.time+

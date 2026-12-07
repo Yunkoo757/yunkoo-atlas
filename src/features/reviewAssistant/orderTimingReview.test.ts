@@ -59,3 +59,14 @@ export function testLaterDatedReceiptSelectsContemporaneousRuleButCannotProveTri
   assert.equal(result.version?.id,'01')
   assert.equal(result.verdict.title,'证据不足')
 }
+
+export function testUnresolvedSubmissionDateDoesNotCiteFillDayManualOrTimeframe() {
+  const manual={id:'new',label:'新版',fileName:'new.md',markdown:'生效日期：2024-10-10\n'+[1,2,3,4,5].map(n=>'### 导航 '+n+'\n等待 60M 收盘跌破 Demand 下沿后才能挂空。').join('\n')}
+  const trade={id:'one',symbol:'X',tradeKind:'live',note:'订单号：007。收盘触发挂空',status:'open',side:'short',openedAt:'2024-10-16T10:00:00Z'} as Trade
+  const result=timingOrderReview([manual],[trade])(trade,4,[{orderId:'007',symbol:'X',zone:'UTC',frame:'4H',
+    date:'2024-10-10',submitted:'20:01:30',captured:'20:01:30',submissionDatePending:true}],true)
+  assert.equal(result.version,undefined)
+  assert.equal(result.verdict.title,'证据不足')
+  assert.match(result.verdict.text,/提交日期/)
+  assert.doesNotMatch(result.verdict.text,/60M|新版/)
+}

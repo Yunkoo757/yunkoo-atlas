@@ -139,3 +139,33 @@ export async function testAVisibleTicketPrefixRequiresIndependentVerificationWit
     assert.equal(row.orderId,expected)
   }
 }
+
+export async function testLaterScreenshotRequiresIndependentPrintedOrderDate() {
+  const {readTimingImages, documentedSubmissionInstants}=await import('./entryTiming')
+  const chart={symbol:'X',zone:'UTC',frame:'4H',date:'2024-10-10',submitted:'20:01:30',captured:'20:01:30',
+    floor:100,floorClear:true,start:'16:00:00',startDate:'2024-10-07',bars:[['2024-10-08','20:00:00',98]]}
+  for(const [submittedDate,expected] of [['2024-10-08',['2024-10-08T20:01:30.000Z']],[null,[]]] as const){
+    let calls=0
+    const rows=await readTimingImages([{dataUrl:'test'}],()=>true,'q',undefined,async()=>{
+      const value=++calls===1 ? chart : {snapshotDate:'2024-10-10',submittedDate}
+      return {content:JSON.stringify(value)}
+    })
+    assert.equal(calls,2)
+    assert.deepEqual(documentedSubmissionInstants(rows,'X'),expected)
+    assert.equal(Boolean(rows[0].submissionDatePending),submittedDate===null)
+  }
+}
+
+export async function testClippedDecimalAndGenuinelyRoundLevelAreDistinguished() {
+  const {readTimingImages}=await import('./entryTiming')
+  const chart={frame:'4H',floor:62679,floorClear:true,start:'04:00',bars:[['04:00',62700.35]]}
+  for(const [edge,text,expected] of [['covered','62679',null],['uncertain',null,null],['unobstructed','62679.00',62679],['unobstructed','62679.15',null]] as const) {
+    let calls=0
+    const [row]=await readTimingImages([{dataUrl:'chart'}],()=>true,'q',undefined,async()=>{
+      const data=++calls===1 ? chart : {rightEdge:edge,printedPrice:text}
+      return {content:JSON.stringify(data)}
+    })
+    assert.equal(calls,2)
+    assert.equal(row.floor,expected)
+  }
+}
