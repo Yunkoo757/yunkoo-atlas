@@ -39,7 +39,7 @@ function seconds(value: unknown) {
   return h*3600+m*60+s
 }
 
-export type TimingReading = { orderId?:unknown; symbol?:unknown; date?:unknown; zone?:unknown; frame?:unknown; captured?:unknown
+export type TimingReading = { orderId?:unknown; orderFragment?:unknown; symbol?:unknown; date?:unknown; zone?:unknown; frame?:unknown; captured?:unknown
   submitted?:unknown; submittedDate?:unknown; startDate?:unknown; start?:unknown; floor?:unknown; bars?:unknown }
 
 function price(value: unknown) {
@@ -192,6 +192,12 @@ function normalizeClock(record: Record<string,unknown>, field: string, dateField
 }
 
 export function normalizeTimingReading(value: Record<string,unknown>): TimingReading {
+  const minutes = frameMinutes(value.frame)
+  if (minutes) value.frame = minutes+'M'
+  if (value.orderId != null && value.ticketClear !== true) {
+    value.orderFragment = value.orderId
+    value.orderId = null
+  }
   normalizeClock(value,'captured','date')
   normalizeClock(value,'submitted','submittedDate')
   normalizeClock(value,'start','startDate')
@@ -207,12 +213,32 @@ export function normalizeTimingReading(value: Record<string,unknown>): TimingRea
   return value
 }
 
+function singleMissingDatedClose(row: TimingReading) {
+  const startDay = parseCalendarDay(row.startDate), day = parseCalendarDay(row.date)
+  const step = (frameMinutes(row.frame) ?? 0) * 60
+  if (!startDay || !day || !step || !snapshotAtSubmission(row) || !plausibleBoundary(row) || !Array.isArray(row.bars)) return
+  const start = startDay.getTime()/1000 + seconds(row.start), end = day.getTime()/1000 + seconds(row.submitted)
+  if (end-start < 86400 || start%step || Math.floor((end-start)/step)+1 !== row.bars.length+1) return
+  const existing = new Set<number>()
+  for (const bar of row.bars) {
+    const date=parseCalendarDay(bar?.date)
+    if (!date || !Number.isFinite(price(bar.close))) return
+    const stamp=date.getTime()/1000+seconds(bar.time)
+    if (!Number.isFinite(stamp) || stamp < start || stamp > end || (stamp-start)%step || existing.has(stamp)) return
+    existing.add(stamp)
+  }
+  for (let stamp=start;stamp<=end;stamp+=step) if (!existing.has(stamp)) {
+    const iso=new Date(stamp*1000).toISOString()
+    return {date:iso.slice(0,10),time:iso.slice(11,19)}
+  }
+}
+
 export async function readTimingImages(images: readonly { dataUrl: string }[], isCurrent: () => boolean, id:string, expectedEndpoint:AgentStepRequest['expectedEndpoint'],
   call:(step:AgentStepRequest)=>Promise<{content:string}>, side: 'long' | 'short' = 'short',
   reuse?: (index: number, transcribe: () => Promise<TimingReading>) => Promise<TimingReading>, frames?: readonly number[]): Promise<TimingReading[]> {
   const multiDayHint = frames?.some(frame=>frame >= 60)
     ? ' Read every printed data-window row across all columns, including the last completed close before submission. Use the printed close timestamp, not the candle open. For dates spanning midnight include the calendar date on every row.' : ''
-  const prompt = 'JSON: orderId (printed broker ticket string, null if masked), symbol, frame (e.g. 5M), date (snapshot YYYY-MM-DD), zone (e.g. UTC), captured (snapshot HH:MM:SS), submitted (submission HH:MM:SS), submittedDate if visibly different.'+
+  const prompt = 'JSON: ticketClear (all broker ticket characters visible?), orderId (exact string or null if partial), symbol, frame (e.g. 5M), date (snapshot YYYY-MM-DD), zone (e.g. UTC), captured (snapshot HH:MM:SS), submitted (submission HH:MM:SS), submittedDate if visibly different.'+
         (frames?.length ? ' Stop here for frames outside '+frames.map(n=>n+'M').join('/')+'.' : '')+
         ' Otherwise add start (setup time), startDate (printed setup date), floorClear (true only if the entire boundary number including decimals is visible; false if an overlay covers any digit), floor ('+(side==='long'?'Supply upper edge':'Demand lower edge')+'; null if not fully visible, never a numeric fragment), bars as [time,close] or [YYYY-MM-DD,time,close] for multi-day setups. Only printed completed closes in setup window. Null if illegible; never infer prices from axes.'+multiDayHint
   async function requestFields(image: string, text: string): Promise<Record<string,unknown>> {
@@ -226,7 +252,8 @@ export async function readTimingImages(images: readonly { dataUrl: string }[], i
     } catch { return {} }
   }
   async function transcribe(image: string): Promise<TimingReading> {
-    const value = await requestFields(image,prompt)
+    let value = await requestFields(image,prompt)
+    if (isCurrent() && !Object.keys(value).length) value = await requestFields(image,prompt+' Return one compact JSON object without any prose.')
     // Recover an omitted key once. Explicit null already reports unreadable evidence.
     if (isCurrent() && value.floorClear === true && Array.isArray(value.bars) && value.bars.length &&
         !Object.prototype.hasOwnProperty.call(value,'start')) {
@@ -235,7 +262,20 @@ export async function readTimingImages(images: readonly { dataUrl: string }[], i
       if (value.startDate == null) value.startDate = setup.startDate
       else if (setup.startDate != null && value.startDate !== setup.startDate) value.start = null
     }
-    return normalizeTimingReading(value)
+    if (isCurrent() && value.ticketClear === false && typeof value.orderId === 'string' && value.orderId.trim()) {
+      const ticket = await requestFields(image,'Inspect the broker order ticket on this image alone. Return {ticketClear,orderId}. True only if all characters are legible. Return null for a cropped or covered number.')
+      if (ticket.ticketClear === true && ticket.orderId === value.orderId) value.ticketClear = true
+    }
+    const row = normalizeTimingReading(value)
+    const missing = singleMissingDatedClose(row)
+    if (missing && isCurrent() && Array.isArray(row.bars)) {
+      const found = await requestFields(image,'Check the printed completed-candle table for '+missing.date+' '+missing.time+
+        '. Only return {date,time,close} if that exact close row and full price are legible. Otherwise return {}. Never derive a close from the plotted shape, axis or neighbouring rows.')
+      normalizeClock(found,'time','date')
+      if (found.date === missing.date && found.time === missing.time && Number.isFinite(price(found.close)))
+        row.bars.push({date:missing.date,time:missing.time,close:price(found.close)})
+    }
+    return row
   }
   const readings: TimingReading[] = []
   for (let index = 0; index < images.length; index += 2) {

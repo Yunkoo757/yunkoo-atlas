@@ -174,7 +174,12 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   if(await resume.count()){await resume.click();actions.push('授权接续核对')}
   else await initialQuery()
   const last=await results(1,'final')
-  const callsAfter=priorCalls.length+await app.evaluate(()=>globalThis.historicalQa.calls.length)
+  const afterReadings=priorCalls.concat(await app.evaluate(()=>globalThis.historicalQa.calls))
+  const callsAfter=afterReadings.length
+  const previouslyRead=new Set(initialCalls.map(c=>c.photoDigest))
+  const supplementImages=[...new Set(afterReadings.slice(callsBefore).map(c=>c.photoDigest))]
+  const repeatedImages=supplementImages.filter(digest=>previouslyRead.has(digest)).length
+  await writeFile(join(output,'last-readings.json'),JSON.stringify(await transcriptions()))
   const card=cards().nth(1).locator('xpath=ancestor::section[1]')
   const wanted=truth.filter(r=>r.final===conflict).map(r=>r.ref)
   const matched=last.rows.filter(r=>r.observed===conflict).map(r=>r.ref)
@@ -199,7 +204,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
     await area().getByText('已撤销本次批次',{exact:true}).last().waitFor();actions.push('撤销标记')
   }
   assert(!(await inspect()).snapshot.trades.some(t=>t.tags.includes('待核')))
-  const report={first,last,callsBefore,callsAfter,actions,ms:Date.now()-started,calls:priorCalls.concat(await app.evaluate(()=>globalThis.historicalQa.calls))}
+  const report={first,last,callsBefore,callsAfter,supplementImages:supplementImages.length,repeatedImages,actions,ms:Date.now()-started,calls:priorCalls.concat(await app.evaluate(()=>globalThis.historicalQa.calls))}
   await writeFile(join(output,'market.json'),JSON.stringify(report,null,2))
   await go(truth[0].ref);await card.getByText(truth[0].ref+' · '+last.rows[0].observed,{exact:true}).last().scrollIntoViewIfNeeded()
   await capture('补证后调查')
@@ -217,7 +222,7 @@ export async function verifyMarketReview({session,launch,go,ask,area,inspect,cap
   }
   console.log('MARKET',output,first.wrong,last.wrong,actions.length,report.ms,callsBefore,callsAfter)
   if(process.env.ATLAS_QA_REQUIRE_DIRECT==='1'){
-    assert.equal(first.wrong,0);assert.equal(last.wrong,0);assert.equal(callsAfter-callsBefore,1)
+    assert.equal(first.wrong,0);assert.equal(last.wrong,0);assert.equal(supplementImages.length,1);assert.equal(repeatedImages,0)
     const line=first.body.split(truth[0].ref+' · 证据不足')[1].split(/TRD-\d+ ·|交易证据/)[0]
     assert(line.includes('订单号') && /下沿|上沿/.test(line))
   }

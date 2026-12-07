@@ -43,6 +43,8 @@ function coveredByReceipt(row: TimingReading, other: TimingReading, ticket: stri
       !chartOrderInstants([other],symbol).length || !Array.isArray(other.bars) || !other.bars.length ||
       !other.start || !Number.isFinite(Number(other.floor)) || Number(other.floor) <= 0) return false
   if (row.orderId != null && row.orderId !== ticket) return false
+  // A visible fragment can rule a receipt out; it never establishes the identity.
+  if (typeof row.orderFragment === 'string' && !ticket.includes(row.orderFragment)) return false
   if (row.orderId && row.floor != null) return false
   if (row.start != null && row.start !== other.start || row.startDate != null && row.startDate !== other.startDate ||
       row.floor != null && Number(row.floor) !== Number(other.floor)) return false

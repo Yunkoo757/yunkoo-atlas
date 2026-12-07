@@ -67,7 +67,7 @@ async function seed(page, library) {
 
 // Hold the second record before any network dispatch. Every billable request is completed and metered.
 export async function meter(app, interrupt, fixture) {
-  await app.evaluate(({ipcMain},{interrupt,fixture})=>{
+  await app.evaluate(({ipcMain},{interrupt,fixture,trackImages})=>{
     const channel='review-assistant:agent-step'
     const handle=ipcMain._invokeHandlers.get(channel)
     if (!handle) throw Error('缺少助手 IPC')
@@ -75,18 +75,19 @@ export async function meter(app, interrupt, fixture) {
     ipcMain.removeHandler(channel)
     ipcMain.handle(channel,async (event,step)=>{
       if(interrupt && state.calls.length>=1) {state.pending=true;await new Promise(()=>{})}
+      const uri=step.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).find(part=>part.type==='image_url')?.image_url?.url
+      const photoDigest = trackImages && uri ? process.getBuiltinModule('node:crypto').createHash('sha256').update(uri).digest('hex') : undefined
       if (fixture) {
-        const uri=step.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).find(part=>part.type==='image_url')?.image_url?.url
         if (!fixture[uri]) throw Error('受控端点只接受已登记的隔离原图')
-        state.calls.push({fixture:true})
-        return {ok:true,value:{content:JSON.stringify({...fixture[uri],floorClear:typeof fixture[uri].floor==='number'}),toolCalls:[],finishReason:'stop'}}
+        state.calls.push({fixture:true,photoDigest})
+        return {ok:true,value:{content:JSON.stringify({...fixture[uri],ticketClear:typeof fixture[uri].orderId==='string',floorClear:typeof fixture[uri].floor==='number'}),toolCalls:[],finishReason:'stop'}}
       }
       const start=Date.now(), reply=await handle(event,step)
       if(!reply.ok || !reply.value?.usage) throw Error('未收到模型用量')
-      state.calls.push({at:new Date(start).toISOString(),ms:Date.now()-start,...reply.value.usage})
+      state.calls.push({photoDigest,at:new Date(start).toISOString(),ms:Date.now()-start,...reply.value.usage})
       return reply
     })
-  },{interrupt,fixture})
+  },{interrupt,fixture,trackImages:process.env.ATLAS_QA_MARKET==='1'})
 }
 
 export async function verifyHistoricalReview({session,launch,go,ask,area,inspect,capture,library,output}) {

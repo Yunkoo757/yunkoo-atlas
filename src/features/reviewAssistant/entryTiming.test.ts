@@ -100,3 +100,29 @@ export async function testRecoverOmittedSetupTimeButKeepExplicitUnknown() {
     assert.equal(row.start,expectedCalls===2?'08:00:00':null)
   }
 }
+
+export async function testDatedCloseRepairRequiresPrintedTargetAndValidPrice() {
+  const {readTimingImages}=await import('./entryTiming')
+  const chart={symbol:'X',frame:'4H',floorClear:true,floor:99,orderId:'0097',ticketClear:true,
+    date:'2024-10-03',start:'00:00:00',startDate:'2024-10-02',captured:'00:10:00',submitted:'00:10:00',
+    bars:['00','04','08','12','16','20'].map(h=>['2024-10-02',h+':00:00',100])}
+  for (const [answer,count] of [[{},6],[{date:'2024-10-03',time:'04:00',close:90},6],[{date:'2024-10-03',time:'00:00',close:98},7]] as const){
+    let calls=0
+    const [row]=await readTimingImages([{dataUrl:'data:image/png;base64,AA=='}],()=>true,'date',undefined,async()=>({content:JSON.stringify(++calls===1?chart:answer)}))
+    assert.equal(calls,2)
+    assert.equal(row.frame,'240M')
+    assert.equal(row.orderId,'0097')
+    assert.equal((row.bars as unknown[]).length,count)
+  }
+}
+
+export async function testMalformedChartResponseGetsOneIndependentRetry() {
+  const {readTimingImages}=await import('./entryTiming')
+  let calls=0
+  const [row]=await readTimingImages([{dataUrl:'data:image/png;base64,AA=='}],()=>true,'chart',undefined,async()=>{
+    return {content:++calls===1?'invalid JSON':'{"symbol":"BTCUSDT","frame":"1H","orderId":"0019","ticketClear":true}'}
+  })
+  assert.equal(calls,2)
+  assert.equal(row.orderId,'0019')
+  assert.equal(row.frame,'60M')
+}
