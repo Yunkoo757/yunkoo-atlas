@@ -11,6 +11,6 @@ export function websiteCopyPlan(root) {
   include(root, 'vendor', true, ['liquid-ether.js', 'three.module.js', 'three.core.js', 'LIQUID-ETHER-LICENSE.txt', 'THREE-LICENSE.txt'])
   for (const file of ['index.html', 'app.js', 'content.js', 'data.js', 'icons.js', 'product-shot.js', 'site-shell.js', 'assets/favicon.svg', 'assets/inter-variable.woff2']) include(guide, file)
   include(guide, 'styles', true)
-  include(guide, 'assets/product', true)
+  include(guide, 'assets/product/showcase', true)
   return copies
 }

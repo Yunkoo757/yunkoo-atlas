@@ -4,7 +4,7 @@
 > 日期：2026-09-06
 > 范围：独立于桌面客户端的 Windows / macOS 桌面浏览器教学站；不改 `src/` 产品代码。
 
-Trader Atlas 的互动说明书网站。本目录与桌面客户端隔离，包含教学站实现、研究和资源。
+Trader Atlas 的互动说明书网站。本目录与桌面客户端隔离，包含教学站实现和展示资源。
 
 ## 任务边界
 
@@ -13,14 +13,6 @@ Trader Atlas 的互动说明书网站。本目录与桌面客户端隔离，包�
 - **不借**：TikHub 的配色、字体、品牌色、API 产品信息架构。
 - **必须沿用**：Atlas 现有设计令牌与产品语义，来源是 `src/styles/tokens.css` 与仓库根目录 `design.md`。
 - **平台**：网站按 Windows / macOS 桌面浏览器设计。不做手机、平板或其它端适配。
-
-## 本目录
-
-| 路径 | 内容 |
-| --- | --- |
-| `research/tikhub-reference.md` | TikHub 官网的版型、质感、文字效果拆解 |
-| `research/atlas-constraints.md` | Atlas 令牌、产品信息架构、网站必须遵守的约束 |
-| `research/open-questions.md` | 开工前需要你拍板的问题 |
 
 ## 本版包含
 

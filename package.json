@@ -114,7 +114,6 @@
     "postcss": "8.5.18",
     "proper-lockfile": "4.1.2",
     "puppeteer-core": "^25.1.0",
-    "rewampui": "0.1.1",
     "typescript": "^5.6.2",
     "vite": "^8.1.4",
     "vite-plugin-electron": "^1.1.0",

@@ -10,7 +10,7 @@
 
 ## 产品窗口
 
-product-shot.js 展示真实客户端截图，仅作页面内展示，不提供放大、原图跳转或下载控件。8 张截图保存于 atlas-docs-site/assets/product，均为 2648 × 1701 无损 PNG，不缩放采集、不叠加光标。manifest.json 记录尺寸与采集方法。
+product-shot.js 展示真实客户端截图，仅作页面内展示，不提供放大、原图跳转或下载控件。当前 8 张示例截图和采集清单位于 atlas-docs-site/assets/product/showcase。
 
 capture-window.ps1 通过启用 DPI 感知的 PrintWindow 捕获运行中的 Trader Atlas 自身窗口表面，避免桌面悬浮图标与光标混入。使用 -OutputPath 指定输出 PNG；先在客户端打开所需页面。不要使用桌面截图或放大低分辨率图片替代。图片含用户授权展示的实际窗口内容，构建不包含真实资料库文件。
 
