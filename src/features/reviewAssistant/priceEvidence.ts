@@ -1,6 +1,7 @@
 import type { Trade, TradeExecution } from '@/data/trades'
 import { tradeExecutionLabel } from '@/lib/tradeSettlement'
-import { distanceInPips, distanceInTradingViewTicks, fxPipSize, plannedPriceDistance, stopDistanceValue, stopPipsToTicks, tradingViewTickSize, usesBtcQuotePoints } from '@/lib/stopDistance'
+import { registeredDistanceTicks } from '@/lib/initialStopDistance'
+import { distanceInPips, distanceInTradingViewTicks, fxPipSize, plannedPriceDistance, stopDistanceValue, tradingViewTickSize, usesBtcQuotePoints } from '@/lib/stopDistance'
 import type { ReviewPriceEvidence } from './contracts'
 
 function price(value: number | null | undefined): number | null {
@@ -58,6 +59,7 @@ export function tradePriceEvidence(trade: Trade): ReviewPriceEvidence {
     plannedStopPips: distanceInPips(symbol, initialDistance),
     ...(quoteStopPoints ? { quoteStopPoints } : {}),
     ...(stopNeedsReview ? { stopNeedsReview: true } : {}),
+    ...(trade.initialStopTicks != null ? { registeredChartTicks: trade.initialStopTicks } : {}),
     registeredStopPips, recordedEntry,
     initialStop: stopNeedsReview ? null : initialStop,
     recordedStop: stopNeedsReview ? null : recordedStop }
@@ -69,9 +71,10 @@ export function plannedStopDistance(prices: ReviewPriceEvidence, side: Trade['si
 
 export function tradingViewStopEvidence(symbol: string, prices: ReviewPriceEvidence, side: Trade['side']) {
   const tickSize = tradingViewTickSize(symbol)
-  if (tickSize === null || prices.quoteStopPoints) return null
+  if (tickSize === null) return null
+  const registered = usesBtcQuotePoints(symbol) ? prices.quoteStopPoints?.registered : prices.registeredStopPips
   return { tickSize,
-    registered: stopPipsToTicks(symbol, prices.registeredStopPips ?? null),
+    registered: registered == null ? null : registeredDistanceTicks(symbol, registered),
     planned: distanceInTradingViewTicks(symbol, plannedStopDistance(prices, side)),
     actual: distanceInTradingViewTicks(symbol, prices.actualStopDistance),
   }

@@ -32,7 +32,7 @@ export function verifiedAutofill(plan: AssistantQuestionPlan, context: Assistant
     : Object.values(context.tradesByAlias)
   const requested = new Set(plan.refs)
   if (requested.size && plan.refs.some(ref => !context.records.some(row => row.displayRef.toUpperCase() === ref))) return []
-  const rows = candidates.filter(trade => trade.tradeKind === 'live' && trade.stopLossPips == null && trade.stopLossPoints == null &&
+  const rows = candidates.filter(trade => trade.tradeKind === 'live' && trade.initialStopTicks == null && trade.stopLossPips == null && trade.stopLossPoints == null &&
     (!requested.size || requested.has(trade.ref.toUpperCase()))).map(trade => ({ id: trade.id, gaps: [] }))
   if (!rows.length) return []
   return planAutomaticRepair({ ...input,

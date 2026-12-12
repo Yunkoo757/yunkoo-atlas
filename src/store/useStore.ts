@@ -335,6 +335,7 @@ interface State {
         | 'initialStopLoss'
         | 'stopLossPips'
         | 'stopLossPoints'
+        | 'initialStopTicks'
         | 'openingRisk'
         | 'missReason'
         | 'mistakeTags'

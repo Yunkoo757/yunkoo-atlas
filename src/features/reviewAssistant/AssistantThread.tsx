@@ -357,7 +357,7 @@ export function AssistantThread({
             {turn.pendingAutofill && turn.pendingAutofill.length > 0 && (
               <div className="assistant-pending-autofill">
                 <InlineStatus compact tone="neutral"
-                  title={`可从已核对开仓订单补录 ${turn.pendingAutofill.length} 笔止损点数`}
+                  title={`可从已核对开仓订单补录 ${turn.pendingAutofill.length} 笔初始止损距离`}
                   detail={turn.pendingAutofill.slice(0, 3).map(item => `${item.before.ref} → ${item.changes[0]?.after ?? ''}`).join('、')
                     + (turn.pendingAutofill.length > 3 ? ' 等' : '')}
                   action={<div className="assistant-pending-autofill-actions">

@@ -129,6 +129,8 @@ interface TradeBase {
   stopLossPips?: number | null
   /** BTC 报价距离。报价每变动 1 个单位记 1 点。 */
   stopLossPoints?: number | null
+  /** 手工登记的图表 Ticks，用于尚无报价规格的品种。 */
+  initialStopTicks?: number | null
   size: number // 仓位
   pnl: number | null // 盈亏金额；null 表示尚未填写，0 表示真实保本
   /** 现金盈亏的来源币种；大写 ISO 4217 三字母代码，null 表示来源无法确认。 */

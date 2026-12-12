@@ -781,7 +781,7 @@ ${proposal.rule.text}`, evidence: [], verified: true }
     const trustedStopFill = topic.kind === 'repair' && !topic.intent.value && topic.intent.field === 'stopPips'
     if (trustedStopFill && !readOnly && !compound && !repairs.length) {
       submit(plan, requestContext, {
-        blocks: [{ text: '当前范围没有可从可信开仓订单直接补录的空白止损点数。已登记的值和缺乏开仓依据的记录需要逐笔核对。',
+        blocks: [{ text: '当前范围没有可从可信开仓订单直接补录的空白初始止损距离。已登记的值和缺乏开仓依据的记录需要逐笔核对。',
           evidence: [], verified: true }], actions: [],
       }, { questionText: rawQuestion, scopeHint })
       return
@@ -1562,7 +1562,7 @@ ${proposal.rule.text}`, evidence: [], verified: true }
       <form className="assistant-composer" onSubmit={event => { event.preventDefault(); void send() }}>
         {sendError && <InlineStatus tone="neutral" compact title={sendError} action={<Button size="sm" onClick={openSettings}>模型设置</Button>} />}
         {voice.error && <InlineStatus tone="warning" compact title={voice.error} action={<Button size="sm" variant="ghost" onClick={voice.clearError}>知道了</Button>} />}
-        {applying && <InlineStatus tone="progress" compact title="正在补录有开仓证据的止损点数" />}
+        {applying && <InlineStatus tone="progress" compact title="正在补录有开仓证据的初始止损距离" />}
         {autofillError && <InlineStatus tone="error" compact title={autofillError} />}
         {context?.eligibleCount === 0 && <InlineStatus tone="neutral" compact
           title={scope.kind === 'workbench' ? '当前筛选没有匹配记录。' : '当前范围没有可用的交易证据。'} />}

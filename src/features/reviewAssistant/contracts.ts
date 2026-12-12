@@ -98,7 +98,7 @@ export const REVIEW_GAP_LABELS: Record<ReviewGap, string> = {
   screenshotOnly: '仅有截图',
   emptyNote: '复盘空白',
   missingStop: '未登记止损价',
-  missingStopPips: '未登记止损点数',
+  missingStopPips: '未登记初始止损距离',
   invalidPlannedStop: '计划止损价待核对',
   missingSession: '未登记交易时段',
   missingOpenTime: '缺开仓时刻',
@@ -187,6 +187,7 @@ export interface ReviewPriceEvidence {
   actualStopDistance: number | null
   actualStopPips: number | null
   plannedStopPips?: number | null
+  registeredChartTicks?: number | null
   registeredStopPips?: number | null
   stopNeedsReview?: true
   quoteStopPoints?: { registered: number | null; planned: number | null; actual: number | null }

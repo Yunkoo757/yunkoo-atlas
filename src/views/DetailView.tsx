@@ -110,7 +110,7 @@ import { resolveTradeTruth } from '@/lib/tradeTruth'
 import { tradeMetricTone } from '@/lib/tradeRowPresentation'
 import { transitionTradeStatus } from '@/lib/tradeTransition'
 import { prepareTradeResultEdit, type TradeResultEdit } from '@/lib/tradeResult'
-import { stopDistanceField, stopPipsToTicks, ticksToStopPips, tradingViewTickSize } from '@/lib/stopDistance'
+import { initialStopDistance, storedStopDistance } from '@/lib/initialStopDistance'
 import { completeTradeReview } from '@/lib/completeTradeReview'
 import { evaluateReviewCompletion } from '@/lib/reviewCompletion'
 import { addDaysToCurrentTradingDay } from '@/lib/periods'
@@ -894,10 +894,7 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
     </Button>
   )
 
-  const stopPointField = stopDistanceField(trade.settlement?.symbol ?? trade.symbol)
-  const useStopTicks = stopPointField === 'stopLossPips' && tradingViewTickSize(trade.symbol) !== null
-  const stopPointUnit = useStopTicks ? 'ticks' : stopPointField === 'stopLossPoints' ? '点' : 'pips'
-  const registeredStopDistance = trade[stopPointField] ?? null
+  const distance = initialStopDistance(trade)
 
   return (
     <>
@@ -1438,23 +1435,21 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
               })}
             />
             <EditableDataRow
-              label={useStopTicks ? '止损（ticks）' : '止损点数'}
-              value={useStopTicks ? stopPipsToTicks(trade.symbol, registeredStopDistance) : registeredStopDistance}
-              format={(v) => (v == null ? '—' : `${v} ${stopPointUnit}`)}
+              label="初始止损距离"
+              inputUnit="ticks"
+              value={distance.value}
+              format={v => v == null ? '—' : `${v} ticks`}
               inputType="number"
-              step="any"
+              step="1"
               nullable
               onSave={(v) => {
-                if (v != null && (!Number.isFinite(v) || v < 0)) {
-                  toast('请输入大于或等于 0 的止损点数', { tone: 'warning' })
+                if (v != null && (!Number.isSafeInteger(v) || v < 0)) {
+                  toast('请输入非负整数 Ticks', { tone: 'warning' })
                   return
                 }
-                const distance = useStopTicks && v != null ? ticksToStopPips(trade.symbol, v) : v
-                updateTradeData(trade.id, { [stopPointField]: distance })
+                updateTradeData(trade.id, { [distance.field]: v == null ? null : storedStopDistance(trade.symbol, v) })
               }}
             />
-            {stopPointField === 'stopLossPoints' && trade.stopLossPips != null &&
-              <DataRow label="旧点数登记" value={`${trade.stopLossPips} pips`} />}
             <EditableDataRow
               label="止损价"
               value={trade.stopLoss ?? null}
@@ -1640,6 +1635,7 @@ function EditableDataRow({
   value,
   format,
   inputType = 'text',
+  inputUnit,
   step,
   nullable,
   color,
@@ -1649,6 +1645,7 @@ function EditableDataRow({
   label: string
   value: number | null
   format: (v: number | null) => string
+  inputUnit?: string
   inputType?: 'number' | 'text'
   step?: string
   nullable?: boolean
@@ -1684,11 +1681,11 @@ function EditableDataRow({
   if (editing) {
     return (
       <div className="dv-datarow dv-datarow-edit">
-        <span className="dv-datarow-label">{label}</span>
+        <span className="dv-datarow-label">{inputUnit ? `${label}（${inputUnit}）` : label}</span>
         <input
           ref={inputRef}
           className="dv-datarow-input"
-          aria-label={label}
+          aria-label={inputUnit ? `${label}（${inputUnit}）` : label}
           type={inputType}
           step={step}
           value={draft}

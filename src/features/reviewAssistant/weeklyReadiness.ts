@@ -33,11 +33,11 @@ export function auditRecordReadiness(trade: Trade, execution: Trade | null = tra
     if (prices.stopNeedsReview) {
       gaps.push('invalidPlannedStop')
     } else if (prices.initialStop === null && prices.recordedStop === null) {
-      if (prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null) gaps.push('missingStop')
+      if (prices.registeredChartTicks == null && prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null) gaps.push('missingStop')
     } else if (prices.recordedEntry !== null && plannedStopDistance(prices, execution.side) === null) {
       gaps.push('invalidPlannedStop')
     }
-    if (prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null &&
+    if (prices.registeredChartTicks == null && prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null &&
       stopDistanceUnit(execution.settlement?.symbol ?? execution.symbol) !== null) {
       gaps.push('missingStopPips')
     }

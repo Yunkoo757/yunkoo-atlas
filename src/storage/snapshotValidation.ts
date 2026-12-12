@@ -290,6 +290,8 @@ export function isValidPersistedTrade(
   if (value.stopLoss !== undefined && !isNullableFiniteNumber(value.stopLoss)) return false
   if (value.initialStopLoss !== undefined && !isNullableFiniteNumber(value.initialStopLoss)) return false
   if (value.stopLossPips !== undefined && !isNullableFiniteNumber(value.stopLossPips)) return false
+  if (value.initialStopTicks != null && (typeof value.initialStopTicks !== 'number' ||
+    !Number.isSafeInteger(value.initialStopTicks) || value.initialStopTicks < 0)) return false
   if (value.stopLossPoints !== undefined && (!isNullableFiniteNumber(value.stopLossPoints) ||
     (typeof value.stopLossPoints === 'number' && value.stopLossPoints < 0))) return false
   if (value.resultSource !== undefined && !isEnumMember(RESULT_SOURCES, value.resultSource)) return false

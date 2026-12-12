@@ -89,7 +89,7 @@ export function testRepairPreviewShowsInitialAndMirroredStopAndKeepsBrokerFacts(
   assert(priced.changes.some(change => change.label === 'R 倍数'))
   const fx = { ...base, symbol: 'EURUSD' }
   const points = planRecordRepair(fx, 1, 'stopPips', '4.6 pips', fixture.strategies)
-  assert.deepEqual(points.changes, [{ label: '止损点数', before: '未登记', after: '4.6 pips' }])
+  assert.deepEqual(points.changes, [{ label: '初始止损距离', before: '未登记', after: '46 ticks' }])
   assert.deepEqual(points.after, { ...fx, stopLossPips: 4.6 })
   const btc = planRecordRepair(base, 1, 'stopPips', '204.2 点', fixture.strategies)
   assert.deepEqual(btc.after, { ...base, stopLossPoints: 204.2 })

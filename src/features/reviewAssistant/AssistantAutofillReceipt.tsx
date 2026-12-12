@@ -32,7 +32,7 @@ export function AssistantAutofillReceipt({ receipt }: { receipt: AutofillReceipt
   const summary = receipt.rows.slice(0, 3).map(row => `${row.ref} ${row.value}`).join('、')
   return <section className="assistant-answer" aria-label="自动补录回执">
     <InlineStatus compact tone={undone ? 'neutral' : 'success'}
-      title={undone ? '本次补录已撤销' : `已补录 ${receipt.rows.length} 笔交易的止损点数`}
+      title={undone ? '本次补录已撤销' : `已补录 ${receipt.rows.length} 笔交易的初始止损距离`}
       detail={undone ? undefined : receipt.rows.length === 1
         ? `${receipt.rows[0].ref} · ${receipt.rows[0].value}` : summary + (receipt.rows.length > 3 ? ' 等' : '')}
       action={canUndo ? <Button size="sm" variant="bordered" disabled={saving} onClick={() => void undo()}>撤销补录</Button> : undefined} />

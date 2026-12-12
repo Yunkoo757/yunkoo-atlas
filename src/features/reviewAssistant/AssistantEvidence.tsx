@@ -1,3 +1,4 @@
+import { initialStopDistance } from '@/lib/initialStopDistance'
 import { useState } from 'react'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -30,6 +31,7 @@ export function AssistantEvidence({ trade, masked, scopeDisabled, stopLineAt, st
   const { openedAt, closedAt } = recordedReentryTimes(trade)
   const prices = tradePriceEvidence(trade)
   const ticks = tradingViewStopEvidence(trade.symbol, prices, trade.side)
+  const distance = initialStopDistance(trade)
   const position = tradePositionEvidence(trade)
   const session = getTradeSessionMeta(trade)
   const details = Object.entries(journalFacts(trade)).filter(([field]) => field !== 'recordedPnl') as [ReviewJournalField, string][]
@@ -55,18 +57,10 @@ export function AssistantEvidence({ trade, masked, scopeDisabled, stopLineAt, st
         <dd>{prices.stopNeedsReview ? '待核对 · 请对照开仓订单' : registeredStop === null ? '未登记' : fmtPrice(registeredStop)}</dd></div>
       {prices.initialStop !== null && prices.recordedStop !== null && prices.recordedStop !== prices.initialStop &&
         <div><dt>记录止损价</dt><dd>{fmtPrice(prices.recordedStop)}</dd></div>}
-      {ticks ? <>
-        {ticks.registered != null && <div><dt>登记止损距离</dt><dd>{ticks.registered} ticks</dd></div>}
-        {ticks.planned != null && <div><dt>计划止损距离</dt><dd>{ticks.planned} ticks</dd></div>}
-      </> : <>
-        {prices.registeredStopPips != null && <div><dt>登记止损点数</dt><dd>{prices.registeredStopPips} pips</dd></div>}
-        {prices.plannedStopPips != null && <div><dt>初始止损点数</dt><dd>{prices.plannedStopPips} pips</dd></div>}
-      </>}
-      {prices.quoteStopPoints?.registered != null && <div><dt>登记止损点数</dt><dd>{prices.quoteStopPoints.registered} 点</dd></div>}
-      {prices.quoteStopPoints?.planned != null && <div><dt>初始止损点数</dt><dd>{prices.quoteStopPoints.planned} 点</dd></div>}
+      {distance.value != null && (trade[distance.field] != null || !prices.stopNeedsReview) &&
+        <div><dt>初始止损距离</dt><dd>{distance.value} ticks</dd></div>}
       {prices.brokerStopExit !== null && <div><dt>止损成交价</dt><dd>{fmtPrice(prices.brokerStopExit)}</dd></div>}
-      {prices.quoteStopPoints?.actual != null ? <div><dt>实际止损点数</dt><dd>{prices.quoteStopPoints.actual} 点</dd></div>
-      : ticks?.actual != null ? <div><dt>实际止损距离</dt><dd>{ticks.actual} ticks</dd></div>
+      {ticks?.actual != null ? <div><dt>实际止损距离</dt><dd>{ticks.actual} ticks</dd></div>
       : prices.actualStopDistance !== null && <div><dt>实际止损价差</dt><dd>{fmtPrice(prices.actualStopDistance)}
         {prices.actualStopPips !== null && ` · ${prices.actualStopPips} pips`}</dd></div>}
       {(trade.status === 'win' || trade.status === 'loss' || trade.status === 'breakeven') && <>

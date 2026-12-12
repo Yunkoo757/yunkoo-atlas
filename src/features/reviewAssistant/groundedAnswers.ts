@@ -55,7 +55,7 @@ function stopAnswer(record: ReviewEvidenceItem, question: string): ReviewAnswer 
     return one('计划止损价差', `按${provenance}和记录入场价计算。`, [record.ref], [
       fact('记录入场价', fmtPrice(p.recordedEntry)),
       fact(p.initialStop == null ? '记录止损价' : '初始止损价', fmtPrice(stop)),
-      p.quoteStopPoints?.planned == null ? fact('价格距离', fmtPrice(distance))
+      ticks || p.quoteStopPoints?.planned == null ? fact('价格距离', fmtPrice(distance))
         : fact('初始止损点数', `${p.quoteStopPoints.planned} 点`),
       ...(ticks?.planned != null ? [fact('计划止损距离', `${ticks.planned} ticks`)]
         : p.plannedStopPips == null ? [] : [fact('初始止损点数', `${p.plannedStopPips} pips`)]),
@@ -66,7 +66,7 @@ function stopAnswer(record: ReviewEvidenceItem, question: string): ReviewAnswer 
   return one(`${record.displayRef} 的实际止损`, '按券商成交的加权价格计算。', [record.ref], [
     fact('开仓成交价', priceOrUnknown(p.brokerEntry)),
     fact('止损成交价', priceOrUnknown(p.brokerStopExit)),
-    p.quoteStopPoints?.actual == null ? fact('实际价差', fmtPrice(p.actualStopDistance))
+    ticks || p.quoteStopPoints?.actual == null ? fact('实际价差', fmtPrice(p.actualStopDistance))
       : fact('实际止损点数', `${p.quoteStopPoints.actual} 点`),
     ...(ticks?.actual != null ? [fact('实际止损距离', `${ticks.actual} ticks`)]
       : p.actualStopPips === null ? [] : [fact('标准外汇点', `${p.actualStopPips} pips`)]),
@@ -149,16 +149,19 @@ function stopRegistrationAnswer(context: AssistantContext, field: StopRegistrati
     if (prices.stopNeedsReview) return one('止损字段待核对', `${row.displayRef} 请对照开仓原订单核对止损登记。`, [row.ref])
     const quote = prices.quoteStopPoints
     const ticks = tradingViewStopEvidence(row.symbol, prices, row.side)
-    if (field === 'pips' && quote) return one(`${row.displayRef} 的止损点数登记`, 'BTC 报价每变动 1 为 1 点。', [row.ref], [
+    if (field === 'pips' && quote && !ticks) return one(`${row.displayRef} 的止损点数登记`, 'BTC 报价每变动 1 为 1 点。', [row.ref], [
       fact('登记止损点数', quote.registered == null ? '未登记' : `${quote.registered} 点`),
       ...(quote.planned == null ? [] : [fact('初始止损距离', `${quote.planned} 点`)]),
       ...(quote.actual == null ? [] : [fact('实际止损成交距离', `${quote.actual} 点`)]),
       ...(prices.registeredStopPips == null ? [] : [fact('旧点数登记', `${prices.registeredStopPips} pips`)]),
     ])
     if (field === 'pips' && ticks) return one(`${row.displayRef} 的止损距离登记`, '按 TradingView 的最小报价变动折算。', [row.ref], [
-      fact('登记止损距离', ticks.registered == null ? '未登记' : `${ticks.registered} ticks`),
+      fact('初始止损距离', ticks.registered == null ? '未登记' : `${ticks.registered} ticks`),
       ...(ticks.planned == null ? [] : [fact('计划止损距离', `${ticks.planned} ticks`)]),
       ...(ticks.actual == null ? [] : [fact('实际止损成交距离', `${ticks.actual} ticks`)]),
+    ])
+    if (field === 'pips' && prices.registeredChartTicks != null) return one(row.displayRef, '按手工登记的图表 Ticks 核对。', [row.ref], [
+      fact('初始止损距离', `${prices.registeredChartTicks} ticks`),
     ])
     if (field === 'pips') return one(`${row.displayRef} 的止损点数登记`, '按日志的点数栏核对。', [row.ref], [
       fact('登记止损点数', prices.registeredStopPips == null ? '未登记' : `${prices.registeredStopPips} pips`),
@@ -183,10 +186,10 @@ function stopRegistrationAnswer(context: AssistantContext, field: StopRegistrati
     if (!p || p.stopNeedsReview || hasRequestedStop(p, field)) return []
     return [{ displayRef: row.displayRef, brokerStop: p.brokerStopExit !== null }]
   })
-  const label = field === 'pips' ? '止损点数' : field === 'initial' ? '初始止损价' : '止损价'
+  const label = field === 'pips' ? '初始止损距离' : field === 'initial' ? '初始止损价' : '止损价'
   const source = rows.length ? `核对指定的 ${checked} 条记录。`
     : `核对当前范围内 ${checked} 笔已平仓交易${missed ? `，${missed} 笔错过机会未计入` : ''}。`
-  const basis = field === 'pips' ? '以日志的止损点数栏为准。'
+  const basis = field === 'pips' ? '以日志登记的初始止损距离为准。'
     : field === 'initial' ? '以初始止损价是否填写为准。' : '初始止损价和记录止损价均为空，计为未登记。'
   const conflicts = audit?.conflicts ?? inspected.filter(row => row.prices?.stopNeedsReview).map(row => row.displayRef)
   if (!missing.length && !conflicts.length) return one(checked ? `已核对的记录均有登记${label}` : '当前范围没有已平仓交易', source + basis)

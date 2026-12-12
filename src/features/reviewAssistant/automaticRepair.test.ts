@@ -51,7 +51,7 @@ export function testUsesAttachedOpeningOrderPriceInsteadOfStopFillOrTriggerColum
   assert.equal(local.previews.length, 0)
   assert.deepEqual(local.pending.find(gap => gap.field === '初始止损价')?.refs, ['TRD-1'])
   assert.deepEqual(local.stops[0], { ref: 'TRD-1', initial: null, proposed: null, needsEvidence: true, actual: 60307, hasClose: true,
-    plannedDistance: null, actualDistance: 307, unit: '点' })
+    plannedDistance: null, actualDistance: 3070, unit: 'ticks' })
   assert.equal(readOandaOpeningOrders(makeBrokerReportCsv([{ ...opening, '止损价': '', '触发价': '60295' }])).length, 0)
 }
 
@@ -76,7 +76,7 @@ export function testOandaPreviewRepairsBothMirroredFieldsAndKeepsTheBrokerFill()
   const pending = plan([fx], [fx], [])
   assert.equal(pending.previews.length, 0)
   assert.equal(pending.stops[0].plannedDistance, null)
-  assert.equal(pending.stops[0].actualDistance, 4.7)
+  assert.equal(pending.stops[0].actualDistance, 47)
   assert.equal(pending.pending[0].acceptsOrderHistory, true)
   const result = plan([fx], [fx], evidence)
   const [preview] = result.previews
@@ -99,7 +99,7 @@ export function testCompletesLocalFieldsBeforeOfferingSupplementalEvidence() {
   const incomplete: Trade = { ...seeded, size: 0, openedAt: '2026-12-02', closedAt: null,
     settlement: { ...seeded.settlement!, source: 'ctrader', executions: [opening, seeded.settlement!.executions[1]] } }
   const result = plan([incomplete], [incomplete], [{ ...orders[0], attachedStopPrice: 60307 }], 'all')
-  assert.deepEqual(result.previews[0].changes.map(change => change.label), ['登记仓位', '开仓时间', '平仓时间', '止损点数'])
+  assert.deepEqual(result.previews[0].changes.map(change => change.label), ['登记仓位', '开仓时间', '平仓时间', '初始止损距离'])
   assert.equal(result.previews[0].after.initialStopLoss, null)
   assert.equal(result.stops[0].actual, 60307)
   assert.equal(result.pending.some(gap => gap.acceptsOrderHistory), false)
@@ -110,7 +110,7 @@ export function testCompletesLocalFieldsBeforeOfferingSupplementalEvidence() {
 
   const unresolved = plan([{ ...incomplete, settlement: undefined }], undefined, [], 'all')
   assert.deepEqual(unresolved.pending.filter(gap => gap.field !== '复盘正文').map(gap => gap.field),
-    ['止损点数', '登记仓位', '开仓时间', '平仓时间'])
+    ['初始止损距离', '登记仓位', '开仓时间', '平仓时间'])
   assert.equal(unresolved.pending.some(gap => gap.acceptsOrderHistory), false)
 }
 
@@ -124,20 +124,20 @@ export function testFxStopPipsUseTheOpeningOrderAndKeepPriceAndExecutionSeparate
   const result = plan([fx], [fx], [], 'stopPips')
   const draft = result.previews[0]
   assert.deepEqual(draft.changes.map(({label, before, after}) => ({label, before, after})), [
-    { label: '止损点数', before: '未登记', after: '4.6 pips' },
+    { label: '初始止损距离', before: '未登记', after: '46 ticks' },
   ])
   assert.deepEqual(draft.after, { ...fx, stopLossPips: 4.6 })
-  assert.equal(result.stops[0].actualDistance, 5)
-  assert.equal(result.stops[0].plannedDistance, 4.6)
-  assert.equal(result.stops[0].unit, 'pips')
+  assert.equal(result.stops[0].actualDistance, 50)
+  assert.equal(result.stops[0].plannedDistance, 46)
+  assert.equal(result.stops[0].unit, 'ticks')
   assert.equal(plan([{ ...fx, stopLossPips: 12 }], undefined, [], 'stopPips').previews.length, 0)
   const fillsOnly: Trade = { ...fx, settlement: { ...fx.settlement!, executions: [
     { ...fx.settlement!.executions[0], attachedStopPrice: undefined }, fx.settlement!.executions[1],
   ] } }
   const pending = plan([fillsOnly], [fillsOnly], [], 'stopPips')
   assert.equal(pending.previews.length, 0)
-  assert.equal(pending.stops[0].actualDistance, 5)
-  assert.deepEqual(pending.pending.find(gap => gap.field === '止损点数')?.refs, ['TRD-365'])
+  assert.equal(pending.stops[0].actualDistance, 50)
+  assert.deepEqual(pending.pending.find(gap => gap.field === '初始止损距离')?.refs, ['TRD-365'])
   assert.equal(plan([seeded], [seeded], [], 'stopPips').previews.length, 0)
 }
 
@@ -177,7 +177,7 @@ export function testBtcAutofillKeepsQuotePointsAndActualExecutionSeparate() {
   const context = buildAssistantContext(plan.scope, [record], '2026-12-05', 6, undefined, new Map(), '', plan)!
   const result = verifiedAutofill(plan, context, { librarySession: 93, trades: [record], strategies: fixture.strategies, orders: [], startHour: 6 })
   assert.deepEqual(result[0]?.after, { ...record, stopLossPoints: 204.2 })
-  assert.equal(result[0]?.changes[0].after, '204.2 点')
+  assert.equal(result[0]?.changes[0].after, '2042 ticks')
   assert.deepEqual(context.records[0].prices?.quoteStopPoints, { registered: null, planned: 204.2, actual: 210.69 })
   assert.deepEqual(verifiedAutofill(plan, context, { librarySession: 93, trades: [{ ...record, stopLossPips: 805 }],
     strategies: fixture.strategies, orders: [], startHour: 6 }), [])

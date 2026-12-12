@@ -4,7 +4,8 @@ import { commitSnapshotBatch } from '@/lib/committedPublish'
 import { fmtPrice, fmtR } from '@/lib/format'
 import { prepareTradeResultEdit, reopenReviewAfterResultChange } from '@/lib/tradeResult'
 import { resolveTradeResultSource } from '@/lib/tradeTruth'
-import { stopDistanceField } from '@/lib/stopDistance'
+import { initialStopDistance, storedStopDistance, storedDistancePerTick } from '@/lib/initialStopDistance'
+import { usesBtcQuotePoints } from '@/lib/stopDistance'
 import { getTradeSessionMeta, normalizeSession } from '@/lib/tradeView'
 import { flushStorageBeforeCutover } from '@/storage/cutover'
 import { getStorage } from '@/storage/provider'
@@ -100,10 +101,8 @@ function fieldValue(trade: Trade, field: Exclude<RecordRepairField, 'note'>, str
   switch (field) {
     case 'initialStop': return trade.initialStopLoss ? fmtPrice(trade.initialStopLoss) : '未登记'
     case 'stopPips': {
-      const field = stopDistanceField(trade.settlement?.symbol ?? trade.symbol)
-      const unit = field === 'stopLossPoints' ? '点' : 'pips'
-      const value = trade[field]
-      return value == null ? '未登记' : `${value} ${unit}`
+      const { field, value } = initialStopDistance(trade)
+      return trade[field] == null || value == null ? '未登记' : `${value} ticks`
     }
     case 'position': return trade.size ? String(trade.size) : '未登记'
     case 'session': {
@@ -124,11 +123,19 @@ export function planRecordRepair(trade: Trade, session: number, field: RecordRep
   if (field === 'initialStop') {
     patch = stopPatch(trade, value)
   } else if (field === 'stopPips') {
-    const distanceField = stopDistanceField(trade.settlement?.symbol ?? trade.symbol)
-    if (distanceField === 'stopLossPoints' && /pips?$/i.test(value)) throw new Error('BTC 按报价点登记，请填写点数。')
-    const points = decimal(value.replace(/\s*(?:pips?|点)$/i, ''), '止损点数')
-    if (points < 0) throw new Error('止损点数应大于或等于 0。')
-    patch = { [distanceField]: points }
+    const { field } = initialStopDistance(trade)
+    const suffix = value.match(/(?:pips?|ticks?|点)$/i)?.[0]
+    const amount = decimal(suffix ? value.slice(0, -suffix.length).trim() : value, '初始止损距离')
+    if (amount < 0) throw new Error('初始止损距离不能为负数。')
+    if (!suffix || /^ticks?$/i.test(suffix)) {
+      if (!Number.isSafeInteger(amount)) throw new Error('请填写整数 Ticks。')
+      patch = { [field]: storedStopDistance(trade.symbol, amount) }
+    } else if (storedDistancePerTick(trade.symbol) !== null &&
+      (usesBtcQuotePoints(trade.symbol) ? suffix === '点' : /^pips?$/i.test(suffix))) {
+      patch = { [field]: amount }
+    } else {
+      throw new Error('请填写 TradingView 仓位工具中的 Ticks。')
+    }
   } else if (field === 'position') {
     const size = decimal(value, '仓位数量')
     if (size <= 0) throw new Error('仓位数量应大于 0。')

@@ -6,7 +6,6 @@ import { ModalShell } from '@/components/ui/ModalShell'
 import { Select } from '@/components/ui/Select'
 import type { Trade } from '@/data/trades'
 import { fmtPrice } from '@/lib/format'
-import { usesBtcQuotePoints } from '@/lib/stopDistance'
 import { normalizeSession, SESSION_PRESETS } from '@/lib/tradeView'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
 import { useStore } from '@/store/useStore'
@@ -142,7 +141,7 @@ export function RecordRepairDialog({ request, returnFocusTo, onClose, onOriginal
           {prices && <p className="assistant-meta">按原计划填写初始止损价。
             {prices.brokerStopExit !== null && ` 券商止损成交价 ${fmtPrice(prices.brokerStopExit)} 可用来核对执行。`}</p>}
           {field === 'stopPips' && <p className="assistant-meta">
-            {trade && usesBtcQuotePoints(trade.settlement?.symbol ?? trade.symbol) ? 'BTC 报价每变动 1 为 1 点。' : '填写日志登记的 pips 数值。'}
+            填写 TradingView 仓位工具「止损水平」中的 Ticks。
           </p>}
           {field === 'strategy' || field === 'session'
             ? <Select ariaLabel={chosenLabel} value={input} options={selectOptions}

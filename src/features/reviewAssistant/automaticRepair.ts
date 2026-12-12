@@ -1,3 +1,4 @@
+import { formatRegisteredStopDistance, registeredDistanceTicks } from '@/lib/initialStopDistance'
 import { normalizeTimeframe, type Trade, type TradeExecution } from '@/data/trades'
 import type { Strategy } from '@/data/strategies'
 import type { OandaOpeningOrder } from '@/lib/brokerReconciliation'
@@ -5,7 +6,7 @@ import { fmtFullDateTime, fmtPrice } from '@/lib/format'
 import { isCanonicalIsoInstant } from '@/lib/isoInstant'
 import { closedTradingDayKeyFromClosedAt } from '@/lib/riskBudget'
 import { isExecutedClosed } from '@/lib/tradeStatus'
-import { plannedPriceDistance, stopDistanceField, stopDistanceUnit, stopDistanceValue } from '@/lib/stopDistance'
+import { distanceInTradingViewTicks, tradingViewTickSize, plannedPriceDistance, stopDistanceField, stopDistanceUnit, stopDistanceValue } from '@/lib/stopDistance'
 import { brokerSymbolKey, isTradeSettlement } from '@/lib/tradeSettlement'
 import { reopenReviewAfterResultChange } from '@/lib/tradeResult'
 import { resolveTradeResultSource } from '@/lib/tradeTruth'
@@ -30,7 +31,7 @@ interface StopCheck {
   actual: number | null
   actualDistance: number | null
   plannedDistance: number | null
-  unit: '点' | 'pips' | null
+  unit: 'ticks' | '点' | 'pips' | null
   hasClose: boolean
 }
 
@@ -164,7 +165,7 @@ export function planAutomaticRepair(input: {
       const symbol = settlement?.symbol ?? before.symbol
       const unit = stopDistanceUnit(symbol)
       const distanceField = stopDistanceField(symbol)
-      const missingDistance = fieldAllowed('stopPips') && before.stopLossPips == null && before.stopLossPoints == null
+      const missingDistance = fieldAllowed('stopPips') && before.initialStopTicks == null && before.stopLossPips == null && before.stopLossPoints == null
       const fillPrice = request.intent?.field === 'initialStop' && (initial === null || stopNeedsReview || invalid)
       const planUsesPrices = !trustedOpeningOnly && resolveTradeResultSource(before) === 'price'
       let plannedDistance = planUsesPrices && !stopNeedsReview
@@ -172,7 +173,7 @@ export function planAutomaticRepair(input: {
       let distanceSource = 'Atlas 已登记的入场价与初始止损价'
       let proposed: number | null = null
       const needsProof = fillPrice || (missingDistance && unit !== null && plannedDistance === null)
-      const missingField = fillPrice ? '初始止损价' : '止损点数'
+      const missingField = fillPrice ? '初始止损价' : '初始止损距离'
       if (needsProof && settlement && execution) {
         const { open } = execution
         const key = openingKey(settlement.symbol, open.id)
@@ -224,16 +225,18 @@ export function planAutomaticRepair(input: {
       }
       if (missingDistance && unit && plannedDistance !== null && plannedDistance > 0) {
         const source = unit === '点' ? `${distanceSource} · 报价每变动 1 为 1 点` : distanceSource
-        fillMissing({ [distanceField]: plannedDistance }, '止损点数', `${plannedDistance} ${unit}`, source)
+        fillMissing({ [distanceField]: plannedDistance }, '初始止损距离', formatRegisteredStopDistance(before.symbol, plannedDistance), source)
       } else if (missingDistance && unit === null && request.intent?.field === 'stopPips') {
-        needsEvidence('止损点数', '需要该品种的登记点数或点数换算规则。')
+        needsEvidence('初始止损距离', '需要该品种的登记点数或点数换算规则。')
       } else if (unit === '点' && request.intent?.field === 'stopPips' && before.stopLossPoints == null && before.stopLossPips != null) {
-        needsEvidence('止损点数', '已有一条旧 pips 登记，请核对单位后再填写报价点数。')
+        needsEvidence('初始止损距离', '已有一条旧 pips 登记，请核对单位后再填写报价点数。')
       }
+      const chartTicks = tradingViewTickSize(before.symbol) !== null
+      const planned = plannedDistance ?? prices.quoteStopPoints?.planned ?? prices.plannedStopPips ?? null
       stops.push({ ref: before.ref, initial: stopNeedsReview ? null : initial, proposed,
         needsEvidence: proposed === null && (initial === null || invalid || stopNeedsReview),
-        plannedDistance: plannedDistance ?? prices.quoteStopPoints?.planned ?? prices.plannedStopPips ?? null,
-        actual: prices.brokerStopExit, actualDistance: prices.quoteStopPoints?.actual ?? prices.actualStopPips, unit,
+        plannedDistance: chartTicks && planned !== null ? registeredDistanceTicks(before.symbol, planned) : planned,
+        actual: prices.brokerStopExit, actualDistance: chartTicks ? distanceInTradingViewTicks(before.symbol, prices.actualStopDistance) : prices.quoteStopPoints?.actual ?? prices.actualStopPips, unit: chartTicks ? 'ticks' : unit,
         hasClose: settlement?.executions.some(fill => fill.kind === 'close') ?? false })
     }
     if (fieldAllowed('session') && !getTradeSessionMeta(after)) {

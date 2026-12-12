@@ -38,7 +38,7 @@ export function testAverageUsesEqualWeightOfOnlyVerifiedStopFillsAndShowsCoverag
   } as AssistantContext
   const block = weeklyAverageAnswer(context)?.blocks[0]
   assert.equal(block?.title, 'BTCUSDT 平均实际止损距离')
-  assert.match(block?.text ?? '', /^\*\*253\.78 USD 报价点\*\*，计入 2 \/ 5/)
+  assert.match(block?.text ?? '', /^\*\*2,538 ticks\*\*，计入 2 \/ 5/)
   assert.deepEqual(block?.evidence, ['E1', 'E2'])
 }
 
@@ -46,7 +46,7 @@ export function testDifferentQuoteInstrumentsAndPlannedRiskAreNeverMixed() {
   const btc = trade('TRD-1', 60842.39, 61053.08, '止损')
   const eur = trade('TRD-2', 1.08568, 1.08603, '止损', 'EURUSD', 'EURUSD')
   const actual = summarizeWeeklyAverage([btc, eur], 'stop', [], new Set())
-  assert.deepEqual(actual.groups.map(group => group.unit), ['USD 报价点', 'ticks'])
+  assert.deepEqual(actual.groups.map(group => group.unit), ['ticks', 'ticks'])
   const weekly = { weeklyAverage: actual, records: [] } as unknown as AssistantContext
   assert.match(weeklyAverageAnswer(weekly)?.blocks[1]?.text ?? '', /35 ticks/)
   assert.match(weeklyAverageAnswer(weekly, '平均实际止损多少 pips')?.blocks[1]?.text ?? '', /3\.5 pips/)

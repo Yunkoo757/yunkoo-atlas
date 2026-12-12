@@ -12,10 +12,11 @@ export function stopDistanceField(symbol: string): 'stopLossPoints' | 'stopLossP
 }
 
 export function stopDistanceUnit(symbol: string): '点' | 'pips' | null {
-  return usesBtcQuotePoints(symbol) ? '点' : fxPipSize(symbol) !== null ? 'pips' : null
+  return usesBtcQuotePoints(symbol) ? '点' : brokerSymbolKey(symbol) === 'XAUUSD' || fxPipSize(symbol) !== null ? 'pips' : null
 }
 
 export function stopDistanceValue(symbol: string, distance: number | null): number | null {
+  if (brokerSymbolKey(symbol) === 'XAUUSD' && distance !== null) return Number((distance * 100).toFixed(6))
   return usesBtcQuotePoints(symbol) ? distance : distanceInPips(symbol, distance)
 }
 
@@ -34,16 +35,21 @@ export function distanceInPips(symbol: string, distance: number | null): number 
 }
 
 export function tradingViewTickSize(symbol: string): number | null {
-  // EURUSD 的五位报价由 TradingView 的 OANDA 示例和 FOREXCOM 仓位工具的报价核对。
-  const source = symbol.trim().toUpperCase().split(':')
-  if (source.length > 2 || (source.length === 2 && !['FOREXCOM', 'OANDA'].includes(source[0]))) return null
-  return /^(?:EURUSD|EUR[\/_-]USD)$/.test(source.at(-1) ?? '') ? 0.00001 : null
+  // Offline specifications verified from TradingView symbol metadata (minmov / pricescale).
+  // Unqualified journal names use the trader's reference charts. Explicit feeds stay distinct.
+  const key = symbol.trim().toUpperCase().replace(/[\/_-]/g, '')
+  switch (key) {
+    case 'FOREXCOM:EURUSD': case 'OANDA:EURUSD': case 'EURUSD': return 0.00001
+    case 'FOREXCOM:XAUUSD': case 'XAUUSD': return 0.01
+    case 'BINANCE:BTCUSDT.P': case 'BTCUSDT.P': case 'BTCUSDT': case 'BTCUSD': return 0.1
+    default: return null
+  }
 }
 
 export function distanceInTradingViewTicks(symbol: string, distance: number | null): number | null {
   const size = tradingViewTickSize(symbol)
   if (size === null || distance === null || !Number.isFinite(distance) || distance < 0) return null
-  return Number((distance / size).toFixed(6))
+  return Math.round(Number((distance / size).toFixed(8)))
 }
 
 export function stopPipsToTicks(symbol: string, pips: number | null): number | null {

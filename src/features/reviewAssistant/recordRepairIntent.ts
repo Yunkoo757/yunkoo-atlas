@@ -1,5 +1,5 @@
 export const RECORD_REPAIR_LABELS = {
-  note: '复盘正文', stopPips: '止损点数', initialStop: '初始止损价', session: '交易时段', timeframe: '交易周期',
+  note: '复盘正文', stopPips: '初始止损距离', initialStop: '初始止损价', session: '交易时段', timeframe: '交易周期',
   strategy: '策略', position: '登记仓位',
 } as const
 
