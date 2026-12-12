@@ -1,7 +1,7 @@
 {
   "policy": "Historical design assets retained in place; excluded from application build; no Git history rewrite",
-  "baselineFiles": 252,
-  "baselineBytes": 56603869,
+  "baselineFiles": 186,
+  "baselineBytes": 43401890,
   "groups": {
     "app-icon-family-20261002": {
       "files": 17,
@@ -46,21 +46,6 @@
     "icon-concepts": {
       "files": 21,
       "bytes": 14463,
-      "archives": []
-    },
-    "list-visual-study": {
-      "files": 38,
-      "bytes": 7239762,
-      "archives": []
-    },
-    "rewamp-review-20260923": {
-      "files": 11,
-      "bytes": 605743,
-      "archives": []
-    },
-    "rewamp-showroom-20260923": {
-      "files": 17,
-      "bytes": 5356474,
       "archives": []
     },
     "trade-list-symbol-icons-20260831": {

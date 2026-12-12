@@ -11,9 +11,6 @@
 | [atlas-tv-ip-icons-20261005](atlas-tv-ip-icons-20261005/) | 28 | 20.20 MB |
 | [atlas-tv-reference-icons-20261005](atlas-tv-reference-icons-20261005/) | 89 | 20.23 MB |
 | [icon-concepts](icon-concepts/) | 21 | 0.01 MB |
-| [list-visual-study](list-visual-study/) | 38 | 6.90 MB |
-| [rewamp-review-20260923](rewamp-review-20260923/) | 11 | 0.58 MB |
-| [rewamp-showroom-20260923](rewamp-showroom-20260923/) | 17 | 5.11 MB |
 | [trade-list-symbol-icons-20260831](trade-list-symbol-icons-20260831/) | 5 | 0.46 MB |
 
 机器可读清单与 ZIP 校验值见 [asset-catalog.json](asset-catalog.json)。基线不包含本索引及清单文件本身。
