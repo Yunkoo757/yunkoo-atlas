@@ -104,6 +104,7 @@ interface WorkspaceProps {
   visible: boolean
   onClose(): void
   onPhase(phase: AssistantPhase): void
+  pendingTarget?: import("./reviewTarget").ReviewAssistantTarget
   pendingPrompt?: string | null
   onConsumePendingPrompt?(): void
 }
@@ -113,7 +114,7 @@ export function AssistantWorkspace(props: WorkspaceProps) {
   return <LibraryAssistantWorkspace key={librarySession} {...props} />
 }
 
-function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, onConsumePendingPrompt }: WorkspaceProps) {
+function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingTarget, pendingPrompt, onConsumePendingPrompt }: WorkspaceProps) {
   const { currentTradingDayKey, tradingDayStartHour } = useBusinessDateAnchor()
   const location = useLocation()
   const navigate = useNavigate()
@@ -429,7 +430,7 @@ function LibraryAssistantWorkspace({ visible, onClose, onPhase, pendingPrompt, o
       trade.openedAt.slice(0, 10) <= end).map(trade => trade.symbol))].sort()
   }, [trades])
 
-  const send = useCallback(async (overrideText?: string, sendOptions?: { forceLocal?: boolean }) => {
+  const send = useCallback(async (overrideText?: string, sendOptions?: { forceLocal?: boolean; target?: import("./reviewTarget").ReviewAssistantTarget }) => {
     const rawQuestion = (overrideText ?? conversation.input).trim()
     if (!rawQuestion || waiting || resetting || applyingRef.current || !context) return
     if (voice.listening) voice.stop()
@@ -665,14 +666,27 @@ ${proposal.rule.text}`, evidence: [], verified: true }
       ? { ...scope, selectedSubset: true as const, visibleIds: selectedVisibleIds?.filter(id => visible?.has(id)) ?? [] }
       : scope
     const isPreset = rawQuestion === WEEKLY_EVIDENCE_QUESTION
+    let ambiguousRef = ''
+    const presetTarget = sendOptions?.target ?? selectedWeek
+    if (isPreset && presetTarget.librarySession !== sessionId) return
     const plan = planAssistantQuestion({
-      question: rawQuestion, scope: isPreset ? { kind: 'week', mode: 'weekly-trades', target: selectedWeek, symbol: '' } : questionScope,
-      currentWeek: isPreset ? selectedWeek : week, symbolCatalog, symbolsFor, strategies,
+      question: rawQuestion, scope: isPreset ? { kind: 'week', mode: 'weekly-trades', target: presetTarget, symbol: '' } : questionScope,
+      currentWeek: isPreset ? presetTarget : week, symbolCatalog, symbolsFor, strategies,
       currentRecordSymbol: scopeTrade?.symbol,
       workbenchSymbols: context.auditedTrades?.map(trade => trade.symbol),
-      findRecord: ref => trades.find(trade => !trade.deletedAt && trade.ref.toUpperCase() === ref.toUpperCase()),
+      findRecord: ref => {
+        const matches = trades.filter(trade => !trade.deletedAt && trade.ref.toUpperCase() === ref.toUpperCase())
+        if (matches.length <= 1) return matches[0]
+        if (scopeTrade && matches.includes(scopeTrade)) return scopeTrade
+        ambiguousRef = ref
+        return undefined
+      },
       previous: conversation.turns.at(-1)?.plan, openedRef: conversation.followUpRef,
     })
+    if (ambiguousRef) {
+      setSendError('编号 ' + ambiguousRef + ' 对应多条记录，请先打开目标详情再提问。')
+      return
+    }
     const { scope: effectiveScope, topic } = plan
     const excerpt = effectiveScope.kind === 'record' && scope.kind === 'record' && effectiveScope.tradeId === scope.tradeId
       ? effectiveExcerpt : ''
@@ -854,8 +868,8 @@ ${proposal.rule.text}`, evidence: [], verified: true }
   useEffect(() => {
     if (!visible || !pendingPrompt || !context) return
     onConsumePendingPrompt?.()
-    void send(pendingPrompt)
-  }, [visible, pendingPrompt, context, onConsumePendingPrompt, send])
+    void send(pendingPrompt, { target: pendingTarget })
+  }, [visible, pendingPrompt, pendingTarget, context, onConsumePendingPrompt, send])
 
   if (!visible) return null
 

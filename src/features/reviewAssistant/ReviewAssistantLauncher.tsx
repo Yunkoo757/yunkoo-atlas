@@ -19,7 +19,7 @@ export function ReviewAssistantLauncher({ triggerHost }: { triggerHost: HTMLElem
 }
 
 function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
-  const [state, setState] = useState<{ mounted: boolean; visible: boolean; prompt: string | null }>(
+  const [state, setState] = useState<{ mounted: boolean; visible: boolean; prompt: string | null; target?: import('./reviewTarget').ReviewAssistantTarget }>(
     { mounted: false, visible: false, prompt: null },
   )
   const [phase, setPhase] = useState<AssistantPhase>('idle')
@@ -40,8 +40,8 @@ function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
     return () => cancelAnimationFrame(frame)
   }, [state.visible])
 
-  const open = useCallback((prompt: string) => {
-    setState({ mounted: true, visible: true, prompt })
+  const open = useCallback((prompt: string, target?: import('./reviewTarget').ReviewAssistantTarget) => {
+    setState({ mounted: true, visible: true, prompt, target })
   }, [])
 
   const close = useCallback(() => {
@@ -56,7 +56,7 @@ function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
     const off = registerShortcutHandlers({ 'global.toggleReviewAssistant': toggle })
     const onOpen = (e: Event) => {
       const p = (e as CustomEvent<{ prompt?: string }>).detail?.prompt
-      if (p) open(p)
+      if (p) open(p, (e as CustomEvent).detail.target)
       else toggle()
     }
     window.addEventListener('atlas:ai-open', onOpen)
@@ -84,7 +84,7 @@ function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
       : <div className="review-assistant-launcher">{control}</div>}
     {state.mounted && (
       <Suspense fallback={null}>
-        <Workspace visible={state.visible} onClose={close} onPhase={setPhase} pendingPrompt={state.prompt}
+        <Workspace visible={state.visible} onClose={close} onPhase={setPhase} pendingPrompt={state.prompt} pendingTarget={state.target}
           onConsumePendingPrompt={() => setState(previous => ({ ...previous, prompt: null }))} />
       </Suspense>
     )}

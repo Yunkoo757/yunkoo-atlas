@@ -17,7 +17,9 @@ export function getNextTradeRef(
 
 export function buildQuickNoteRecord(input: {
   note: QuickNote
-  kind: 'live' | 'case'
+  kind: 'live' | 'case' | 'paper'
+  side?: Trade['side']
+  caseType?: Trade['caseType']
   id: string
   ref: string
   strategyId: string
@@ -34,11 +36,11 @@ export function buildQuickNoteRecord(input: {
     id: input.id,
     ref: input.ref,
     symbol,
-    side: 'long',
+    side: input.side ?? 'long',
     status: 'planned',
     conviction: 'medium',
     tradeKind: input.kind,
-    liveStageId: input.liveStageId,
+    ...(input.kind === 'paper' ? {} : { liveStageId: input.liveStageId }),
     strategyId: input.strategyId,
     timeframe: DEFAULT_TIMEFRAME,
     tags: [],
@@ -54,10 +56,12 @@ export function buildQuickNoteRecord(input: {
     openedAt,
     recordedAt: now.toISOString(),
     closedAt: null,
-    note: input.note.contentHtml,
+    note: input.note.titleMode === 'manual' && input.note.title.trim()
+      ? '<h2>' + input.note.title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</h2>' + input.note.contentHtml
+      : input.note.contentHtml,
   }
   if (candidate.tradeKind !== 'case') return candidate
-  const classified = applyCaseClassificationMutation(candidate, { caseType: 'exemplar' })
+  const classified = applyCaseClassificationMutation(candidate, { caseType: input.caseType ?? 'exemplar' })
   if (!classified.ok) throw new Error('无法创建案例草稿')
   return classified.trade
 }

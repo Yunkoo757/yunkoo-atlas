@@ -1,4 +1,4 @@
-import { createBackup, rotateBackups } from './backup'
+import { createVerifiedBackup, rotateBackups } from './backup'
 import { ensureLibraryDirs } from './paths'
 import { LibraryBusyError, type LibraryOperationGate } from './sessionGate'
 import type { LibraryStorage } from './storage'
@@ -37,8 +37,8 @@ export class LibraryAutoBackup {
 
   private async tick(storage: LibraryStorage): Promise<void> {
     try {
-      const backup = await this.gate.tryRunExclusive(() => createBackup(storage, { rotate: true }))
-      if (backup) return
+      const backup = await this.gate.tryRunExclusive(() => createVerifiedBackup(storage, { rotate: true }))
+      if (backup?.status === 'verified') return
     } catch (error) {
       if (error instanceof LibraryBusyError) return
     }

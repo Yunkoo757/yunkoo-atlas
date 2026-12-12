@@ -13,7 +13,7 @@ import { stopRegistrationField, type StopRegistrationField } from './stopRegistr
 import { questionSymbols, weeklyAverageMetric, type WeeklyAverageMetric } from './weeklyAverage'
 import { weeklyReviewRequest, type WeeklyReviewRequest } from './weeklyReviewQuestion'
 import { performanceRequest, type PerformanceRequest } from './tradePerformance'
-import type { ReviewAssistantTarget } from './reviewTarget'
+import { WEEKLY_EVIDENCE_QUESTION, type ReviewAssistantTarget } from './reviewTarget'
 
 type AssistantTopic = WeeklyReviewRequest
   | { kind: 'average'; metric: WeeklyAverageMetric }
@@ -92,7 +92,7 @@ export function planAssistantQuestion(input: {
   const position = positionMetric(question)
   const explicitRefs = requestedRecordRefs(scopeQuestion)
   const recordQuestion = singular.test(scopeQuestion) || explicitRefs.length > 0
-  const date = !singular.test(scopeQuestion) ? explicitWeek(scopeQuestion, currentWeek.weekStart) : undefined
+  const date = question !== WEEKLY_EVIDENCE_QUESTION && !singular.test(scopeQuestion) ? explicitWeek(scopeQuestion, currentWeek.weekStart) : undefined
   const mentionsWeek = date !== undefined || /周内|周度|全周|整周|当周/.test(scopeQuestion)
   const leadsWithFollowUp = followUpLead.test(question) || Boolean(position && /我.{0,3}(?:登记|录入|填写|填)了/.test(question))
   const isFollowUp = !recordQuestion && (repair !== undefined || leadsWithFollowUp || followUpEnding.test(question))

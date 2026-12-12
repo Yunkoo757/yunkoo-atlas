@@ -347,3 +347,16 @@ export function testReplacingLibraryNeverPublishesOldOpeningRequestsAgainstNewTr
     useSaveStatus.setState(saveStatus, true)
   }
 }
+
+export function testPaperOpenWithoutLiveSetup() {
+  const previous = useStore.getState()
+  try {
+    const paper: Trade = { ...trade('paper', 'planned'), tradeKind: 'paper' }
+    setGateFixture([paper])
+    assert(useStore.getState().requestTradeOpen('paper') === 'opened', '模拟交易可直接开仓')
+    assert(useStore.getState().trades[0]?.status === 'open', '必须实际进入持仓状态')
+    assert(!useStore.getState().pendingTradeOpenRequest, '模拟盘不产生实盘确认')
+  } finally {
+    restore(previous)
+  }
+}

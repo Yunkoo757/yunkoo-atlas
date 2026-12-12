@@ -28,8 +28,10 @@ export type ListFilterType =
   | 'period'
   | 'missed'
   | 'incomplete'
+  | 'pending-review'
 
 export interface ListFilter {
+  includeBothKinds?: boolean
   type: ListFilterType
   strategyId?: string
   period?: CalendarPeriod

@@ -16,7 +16,7 @@ import {
   type ImportPreview,
   type TradeField,
 } from '@/lib/csvImport'
-import type { Trade } from '@/data/trades'
+import { TRADE_KIND_META, type Trade } from '@/data/trades'
 import { formatTradeCashPnl } from '@/lib/cashCurrency'
 import {
   buildContentSignature,
@@ -48,6 +48,7 @@ export function CsvImportModal({ open, onClose }: Props) {
 
   const [step, setStep] = useState<'upload' | 'map' | 'preview' | 'done'>('upload')
   const [csvResult, setCsvResult] = useState<ReturnType<typeof parseCsv> | null>(null)
+  const [defaultCurrency, setDefaultCurrency] = useState('USD')
   const [mapping, setMapping] = useState<FieldMapping>({})
   const [previews, setPreviews] = useState<ImportPreview[]>([])
   const [error, setError] = useState('')
@@ -101,7 +102,13 @@ export function CsvImportModal({ open, onClose }: Props) {
         setError('CSV 文件为空或格式不正确')
         return
       }
+      const invalidIndex = result.rows.findIndex(row => row.length !== result.headers.length)
+      if (invalidIndex >= 0) {
+        setError('第 ' + (invalidIndex + 1) + ' 条记录列数与表头不一致，请检查引号和分隔符')
+        return
+      }
       setCsvResult(result)
+      setDefaultCurrency('USD')
       setMapping(autoMapFields(result.headers))
       setStep('map')
     } catch {
@@ -130,7 +137,7 @@ export function CsvImportModal({ open, onClose }: Props) {
     requestGenerationRef.current = requestGeneration
     const pre: ImportPreview[] = []
     for (let i = 0; i < csvResult.rows.length; i++) {
-      pre.push(mapRowToTrade(csvResult.rows[i] ?? [], mapping, i, strategies))
+      pre.push(mapRowToTrade(csvResult.rows[i] ?? [], mapping, i, strategies, defaultCurrency))
     }
     setPreviews(pre)
     setStep('preview')
@@ -375,6 +382,10 @@ export function CsvImportModal({ open, onClose }: Props) {
             <p className="csv-map-hint">
               已匹配 {Object.keys(mapping).length} 列
             </p>
+            {usedFields.has('pnl') && <div className="csv-map-hint">
+              无币种标记的盈亏按 <Select value={defaultCurrency} onValueChange={setDefaultCurrency}
+                ariaLabel="默认盈亏币种" options={['USD', 'CNY', 'EUR', 'GBP', 'JPY', 'HKD', 'AUD', 'CAD', 'CHF', 'SGD'].map(value => ({ value, label: value }))} /> 导入
+            </div>}
             <div className="csv-map-table-wrap">
               <table className="csv-map-table">
                 <thead>
@@ -419,6 +430,7 @@ export function CsvImportModal({ open, onClose }: Props) {
         {/* Step 3: Preview */}
         {step === 'preview' && (
           <div className="csv-preview-area">
+            <p className="csv-preview-summary">未指定类型按实盘导入，未注明币种的纯数字盈亏按 {defaultCurrency} 处理。请核对映射。</p>
             <p className="csv-preview-summary">
               可导入 <strong>{previews.filter(shouldImportPreview).length}</strong> / {previews.length} 行
               {previews.some(row => row.errors.length > 0) && <> · {previews.filter(row => row.errors.length > 0).length} 行有误</>}
@@ -443,6 +455,8 @@ export function CsvImportModal({ open, onClose }: Props) {
                   ...current, [preview.rowIndex]: !current[preview.rowIndex],
                 })) : undefined}
               >
+                <dt>类型</dt><dd>{TRADE_KIND_META[preview.trade.tradeKind ?? 'live'].label}</dd>
+                <dt>币种</dt><dd>{preview.trade.cashCurrency ?? '—'}</dd>
                 <dt>入场</dt><dd>{preview.trade.entry ?? '—'}</dd>
                 <dt>出场</dt><dd>{preview.trade.exit ?? '—'}</dd>
                 <dt>现金盈亏</dt><dd>{formatTradeCashPnl(preview.trade, null, privacyMode)}</dd>

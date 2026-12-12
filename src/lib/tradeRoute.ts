@@ -33,11 +33,12 @@ export function findTradeByRouteParam(
   const exact = trades.find((t) => t.id === param)
   if (exact) return exact
   const upper = param.toUpperCase()
-  return trades.find((t) => t.ref === param || t.ref.toUpperCase() === upper)
+  const matches = trades.filter(t => t.ref.toUpperCase() === upper)
+  return matches.length === 1 ? matches[0] : undefined
 }
 
-export function tradeDetailPath(trade: Pick<Trade, 'ref'>): string {
-  return `/trade/${trade.ref}`
+export function tradeDetailPath(trade: Pick<Trade, 'id' | 'ref'>): string {
+  return '/trade/' + encodeURIComponent(trade.id)
 }
 
 export function workbenchDetailFrom(

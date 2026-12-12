@@ -195,10 +195,11 @@ export async function createVerifiedBackup(
   storage: LibraryStorage,
   options: BackupOptions = {},
 ): Promise<CreatedBackupVerification | null> {
-  const file = createBackup(storage, options)
+  const file = createBackup(storage, { ...options, rotate: false })
   if (!file) return null
   const target = storage.getOpenedTarget()
   const verification = await verifyBackupAtPath(target.libraryPath, file, target.libraryId)
+  if (verification.status === 'verified' && options.rotate) rotateBackups(storage.getPaths().backups, { preserve: file })
   return { ...verification, path: file }
 }
 
@@ -380,6 +381,12 @@ interface BackupRetention {
   maxTotalSize?: number
 }
 
+let pendingRestoreName: string | null = null
+
+export function protectPendingRestore(name: string | null) {
+  pendingRestoreName = name
+}
+
 export function rotateBackups(
   backupsDir: string,
   { preserve, maxCount = DEFAULT_MAX_BACKUPS, maxTotalSize = DEFAULT_MAX_TOTAL_SIZE }: BackupRetention = {},
@@ -398,7 +405,7 @@ export function rotateBackups(
 
     // 写入时保留本次回执；启动轮换没有回执，按原有规则保留日期最新的一份。
     const protectedFile = files.find(file => file.path === preserve) ?? files[0]
-    const candidates = files.filter(file => file !== protectedFile).sort((a, b) =>
+    const candidates = files.filter(file => file !== protectedFile && path.basename(file.path) !== pendingRestoreName).sort((a, b) =>
       Number(b.nonEmpty) - Number(a.nonEmpty) ||
       Number(b.verified) - Number(a.verified) ||
       b.timestamp - a.timestamp,

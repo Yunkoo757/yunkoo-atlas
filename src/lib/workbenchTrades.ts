@@ -15,7 +15,7 @@ import {
   type TradeSessionKind,
 } from '@/lib/tradeView'
 import { filterStageOwnedRecords, type StageScope } from '@/lib/stageArchive'
-import { isTradeIncomplete } from '@/lib/tradeWorkflow'
+import { isTradeIncomplete, isPendingReviewTrade } from '@/lib/tradeWorkflow'
 
 function shouldApplyStageScope(filter: ListFilter): boolean {
   if (filter.tradeKind === 'paper') return false
@@ -142,6 +142,9 @@ function matchesListFilter(
     case 'missed':
       if (!isMissed(trade.status)) return false
       break
+    case 'pending-review':
+      if (!isPendingReviewTrade(trade)) return false
+      break
     case 'incomplete':
       if (!isTradeIncomplete(trade)) return false
       break
@@ -168,7 +171,7 @@ function matchesListFilter(
   // 三域隔离：交易日志系统视图未显式声明时默认实盘；案例 / 模拟必须自带 tradeKind。
   const scopedKind =
     filter.tradeKind ??
-    (filter.type === 'starred' || filter.type === 'missed' || filter.type === 'active' || filter.type === 'incomplete'
+    (filter.includeBothKinds || filter.analysisScope ? undefined : filter.type === 'starred' || filter.type === 'missed' || filter.type === 'active' || filter.type === 'incomplete'
       ? 'live'
       : undefined)
   if (scopedKind) {
@@ -185,7 +188,7 @@ function matchesListFilter(
 
 export function canHideClosedTrades(filter?: ListFilter, status?: TradeStatus | null): boolean {
   return !filter?.analysisScope && filter?.tradeKind !== 'case' &&
-    filter?.type !== 'starred' && filter?.type !== 'missed' && filter?.type !== 'incomplete' &&
+    filter?.type !== 'starred' && filter?.type !== 'missed' && filter?.type !== 'incomplete' && filter?.type !== 'pending-review' &&
     !(status && isHiddenWhenClosedFilter(status))
 }
 

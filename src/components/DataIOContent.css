@@ -270,11 +270,11 @@
   line-height: var(--type-metadata-line-height);
 }
 
-.dio-dup-reason {
-  display: inline-block;
-  margin-right: 6px;
-  color: var(--warn);
-  font-weight: var(--font-weight-semibold);
+.dio-dup-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-control-gap);
 }
 
 .dio-restore-file {

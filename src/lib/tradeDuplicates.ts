@@ -275,7 +275,9 @@ export function groupObviousDuplicates(trades: readonly Trade[]): DuplicateGroup
       trade.backtestProjectId, trade.sourceTradeId, trade.symbol, trade.side, trade.status,
       trade.openedAt, trade.entry, trade.size, trade.closedAt, trade.exit,
       trade.pnl, trade.cashCurrency, trade.rMultiple,
-      trade.settlement?.source, openingIds, noteText,
+      trade.settlement, openingIds, noteText, trade.note, trade.comments,
+      trade.strategyId, trade.tags, trade.mistakeTags, trade.timeframe, trade.session,
+      trade.reviewStatus, trade.reviewCategory, trade.caseType, trade.stopLoss, trade.decisionImageId,
     ])
     const members = buckets.get(key)
     if (members) members.push(trade)

@@ -27,6 +27,14 @@ function DetailProbe() {
   return <main data-converted-case-path data-source-search={location.state?.from?.search}>{location.pathname}</main>
 }
 
+async function confirmConversion() {
+  const find = () => document.querySelector<HTMLButtonElement>('[data-confirm-conversion]')
+  await waitFor(() => find() && !find()!.disabled, '应先展示可确认的草稿属性')
+  const button = find()!
+  button.click()
+  button.click()
+}
+
 async function run() {
   const previous = useStore.getState(), root = createRoot(document.getElementById('root')!)
   const storage = getStorage()
@@ -81,6 +89,7 @@ async function run() {
     const convertLive = document.querySelector<HTMLButtonElement>('[data-note-convert-live]')!
     assert(convert && !convert.disabled, '转为案例入口必须可用')
     convert.click()
+    await confirmConversion()
     convert.click()
     convertLive.click()
     await waitFor(() => assetSaveCalls === 1 && convert.disabled && convertLive.disabled, '图片冲洗期间两个转换按钮必须共用禁用状态')
@@ -100,7 +109,7 @@ async function run() {
     assert(created.note.includes('这是转案例前最后补充的观察。'), '转换必须先提交仍未防抖落入store的随记正文')
     const firstAssetIds = collectAssetIdsFromHtml([created.note])
     assert(firstAssetIds.length === 1 && await storage.getAssetForExport(firstAssetIds[0]), '转换必须保留实际持久化的原图')
-    assert(document.querySelector('[data-converted-case-path]')!.textContent === '/trade/CAS-41', '转换后导航到新案例编号')
+    assert(document.querySelector('[data-converted-case-path]')!.textContent === '/trade/' + created.id, '转换后导航到新案例 ID')
     assert(document.querySelector('[data-converted-case-path]')?.getAttribute('data-source-search') === '?q=demo', '转为案例应保留随记列表搜索作为返回来源')
     assert(created.caseType === 'exemplar' && created.masteryState === 'new' && created.reviewStatus === 'unreviewed', '新案例使用正常案例分类')
     assert(useStore.getState().quickNotes[0].id === note.id && useStore.getState().quickNotes[0].contentHtml === created.note, '转换保留原随记及其最新正文')
@@ -122,6 +131,7 @@ async function run() {
     const retryCase = document.querySelector<HTMLButtonElement>('[data-note-convert-case]')!
     const savesBeforeFailure = assetSaveCalls
     retryLive.click()
+    await confirmConversion()
     retryLive.click()
     retryCase.click()
     await waitFor(() => assetSaveCalls > savesBeforeFailure && retryLive.disabled && retryCase.disabled, '交易转换也必须在冲洗前取得同一把锁')
@@ -131,6 +141,7 @@ async function run() {
     assert(getNoteDraft(noteDraftKey('quickNote', note.id))?.includes('失败后仍需保留的观察。'), '冲洗失败必须保留最新正文草稿')
     assert(useStore.getState().trades.find(trade => trade.id === created.id)?.note === created.note, '转换失败不得覆盖已生成的案例和原图')
     retryLive.click()
+    await confirmConversion()
     retryLive.click()
     retryCase.click()
     await waitFor(() => !!document.querySelector('[data-converted-case-path]'), '修复保存后应允许正常重试转换')
@@ -148,6 +159,7 @@ async function run() {
     routeGate.current = new Promise<void>(resolve => { finishRoute = resolve })
     const fastCase = document.querySelector<HTMLButtonElement>('[data-note-convert-case]')!
     fastCase.click()
+    await confirmConversion()
     await waitFor(() => useStore.getState().trades.length === 4, '快速冲洗后应生成一条案例')
     assert(fastCase.isConnected && fastCase.disabled && isQuickNoteConverting(note.id), '成功转换到路由离开前必须继续持有锁并禁用旧控件')
     fastCase.click()
@@ -166,6 +178,7 @@ async function run() {
     const savesBeforeDelete = assetSaveCalls
     deleteEditor.chain().focus('end').setImage({ src: image }).createParagraphNear().run()
     document.querySelector<HTMLButtonElement>('[data-note-convert-case]')!.click()
+    await confirmConversion()
     await waitFor(() => assetSaveCalls > savesBeforeDelete, '删除来源测试必须先进入慢冲洗')
     document.querySelector<HTMLButtonElement>('[aria-label="删除随记"]')!.click()
     await waitFor(() => document.querySelector('[role="dialog"]'), '删除随记确认没有打开')
@@ -186,6 +199,7 @@ async function run() {
     openNote()
     await waitFor(() => !!document.querySelector<HTMLElement>('[aria-label="随记正文"]')?.isContentEditable, '转换终结后重新写入的随记必须仍可编辑')
     document.querySelector<HTMLButtonElement>('[data-note-convert-case]')!.click()
+    await confirmConversion()
     await waitFor(() => document.querySelector('[data-converted-case-path]') && useStore.getState().trades.length === 5, '屏障排空后后续主动转换必须仍可正常写入')
     await waitForPendingStorageOperations()
 
@@ -196,6 +210,7 @@ async function run() {
     const savesBeforeLeaving = assetSaveCalls
     turningAway.chain().focus('end').setImage({ src: image }).createParagraphNear().run()
     document.querySelector<HTMLButtonElement>('[data-note-convert-case]')!.click()
+    await confirmConversion()
     await waitFor(() => assetSaveCalls > savesBeforeLeaving, '转换应等待截图落盘')
     navigate!('/elsewhere')
     await waitFor(() => document.querySelector('[data-conversion-away]'), '用户应可在保存期间继续浏览')
@@ -215,6 +230,7 @@ async function run() {
     const beforeLeave = assetSaveCalls
     editorBeforeLeave.chain().focus('end').setImage({ src: image }).createParagraphNear().run()
     document.querySelector<HTMLButtonElement>('[data-note-convert-case]')!.click()
+    await confirmConversion()
     await waitFor(() => assetSaveCalls > beforeLeave, '离页过渡必须发生在图片保存期间')
     let finishPage!: () => void
     awayGate = new Promise(resolve => { finishPage = resolve })

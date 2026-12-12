@@ -457,3 +457,12 @@ export function testRiskDataIssuesExcludeNonCurrentStageRecords(): void {
 export function testRiskDataIssuesAreEmptyForCompleteCurrentCycle(): void {
   assert(resolveRiskDataIssues(fixture({ pnls: [-1_000, 2_000] })).length === 0, '完整风险数据不得生成修复项')
 }
+
+export function testWeekCoverageRetainsPriorMonthUnknown(): void {
+  const input = fixture({ pnls: [-1000] })
+  input.currentTradingDayKey = '2026-08-01'
+  input.trades[0] = { ...input.trades[0]!, pnl: null, rMultiple: null, entry: 0, exit: null, resultSource: undefined }
+  const result = resolveRiskOutcomes(input)
+  assert(result.week.coverage === 'unknown' && result.month.coverage !== 'unknown', '跨月当周与当月应各自计算')
+  assert(result.gateCoverage === 'unknown' && result.unknownReasons.length > 0, '开仓门禁必须保留上月同周的未知结果')
+}

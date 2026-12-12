@@ -1,4 +1,4 @@
-import { finalizeTrade, mapRowToTrade, type FieldMapping } from '@/lib/csvImport'
+import { parseCsv, autoMapFields, finalizeTrade, mapRowToTrade, type FieldMapping } from '@/lib/csvImport'
 import type { Strategy } from '@/data/strategies'
 
 const strategy: Strategy = {
@@ -103,4 +103,17 @@ export function testCsvPreviewRequiresRealDatesAndKeepsSourceCalendarDays(): voi
     if (zone === undefined) delete process.env.TZ
     else process.env.TZ = zone
   }
+}
+
+export function testCsvMultilineAndCurrencyMapping(): void {
+  const csv = parseCsv('品种,类型,币种,盈亏,正文\nEURUSD,模拟盘,EUR,"€1,230","一行\n第二行""引用"""')
+  assert(csv.rows.length === 1 && csv.rows[0]?.[4] === '一行\n第二行"引用"', '正文应保留换行和引号')
+  const fields = autoMapFields(csv.headers)
+  const preview = mapRowToTrade(csv.rows[0]!, fields, 0, [strategy])
+  assert(preview.trade.tradeKind === 'paper' && preview.trade.cashCurrency === 'EUR' && preview.trade.pnl === 1230, '正确解析模拟盘与欧元')
+  assert(preview.trade.note === '<p>一行<br>第二行&quot;引用&quot;</p>', '多行正文在编辑器中可见且保留纯文本')
+  const plain = mapRowToTrade(['BTC', '模拟盘', '', '110', '<测试>'], fields, 0, [strategy], 'HKD')
+  assert(plain.trade.cashCurrency === 'HKD' && plain.trade.note === '<p>&lt;测试&gt;</p>', '应用指定的默认币种并转义正文')
+  const invalid = mapRowToTrade(['BTC', '未定义', 'USD', '€10abc'], fields, 0, [strategy])
+  assert(invalid.errors.length >= 3, '类型未知、币种冲突和非法金额均需报错')
 }

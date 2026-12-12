@@ -36,8 +36,7 @@ export function auditRecordReadiness(trade: Trade, execution: Trade | null = tra
       if (prices.registeredChartTicks == null && prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null) gaps.push('missingStop')
     } else if (prices.recordedEntry !== null && plannedStopDistance(prices, execution.side) === null) {
       gaps.push('invalidPlannedStop')
-    }
-    if (prices.registeredChartTicks == null && prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null &&
+    } else if (prices.registeredChartTicks == null && prices.registeredStopPips == null && prices.quoteStopPoints?.registered == null &&
       stopDistanceUnit(execution.settlement?.symbol ?? execution.symbol) !== null) {
       gaps.push('missingStopPips')
     }
@@ -74,7 +73,8 @@ export function auditWeeklyReadiness(
   let provisional = 0
   for (const item of included.values()) {
     const { trade } = item
-    const gaps = auditRecordReadiness(trade)
+    // 未确认平仓周的记录先补时间，确认归属后再进入止损距离补录队列。
+    const gaps = auditRecordReadiness(trade).filter(gap => !item.provisional || gap !== 'missingStopPips')
     if (item.provisional) provisional++
     if (gaps.length) {
       rows.push({ ...item, gaps })

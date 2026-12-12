@@ -34,6 +34,7 @@ const TRADE_MORE_GROUPS: ViewGroup[] = [
     label: '状态',
     items: [
       { id: 'active', label: '进行中', pathname: '/active' },
+      { id: 'pending-review', label: '待复盘', pathname: '/list', search: '?view=pending-review' },
     ],
   },
   {
@@ -120,7 +121,7 @@ export type JournalViewState = {
 type JournalView = WorkspaceViewTarget & { saved?: SavedTradeView }
 
 export const JOURNAL_ROUTE_VIEW_LABELS: Readonly<Record<string, string>> = {
-  active: '进行中', starred: '星标交易', missed: '错过机会', incomplete: '待补全',
+  active: '进行中', starred: '星标交易', missed: '错过机会', incomplete: '待补全', 'pending-review': '待复盘',
 }
 
 export function getJournalViewState(state: unknown): JournalViewState | undefined {

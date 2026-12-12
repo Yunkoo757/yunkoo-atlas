@@ -510,7 +510,7 @@ function applyTradeFieldPatch(previous: Trade, patch: TradeFieldPatch, tradingDa
     ...previous,
     ...patch,
     ...reviewPatch,
-    ...('closedAt' in patch
+    ...('closedAt' in patch && (previous.closedAt !== patch.closedAt || previous.closedTradingDayKey === undefined)
       ? { closedTradingDayKey: closedTradingDayKeyFromClosedAt(patch.closedAt ?? null, tradingDayStartHour) ?? undefined }
       : {}),
   })
@@ -749,18 +749,18 @@ const initializeStore: StateCreator<State> = (set, get, store) => ({
       upsertWeeklyReview: (review) =>
         set((state) => {
           const currentLiveStageId = currentLiveStageIdForWrite(state)
-          const existing = state.weeklyReviews.find((item) =>
-            item.id === review.id || (
-              item.liveStageId === currentLiveStageId &&
-              item.weekStart === review.weekStart
-            ),
-          )
           const currentStage = state.liveStages.find((stage) => stage.id === currentLiveStageId)!
           const periodOwner = stageContainsWeeklyReviewPeriod(currentStage, review.weekStart, review.weekEnd)
             ? currentStage
             : [...state.liveStages]
                 .filter((stage) => stageContainsWeeklyReviewPeriod(stage, review.weekStart, review.weekEnd))
                 .sort((left, right) => right.sequence - left.sequence)[0]
+          const existing = state.weeklyReviews.find(item => item.id === review.id)
+          if (existing && (existing.weekStart !== review.weekStart || (review.liveStageId !== undefined && existing.liveStageId !== review.liveStageId))) return state
+          const requested = state.liveStages.find(stage => stage.id === review.liveStageId)
+          if (!existing && requested?.status === 'archived' && periodOwner?.id !== requested.id) return state
+          if (!existing && state.weeklyReviews.some(item =>
+            item.liveStageId === (periodOwner?.id ?? null) && item.weekStart === review.weekStart)) return state
           // 新建历史周复盘必须归入真正覆盖该周的阶段。跨阶段周没有合法
           // 单一归属时保持 null，进入显式待整理队列，绝不能生成无法落盘的快照。
           const ownedCandidate = existing
@@ -1207,6 +1207,11 @@ const initializeStore: StateCreator<State> = (set, get, store) => ({
         return updatedStatus ? 'updated' : 'unchanged'
       },
       requestTradeOpen: (id, returnFocus) => {
+        const target = get().trades.find(item => item.id === id && !item.deletedAt)
+        if (target?.tradeKind === 'paper') {
+          get().setStatus(id, 'open')
+          return 'opened'
+        }
         let result: TradeOpenRequestResult = 'not-found'
         set((s) => {
           const currentStage = getCurrentLiveStage(s.liveStages, s.currentLiveStageId)
@@ -1280,7 +1285,7 @@ const initializeStore: StateCreator<State> = (set, get, store) => ({
             status,
             closedAt: patch.closedAt ?? previous.closedAt ?? getTradingDayKey(new Date(), s.display.tradingDayStartHour),
             closedTradingDayKey:
-              Object.prototype.hasOwnProperty.call(patch, 'closedAt') || previous.closedTradingDayKey === undefined
+              (patch.closedAt != null && patch.closedAt !== previous.closedAt) || !isExecutedClosed(previous.status) || previous.closedTradingDayKey === undefined
                 ? closedTradingDayKeyFromClosedAt(
                     patch.closedAt ?? previous.closedAt ?? getTradingDayKey(new Date(), s.display.tradingDayStartHour),
                     s.display.tradingDayStartHour,

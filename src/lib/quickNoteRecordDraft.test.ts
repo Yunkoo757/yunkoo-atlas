@@ -73,3 +73,11 @@ export function testQuickNoteCaseKeepsNormalReviewSchedulingAndClassification():
   assert.equal(buildReviewSessionPool([assessed.trade], { ...filters, reviewTiming: 'all' }, new Set(), '2026-09-10', 0, context).length, 1)
   assert.equal(note.contentHtml, '<p>只等待结构确认，暂不追价。</p><img src="journal-asset://note-chart">')
 }
+
+export function testQuickNoteConversionRetainsManualTitleAndSide(): void {
+  const note = { ...createQuickNote(new Date()), titleMode: 'manual' as const, title: '<观察>', contentHtml: '<p>计划</p>' }
+  const record = buildQuickNoteRecord({ note, kind: 'paper', side: 'short', id: 'p', ref: 'TRD-1', strategyId: 's', symbol: 'x', liveStageId: 'stage' })
+  assert.equal(record.side, 'short')
+  assert.equal(record.note, '<h2>&lt;观察&gt;</h2><p>计划</p>')
+  assert.ok(!('liveStageId' in record))
+}

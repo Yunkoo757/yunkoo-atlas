@@ -174,9 +174,10 @@ export async function mergeRiskImport(
   imported: PersistedSlice,
   payloadDigest: string,
   verifyAsset?: VerifyImportAsset,
+  preserveLocal = false,
 ): Promise<ImportMergeResult> {
   const { tradeIds, rewritten: importedTrades, trades } = await resolveImportedTrades(
-    current.trades, imported.trades, payloadDigest, verifyAsset,
+    current.trades, imported.trades, payloadDigest, verifyAsset, preserveLocal,
   )
   const rewritten = rewriteTradeReferences({ ...imported, trades: importedTrades }, tradeIds, current.trades)
   const state = {

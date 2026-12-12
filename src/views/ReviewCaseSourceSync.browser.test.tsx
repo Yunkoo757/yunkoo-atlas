@@ -181,7 +181,7 @@ async function run(): Promise<void> {
     assert(sourceToggle?.getAttribute('aria-expanded') === 'false', '有独立案例笔记时应默认收起来源')
     assert(!findEditorImage('来源复盘正文', SOURCE_IMAGE_MARKER), '来源收起时不应加载原图')
     const sourceLink = document.querySelector<HTMLAnchorElement>('[aria-label="案例来源"] a')
-    assert(sourceLink?.getAttribute('href') === '/trade/TRD-SOURCE', '来源链接应可直接打开原交易')
+    assert(sourceLink?.getAttribute('href') === '/trade/review-case-source', '来源链接应可直接打开原交易')
     const owned = document.querySelector('[aria-label="案例沉淀正文"]')!
     assert(owned.compareDocumentPosition(sourceLink) & Node.DOCUMENT_POSITION_FOLLOWING, '案例正文须优先于来源参考区')
     sourceToggle.click()
@@ -276,7 +276,7 @@ async function run(): Promise<void> {
     assert(hasNoteDraft(noteDraftKey('trade', failedSource.id)), '草稿失败后必须保留草稿')
     assert(document.body.textContent?.includes('TRD-FAILED'), '草稿失败后必须停留来源详情')
     assert(
-      document.querySelector('[data-current-path]')?.textContent === '/trade/TRD-FAILED',
+      document.querySelector('[data-current-path]')?.textContent === '/trade/source-failed',
       '草稿失败后不得导航',
     )
 
@@ -317,7 +317,7 @@ async function run(): Promise<void> {
 
     findButton('切换到第二来源')?.click()
     await waitFor(
-      () => document.querySelector('[data-current-path]')?.textContent === '/trade/TRD-RACE-B',
+      () => document.querySelector('[data-current-path]')?.textContent === '/trade/source-race-b',
       '慢保存期间未切换到来源 B',
     )
     await waitFor(() => Boolean(findButton('更多')), '慢保存来源 B 详情未就绪')
@@ -338,7 +338,7 @@ async function run(): Promise<void> {
       '切换详情后旧来源不得创建案例',
     )
     assert(
-      document.querySelector('[data-current-path]')?.textContent === '/trade/TRD-RACE-B',
+      document.querySelector('[data-current-path]')?.textContent === '/trade/source-race-b',
       '旧来源完成保存后不得抢回导航',
     )
 
@@ -443,7 +443,7 @@ async function run(): Promise<void> {
     await waitFor(() => Boolean(document.querySelector('[aria-label="案例来源"] a')), '没有来源复盘的案例仍应可以打开原交易')
     assert(!findButton('来源复盘'), '空来源复盘不应有展开按钮')
     document.querySelector<HTMLAnchorElement>('[aria-label="案例来源"] a')!.click()
-    await waitFor(() => document.querySelector('[data-current-path]')?.textContent === '/trade/TRD-SOURCE', '来源链接没有打开原交易')
+    await waitFor(() => document.querySelector('[data-current-path]')?.textContent === '/trade/review-case-source', '来源链接没有打开原交易')
     await waitFor(() => !!document.querySelector('a[aria-label="返回来源案例"]'), '查看原交易后应可直接回到原案例')
     handleShortcutKeydown(new KeyboardEvent('keydown', { key: 'Escape' }), '/trade/TRD-SOURCE')
     await waitFor(() => document.querySelector('[aria-label="案例来源"] a') !== null, 'Escape 应与详情返回按钮回到同一个案例')

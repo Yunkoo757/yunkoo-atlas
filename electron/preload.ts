@@ -239,6 +239,7 @@ const bridge: NonNullable<Window['journalBridge']> = {
   createBackup: () => ipcRenderer.invoke('backup:create', writers.require().token),
   createVerifiedBackup: () => ipcRenderer.invoke('backup:create', writers.require().token, true),
   listBackups: () => ipcRenderer.invoke('backup:list'),
+  protectRestore: (name) => ipcRenderer.send('backup:protect-restore', name),
   verifyBackup: (fileName) => ipcRenderer.invoke('backup:verify', fileName),
   restoreBackup: async (fileName) => {
     const session = writers.require()

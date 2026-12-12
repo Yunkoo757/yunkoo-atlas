@@ -34,6 +34,7 @@ import {
   listBackups,
   rotateBackups,
   selectedBackupFile,
+  protectPendingRestore,
   verifyBackupAtPath,
 } from './backup'
 import { assertSafeAssetId } from '../../src/storage/assetId'
@@ -784,6 +785,10 @@ export function registerLibraryIpc(): void {
   ipcMain.handle('backup:list', async () => withStorage((lib) => {
     return listBackups(lib)
   }))
+
+  ipcMain.on('backup:protect-restore', (_event, name: unknown) => {
+    protectPendingRestore(typeof name === 'string' ? name : null)
+  })
 
   ipcMain.handle('backup:verify', async (_e, reference: BackupReference) => operationGate.tryRunExclusive(async () => {
     const lib = await ensureStorage()

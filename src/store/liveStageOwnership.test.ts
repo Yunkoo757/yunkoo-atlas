@@ -279,6 +279,8 @@ export function testWeeklyReviewPatchCannotChangeStageOwnership(): void {
     )
     assert(useStore.getState().weeklyReviews[0]?.liveStageId === 'stage-old', '运行时周复盘 patch 不得改写阶段归属')
     assert(useStore.getState().weeklyReviews[0]?.weekEnd === review.weekEnd, '运行时周复盘 patch 不得改写周期结构')
+    useStore.getState().upsertWeeklyReview({ ...review, liveStageId: 'stage-current', contentHtml: '错误覆盖' })
+    assert(useStore.getState().weeklyReviews[0]?.contentHtml !== '错误覆盖', '同编号跨阶段不得覆盖原复盘')
   } finally {
     useStore.setState(previous)
   }

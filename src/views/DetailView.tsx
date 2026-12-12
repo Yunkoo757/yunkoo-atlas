@@ -154,6 +154,7 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
     () => findTradeByRouteParam(trades, routeParam),
     [trades, routeParam],
   )
+  const subscribed = useStore(s => !!trade && s.subscribedIds.includes(trade.id))
   const deletedTrade = useMemo(() => {
     const record = findTradeByRouteParam(allTrades, routeParam)
     return record?.deletedAt ? record : undefined
@@ -260,7 +261,7 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
   }, [commentOpen, adjustCommentHeight])
 
   useEffect(() => {
-    if (!trade || !routeParam || routeParam === trade.ref) return
+    if (!trade || !routeParam || routeParam === trade.id) return
     navigate(tradeDetailPath(trade), {
       replace: true,
       state: location.state,
@@ -445,6 +446,13 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
   )
 
   if (!trade) {
+    const choices = trades.filter(item => item.ref.toUpperCase() === routeParam?.toUpperCase())
+    if (choices.length > 1) return <div className="dv-empty"><div className="dv-empty-card">
+      <h1>编号重复，请选择记录</h1>
+      {choices.map(item => <Link className="ui-btn ui-btn-bordered ui-btn-md" key={item.id}
+        to={tradeDetailPath(item)} state={location.state} replace>{item.symbol} · {fmtDate(item.openedAt)} · {TRADE_KIND_META[item.tradeKind].label} · {STATUS_META[item.status].label}</Link>)}
+      {sourceLink}
+    </div></div>
     const recordLabel = detailKind === 'case' ? '案例' : '记录'
     const missingToolbar = <div className="dv-topbar">{sourceLink}</div>
     return (
@@ -514,8 +522,8 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
 
   const copyLink = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href)
-      toast('链接已复制', { tone: 'success' })
+      await navigator.clipboard.writeText('atlas://record/' + encodeURIComponent(trade.id))
+      toast('已复制，可粘贴到全局搜索打开', { tone: 'success' })
     } catch {
       toast('复制失败，请重试', { tone: 'error', persistent: false })
     }
@@ -814,6 +822,8 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
   }
 
   const moreMenuOptions: MenuOption[] = [
+    ...(trade.tradeKind === 'case' || (trade.tradeKind !== 'backtest' && isTerminal(trade.status))
+      ? [{ value: 'subscribe', label: subscribed ? '移出近期多看' : '加入近期多看' }] : []),
     ...detailRecordActions
       .filter((action) => action.id !== 'delete')
       .map((action) => ({
@@ -850,7 +860,10 @@ function TradeDetail({ toolbarHost, librarySession }: DetailViewProps & { librar
       align="right"
       options={moreMenuOptions}
       onSelect={(v) => {
-        if (v === 'edit') openComposer(trade)
+        if (v === 'subscribe') {
+          useStore.getState().toggleSubscribe(trade.id)
+          toast(subscribed ? '已移出近期多看' : '已加入近期多看')
+        } else if (v === 'edit') openComposer(trade)
         else if (v === 'copy-record') copyTradeRecordWithFeedback(trade.id)
         else if (v === 'extract-case') void createCaseFromCurrentTrade()
         else if (v === 'star') {

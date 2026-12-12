@@ -799,7 +799,7 @@ async function run(): Promise<void> {
     assert(document.body.textContent?.includes('触线后只执行预设止损'), '已完成复盘没有展示确认原因')
     assert(document.body.textContent?.includes('TRD-two · ETHUSDT · 关联未解析'), '未解析事件没有展示冻结身份与关联状态')
     const resolvedLink = [...document.querySelectorAll<HTMLAnchorElement>('a')]
-      .find((link) => link.textContent === '查看交易' && link.getAttribute('href') === '/trade/TRD-one')
+      .find((link) => link.textContent === '查看交易' && link.getAttribute('href') === '/trade/one')
     assert(resolvedLink, 'resolved 冻结事件没有生成真实交易详情路由')
 
     const confirmationDisclosure = [...document.querySelectorAll<HTMLDetailsElement>('.wr-risk-audit')]

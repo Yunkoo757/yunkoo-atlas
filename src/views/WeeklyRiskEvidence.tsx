@@ -152,7 +152,7 @@ export function WeeklyRiskEvidence({
                     {event.linkState === 'resolved' ? <>
                       {' · '}
                       <Link
-                        to={tradeDetailPath(event.tradeIdentityAtDecision)}
+                        to={tradeDetailPath({ ...event.tradeIdentityAtDecision, id: event.tradeId })}
                         state={eventFrom ? tradeDetailNavState(eventFrom) : undefined}
                         onClick={() => eventFrom && rememberTradeReturnAnchor(eventFrom)}
                         data-trade-primary-action

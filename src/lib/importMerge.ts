@@ -1,4 +1,4 @@
-import { stableImportedTradeId, type VerifyImportAsset } from '@/lib/importTradeIdentity'
+import { matchImportedTrade, stableImportedTradeId, type VerifyImportAsset } from '@/lib/importTradeIdentity'
 import { mergeQuickNotes } from '@/data/quickNotes'
 import { normalizeReviewTemplates } from '@/data/reviewTemplates'
 import type { Strategy } from '@/data/strategies'
@@ -39,21 +39,31 @@ function validateImportedStageReferences(payload: ExportPayload, localStages: re
   }
 }
 
-function assignImportOwnership(
+async function assignImportOwnership(
   current: PersistedSlice,
   payload: ExportPayload,
-): ExportPayload {
+  verifyAsset?: VerifyImportAsset,
+): Promise<ExportPayload> {
   const currentStageId = getCurrentLiveStage(current.liveStages, current.currentLiveStageId).id
   if (payload.version >= 12) validateImportedStageReferences(payload, current.liveStages)
   const localStageIds = new Set(current.liveStages.map((stage) => stage.id))
 
+  // 先在原阶段核对身份。否则缺少创建事件的旧记录会仅因阶段改写被误判成副本。
+  const localTradesById = new Map(current.trades.map(trade => [trade.id, trade]))
+  const retained = new Set<string>()
+  for (const trade of payload.trades) {
+    if (!('liveStageId' in trade) || trade.liveStageId === currentStageId) continue
+    const local = localTradesById.get(trade.id)
+    if (!local || !('liveStageId' in local) || local.liveStageId !== trade.liveStageId) continue
+    if (await matchImportedTrade(local, trade, verifyAsset) !== 'different') retained.add(trade.id)
+  }
   const accountTrades = payload.trades.map((trade): Trade => {
-    if (trade.tradeKind === 'case') return trade
+    if (trade.tradeKind === 'case' || retained.has(trade.id)) return trade
     return assignTradeStage(trade, currentStageId)
   })
   const sourcesById = new Map([...current.trades, ...accountTrades].map((trade) => [trade.id, trade]))
   const trades = accountTrades.map((trade): Trade => {
-    if (trade.tradeKind !== 'case') return trade
+    if (trade.tradeKind !== 'case' || retained.has(trade.id)) return trade
     const source = trade.sourceTradeId ? sourcesById.get(trade.sourceTradeId) : undefined
     const inherited = source?.tradeKind === 'paper'
       ? currentStageId
@@ -90,7 +100,6 @@ function assignImportOwnership(
   const monthlyRiskLimits = historicalRiskOnly(payload.monthlyRiskLimits)
     .filter((limit) => hasPolicyInStage(limit.sourcePolicyVersionId, limit.liveStageId))
   const importedTradeIds = new Set(payload.trades.map((trade) => trade.id))
-  const localTradesById = new Map(current.trades.map((trade) => [trade.id, trade]))
   const riskOverrideEvents = historicalRiskOnly(payload.riskOverrideEvents)
     .filter((event) => {
       if (importedTradeIds.has(event.tradeId)) return false
@@ -179,6 +188,7 @@ export async function mergeImportPayload(
   payload: ExportPayload,
   payloadDigest = canonicalImportValue(payload),
   verifyAsset?: VerifyImportAsset,
+  preserveLocal = false,
 ): Promise<ImportMergeResult> {
   const { items: projects, idMap: projectIdMap } = mergeImportCopies(
     current.backtestProjects ?? [], payload.backtestProjects ?? [], payloadDigest, 'backtest-project',
@@ -188,7 +198,7 @@ export async function mergeImportPayload(
   const remapProjects = (trades: ExportPayload['trades']) => trades.map(trade => trade.backtestProjectId
     ? { ...trade, backtestProjectId: projectIdMap.get(trade.backtestProjectId) ?? trade.backtestProjectId } as Trade : trade)
   payload = { ...payload, trades: remapProjects(payload.trades) }
-  const ownedPayload = assignImportOwnership(current, payload)
+  const ownedPayload = await assignImportOwnership(current, payload, verifyAsset)
   const combinedStrategies = mergeStrategies(current.strategies, ensureStrategies(ownedPayload.strategies))
   const { strategies, trades: migrated } = normalizeTradeStrategyReferences(
     ownedPayload.trades,
@@ -205,7 +215,7 @@ export async function mergeImportPayload(
       scheduledStageRollover: current.scheduledStageRollover,
     },
     payloadDigest,
-    verifyAsset,
+    verifyAsset, preserveLocal,
   )
   const templatesById = new Map(
     normalizeReviewTemplates(current.reviewTemplates ?? []).map((template) => [template.id, template]),
@@ -241,6 +251,7 @@ export async function mergeImportPayload(
     display: normalizeDisplay({
       ...current.display,
       ...ownedPayload.display,
+      privacyMode: current.display.privacyMode,
       tradingDayStartHour: current.display.tradingDayStartHour,
     }),
     tagPresets: mergeTagPresets(current.tagPresets ?? [], ownedPayload.tagPresets ?? []),

@@ -92,7 +92,7 @@ function withSource(trade: Trade, sourceId: string | undefined): Trade {
 
 /** 先确定来源的归属，再比较依赖它的案例。最终输出沿用来件顺序。 */
 export async function resolveImportedTrades(
-  current: readonly Trade[], incoming: readonly Trade[], digest: string, verifyAsset?: VerifyImportAsset,
+  current: readonly Trade[], incoming: readonly Trade[], digest: string, verifyAsset?: VerifyImportAsset, preserveLocal = false,
 ) {
   const localById = new Map(current.map(trade => [trade.id, trade]))
   const sourceById = new Map(incoming.map(trade => [trade.id, trade]))
@@ -150,7 +150,11 @@ export async function resolveImportedTrades(
       const refreshed = candidate.tradeKind === 'case' && source && source.tradeKind !== 'case' && candidate.sourceNoteHtml !== local.sourceNoteHtml
       return refreshed ? candidate : local
     }
-    if (match === 'same-origin') return candidate
+    if (match === 'same-origin') {
+      if (preserveLocal) return local
+      if ((local.tradeKind === 'live' || local.tradeKind === 'case') && 'liveStageId' in candidate) return { ...candidate, liveStageId: local.liveStageId }
+      return candidate
+    }
     return { ...candidate, id: stableImportedTradeId(digest, trade.id) }
   }
 

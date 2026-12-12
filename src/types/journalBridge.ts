@@ -220,6 +220,7 @@ export interface JournalBridge {
   createBackup(): Promise<string | null>
   createVerifiedBackup(): Promise<CreatedBackupVerification | null>
   listBackups(): Promise<BackupInfo[]>
+  protectRestore?(name: string | null): void
   verifyBackup(reference: BackupReference): Promise<BackupVerificationResult>
   restoreBackup(reference: BackupReference): Promise<BackupRestoreResult>
   deleteBackup(reference: BackupReference): Promise<boolean>

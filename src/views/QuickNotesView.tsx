@@ -27,6 +27,8 @@ import { EmptyState } from '@/components/EmptyState'
 import { DisclosureSummary } from '@/components/ui/DisclosureSummary'
 import { SearchField } from '@/components/ui/SearchField'
 import { Toolbar } from '@/components/ui/Toolbar'
+import { Select } from '@/components/ui/Select'
+import { CASE_TYPE_META, type CaseType } from '@/data/trades'
 import { ModalShell } from '@/components/ui/ModalShell'
 import { InlineStatus } from '@/components/ui/InlineStatus'
 import { IconButton } from '@/components/ui/IconButton'
@@ -233,10 +235,22 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
     toast('随记已删除')
   }
 
+  const strategies = useStore(state => state.strategies)
+  const symbols = useStore(state => state.symbolCatalog)
+  const [draft, setDraft] = useState<{
+    id: string; kind: 'live' | 'case' | 'paper'; symbol: string; strategyId: string; side: 'long' | 'short'; caseType: CaseType
+  } | null>(null)
   const convertNote = (kind: 'live' | 'case') => {
+    if (!selectedNote) return
+    setDraft({ id: selectedNote.id, kind, symbol: symbols[0] ?? '', strategyId: strategies[0]?.id ?? '', side: 'long', caseType: 'exemplar' })
+  }
+  const confirmConversion = () => {
+    if (!draft || draft.id !== selectedNote?.id) return
+    const { kind } = draft
     if (!selectedNote) return
     const releaseConversion = acquireQuickNoteConversion(selectedNote.id)
     if (!releaseConversion) return
+    setDraft(null)
     const isCurrent = navigationIntent.capture()
     const operation = (async () => {
       let awaitingViewExit = false
@@ -246,13 +260,19 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
         if (store.librarySession !== librarySession) return
         const latest = store.quickNotes.find((note) => note.id === selectedNote.id)
         if (!latest) return
+        if (latest.titleMode !== 'manual' && !latest.contentHtml.replace(/<[^>]*>|&nbsp;/gi, '').trim() && !/<img\b/i.test(latest.contentHtml)) {
+          toast('请先填写随记内容或添加截图', { tone: 'warning' })
+          return
+        }
         const created = buildQuickNoteRecord({
           note: latest,
           kind,
           id: crypto.randomUUID(),
           ref: getNextTradeRef(store.trades, kind),
-          strategyId: store.strategies[0]?.id ?? '',
-          symbol: store.symbolCatalog[0] ?? latest.title,
+          strategyId: draft.strategyId,
+          symbol: draft.symbol,
+          side: draft.side,
+          caseType: draft.caseType,
           liveStageId: currentLiveStageIdForWrite(store),
           tradingDayStartHour: store.display.tradingDayStartHour,
         })
@@ -433,6 +453,28 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
         </section>
       </div>
 
+      {draft && selectedNote?.id === draft.id && (
+        <ModalShell title={draft.kind === 'case' ? '转为案例草稿' : '转为交易计划'} size="compact"
+          description="原随记将保留，确认后打开新记录。" onClose={() => setDraft(null)} busy={converting}
+          footer={<>
+            <button className="ui-btn" disabled={converting} onClick={() => setDraft(null)}>取消</button>
+            <button className="ui-btn ui-btn-primary" disabled={converting || !draft.symbol.trim() || !draft.strategyId}
+              data-confirm-conversion onClick={confirmConversion}>确认创建</button>
+          </>}>
+          <div className="quick-conversion">
+            <span>品种</span><input className="ui-input" aria-label="品种" value={draft.symbol} onChange={e => setDraft({ ...draft, symbol: e.target.value })} />
+            <span>策略</span><Select ariaLabel="策略" value={draft.strategyId} options={strategies.map(s => ({ value: s.id, label: s.name }))}
+              onValueChange={strategyId => setDraft({ ...draft, strategyId })} />
+            <span>方向</span><Select ariaLabel="方向" value={draft.side} options={[{ value: 'long', label: '做多' }, { value: 'short', label: '做空' }]}
+              onValueChange={side => setDraft({ ...draft, side: side === 'long' ? 'long' : 'short' })} />
+            {draft.kind === 'case' ? <><span>分类</span><Select ariaLabel="分类" value={draft.caseType}
+              options={Object.entries(CASE_TYPE_META).map(([value, item]) => ({ value, label: item.label }))}
+              onValueChange={value => setDraft({ ...draft, caseType: value as CaseType })} /></>
+              : <><span>类型</span><Select ariaLabel="类型" value={draft.kind} options={[{ value: 'live', label: '实盘' }, { value: 'paper', label: '模拟' }]}
+                onValueChange={value => setDraft({ ...draft, kind: value === 'live' ? 'live' : 'paper' })} /></>}
+          </div>
+        </ModalShell>
+      )}
       {deleteTarget ? (
         <ModalShell
           title="删除这条随记？"

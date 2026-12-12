@@ -350,3 +350,27 @@ export async function testReviewPoolCopiesRequireMatchingContentAndDistinctTarge
       '复盘池的目标已被其他内容或同批另一个预设占用时，必须明确报告目标编号')
   }
 }
+
+export async function testPreserveEditedLocalTradeDuringImport() {
+  const current = currentState()
+  const local: Trade = { ...importedTrade('edited', 'live'), note: '本地修订',
+    activities: [{ id: 'created', kind: 'create', timestamp: '2026-08-20T08:00:00.000Z' }] }
+  current.trades = [local]
+  current.display.privacyMode = true
+  const incoming = { ...current, version: 15, trades: [{ ...local, note: '外部修订' }], display: { ...current.display, privacyMode: false } }
+  const preserved = await mergeImportPayload(current, incoming, 'test', undefined, true)
+  assert(preserved.state.trades.length === 1 && preserved.state.trades[0]?.note === '本地修订', '保留本地同源编辑')
+  assert(preserved.state.display.privacyMode, '导入不能关闭隐私模式')
+  const updated = await mergeImportPayload(current, incoming, 'test', undefined, false)
+  assert(updated.state.trades[0]?.note === '外部修订', '允许显式覆盖同源编辑')
+}
+
+export async function testArchivedLegacyRoundTripDoesNotCreateCurrentCopies() {
+  const current = currentState()
+  const trade: Trade = { ...importedTrade('old', 'live'), tradeKind: 'live', liveStageId: 'stage-old', openedAt: '2026-07-10' }
+  current.trades = [trade]
+  const merged = await mergeImportPayload(current, { ...current, version: 15, trades: [{ ...trade }] })
+  assert(merged.state.trades.length === 1, '完全相同的历史记录回导不能创建新交易')
+  const kept = merged.state.trades[0]
+  assert(kept?.tradeKind === 'live' && kept.liveStageId === 'stage-old', '保留历史归属')
+}

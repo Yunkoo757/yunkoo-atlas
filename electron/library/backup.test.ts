@@ -8,6 +8,7 @@ import {
   deleteBackupAtPath,
   getBackupStatsAtPath,
   rotateBackups,
+  protectPendingRestore,
   restoreBackupAtPath,
   verifyBackupAtPath,
 } from './backup'
@@ -884,3 +885,24 @@ export function testBackupKeepsHistoricalBytesWhenAnAttachmentNameIsReused(): vo
   }
 }
 // Quality-Scenario: E-QUIT-BACKUP-FAIL
+
+export function testPendingRestoreSurvivesRotationUntilDismissed() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-isolated-retention-'))
+  try {
+    fs.writeFileSync(path.join(root, 'journal.db'), 'snapshot')
+    const source = backupFixture(root, () => ({ tradeCount: 1, strategyCount: 1, files: [] }))
+    const backups = path.join(root, 'backups')
+    const name = 'journal-2026-07-13-00-00-00-000Z.db'
+    writeLibraryBackup(source, Date.UTC(2026, 6, 13))
+    protectPendingRestore(name)
+    writeLibraryBackup(source, Date.UTC(2026, 6, 14))
+    rotateBackups(backups, { maxCount: 1, maxTotalSize: 1 })
+    assert(fs.existsSync(path.join(backups, name)), '恢复确认期间不能清除所选备份')
+    protectPendingRestore(null)
+    rotateBackups(backups, { maxCount: 1 })
+    assert(!fs.existsSync(path.join(backups, name)), '取消后按正常保留策略清理')
+  } finally {
+    protectPendingRestore(null)
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}

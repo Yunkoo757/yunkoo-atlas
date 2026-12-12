@@ -1,3 +1,4 @@
+import { textToNoteHtml } from '@/lib/plainNote'
 import { DurableStorePublishError } from '@/lib/committedPublish'
 import { getProjectTrades, projectPath } from '@/lib/backtestProjects'
 import { ICON_2XL, ICON_SM, ICON_XL, ICON_MD } from '@/icons/iconSize'
@@ -74,16 +75,6 @@ function composerSnapshot(input: {
   imageIds: string[]
 }): string {
   return JSON.stringify(input)
-}
-
-function textToNoteHtml(value: string): string {
-  const escaped = value.trim()
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-  return escaped ? `<p>${escaped.replace(/\n/g, '<br>')}</p>` : ''
 }
 
 function optionalNumber(value: string): number | null {
@@ -361,14 +352,25 @@ export function TradeComposer() {
       const kind = activeKind
       const now = new Date()
 
+      const backtestResult = status === 'missed' ? null : optionalNumber(backtestR)
+      const changeResult = !editing || (editing.status === 'missed') !== (status === 'missed') ||
+        (status !== 'missed' && backtestResult !== editing.rMultiple)
       const fields = {
         symbol: symbol.trim().toUpperCase(),
         side,
         timeframe: resolveTimeframe(timeframe),
         session: normalizeSession(session),
         strategyId,
-        openedAt,
-        ...(kind === 'backtest' ? { backtestProjectId: project!.id, symbol: project!.symbol, rMultiple: status === 'missed' ? null : optionalNumber(backtestR), resultSource: status !== 'missed' && optionalNumber(backtestR) !== null ? 'r' as const : undefined, pnl: null, status: status === 'missed' ? 'missed' as const : optionalNumber(backtestR) === null ? 'planned' as const : Number(backtestR) > 0 ? 'win' as const : Number(backtestR) < 0 ? 'loss' as const : 'breakeven' as const, closedAt: status !== 'missed' && optionalNumber(backtestR) !== null ? openedAt : null } : {}),
+        openedAt: editing && openedAt === editing.openedAt.slice(0, 10) ? editing.openedAt : openedAt,
+        ...(kind === 'backtest' && project ? { backtestProjectId: project.id, symbol: project.symbol } : {}),
+        ...(kind === 'backtest' && changeResult ? {
+          rMultiple: backtestResult,
+          resultSource: backtestResult !== null ? 'r' as const : undefined,
+          pnl: null,
+          status: status === 'missed' ? 'missed' as const : backtestResult === null ? 'planned' as const
+            : backtestResult > 0 ? 'win' as const : backtestResult < 0 ? 'loss' as const : 'breakeven' as const,
+          closedAt: backtestResult !== null ? editing?.closedAt ?? openedAt : null,
+        } : {}),
         entry: Number(entry) || 0,
         size: Number(size) || 0,
         stopLoss: optionalNumber(stopLoss),

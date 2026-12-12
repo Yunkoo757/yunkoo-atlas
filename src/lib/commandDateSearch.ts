@@ -1,3 +1,4 @@
+import { textFromQuickNoteHtml } from '@/data/quickNotes'
 import type { Trade } from '@/data/trades'
 import { matchesSearchQuery } from './tradeFilters'
 
@@ -52,7 +53,7 @@ export function findDateSearchTrades(
     const parsed = parseCommandDateQuery(date)
     return !trade.deletedAt && parsed.kind === 'date' && date.length === 10
       && date >= query.start && date <= query.end
-      && matchesSearchQuery(query.text, trade.ref, trade.symbol, strategyNames.get(trade.strategyId), trade.tags.join(' '))
+      && matchesSearchQuery(query.text, trade.ref, trade.symbol, strategyNames.get(trade.strategyId), trade.tags.join(' '), query.text ? textFromQuickNoteHtml(trade.note) : '')
   }).sort((left, right) => (
     right.openedAt.slice(0, 10).localeCompare(left.openedAt.slice(0, 10)) || left.id.localeCompare(right.id)
   ))

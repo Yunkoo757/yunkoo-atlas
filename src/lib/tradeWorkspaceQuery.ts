@@ -5,7 +5,7 @@ import { isKnownTradeViewParam } from '@/lib/tradeViewParams'
 
 export type TradeWorkspacePage = 'log' | 'stats' | 'review'
 export type TradeWorkspaceKind = AnalysisKind
-export type TradeWorkspaceView = 'all' | 'active' | 'starred' | 'missed' | 'incomplete'
+export type TradeWorkspaceView = 'all' | 'active' | 'starred' | 'missed' | 'incomplete' | 'pending-review'
 
 export type TradeWorkspaceQuery = {
   stage: 'current' | 'all' | 'all-history' | string
@@ -13,7 +13,7 @@ export type TradeWorkspaceQuery = {
   view: TradeWorkspaceView
 }
 
-const VIEWS = new Set<TradeWorkspaceView>(['all', 'active', 'starred', 'missed', 'incomplete'])
+const VIEWS = new Set<TradeWorkspaceView>(['all', 'active', 'starred', 'missed', 'incomplete', 'pending-review'])
 const LEGACY_PAGE: Record<string, TradeWorkspacePage | undefined> = {
   stats: 'stats',
   reviews: 'review',
@@ -92,7 +92,7 @@ export function resolveTradeLogFilter(search: string | URLSearchParams): ListFil
   const range = parseAnalysisRange(params.get('range'))
   // kind 也由普通日志的盘型入口写入；只有显式时间范围才限定为绩效样本。
   if (range !== null) return { type: view, analysisScope: { kind, range } }
-  return kind === 'all' ? { type: view } : { type: view, tradeKind: kind }
+  return kind === 'all' ? { type: view, ...(view === 'all' ? {} : { includeBothKinds: true }) } : { type: view, tradeKind: kind }
 }
 
 export function writeTradeWorkspaceContext(

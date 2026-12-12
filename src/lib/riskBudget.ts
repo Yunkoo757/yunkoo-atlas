@@ -271,8 +271,8 @@ function calculateCanonicalOutcomes(input: ResolveRiskOutcomesInput): ResolvedRi
     day,
     week,
     month,
-    gateCoverage: month.coverage,
-    unknownReasons: month.unknownReasons,
+    gateCoverage: periodCoverage(resultsFor(result => isCurrentWeek(result) || isCurrentMonth(result))),
+    unknownReasons: stableReasons([...day.unknownReasons, ...week.unknownReasons, ...month.unknownReasons]),
   }
 }
 

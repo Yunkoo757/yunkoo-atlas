@@ -267,7 +267,7 @@ async function run(): Promise<void> {
     const createdCase = useStore.getState().trades.find((trade) => !caseIdsBeforeCreate.has(trade.id))
     assert(createdCase?.tradeKind === 'case', '新建案例必须写入案例域')
     await waitFor(
-      () => currentPath === `/trade/${createdCase.ref}`,
+      () => currentPath === `/trade/${createdCase.id}`,
       '新建案例成功后必须自动进入刚创建案例的详情页',
     )
 
@@ -289,7 +289,7 @@ async function run(): Promise<void> {
       (trade) => trade.id !== createdCase.id && !promotedState.trades.some((previous) => previous.id === trade.id),
     )
     assert(emptyQuickTrade?.note === '', '无一句话和截图时应保存为空笔记，而不是阻止记录')
-    await waitFor(() => currentPath === `/trade/${emptyQuickTrade.ref}`, '新建实盘日志必须自动打开详情')
+    await waitFor(() => currentPath === `/trade/${emptyQuickTrade.id}`, '新建实盘日志必须自动打开详情')
     const existingIds = new Set(useStore.getState().trades.map(t => t.id))
     useStore.setState({ composerOpen: true, composerTrade: null, composerKind: 'paper' })
     await waitFor(() => Boolean(findButton('保存记录')), '模拟盘创建入口未就绪')
@@ -297,7 +297,7 @@ async function run(): Promise<void> {
     await waitFor(() => !useStore.getState().composerOpen, '模拟盘未保存')
     const paper = useStore.getState().trades.find(t => !existingIds.has(t.id))
     assert(paper?.tradeKind === 'paper', '模拟盘类型必须保留')
-    await waitFor(() => currentPath === `/trade/${paper.ref}`, '新建模拟日志必须自动打开详情')
+    await waitFor(() => currentPath === `/trade/${paper.id}`, '新建模拟日志必须自动打开详情')
   } finally {
     root?.unmount()
     rootElement?.remove()

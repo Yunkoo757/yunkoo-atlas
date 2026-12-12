@@ -650,7 +650,28 @@ async function sha256CanonicalImportPayload(payload: ExportPayload): Promise<str
   return `sha256:${await sha256Hex(bytes)}`
 }
 
-export async function applyImport(payload: ExportPayload): Promise<{ summary: string }> {
+export async function previewJsonImport(payload: ExportPayload) {
+  const baseline = capturePersistedStateRevision()
+  const storage = getStorage()
+  const prepared = prepareImportPayloadForCommit(payload)
+  const verify = verifyImportAssets(prepared.assets, id => storage.getAssetForExport(id))
+  const merged = await mergeImportPayload(baseline.state, prepared.payload, await sha256CanonicalImportPayload(payload), verify)
+  const local = new Map(baseline.state.trades.map(t => [t.id, t]))
+  const after = new Map(merged.state.trades.map(t => [t.id, t]))
+  const changed: string[] = []
+  let added = 0
+  let moved = 0
+  for (const source of payload.trades) {
+    const target = after.get(merged.tradeIds.get(source.id)!)!
+    const previous = local.get(target.id)
+    if (!previous) added++
+    else if (canonicalImportValue(previous) !== canonicalImportValue(target)) changed.push(previous.ref)
+    if ('liveStageId' in source && 'liveStageId' in target && source.liveStageId !== target.liveStageId) moved++
+  }
+  return { payload, baseline, added, changed, moved }
+}
+
+export async function applyImport(payload: ExportPayload, preview?: Awaited<ReturnType<typeof previewJsonImport>>, overwrite = false): Promise<{ summary: string }> {
   const storage = getStorage()
   const payloadDigest = await sha256CanonicalImportPayload(payload)
   const prepared = prepareImportPayloadForCommit(payload)
@@ -661,10 +682,12 @@ export async function applyImport(payload: ExportPayload): Promise<{ summary: st
     let snapshot: PersistedSnapshot
     try {
       const initial = capturePersistedStateRevision()
+      if (preview && (preview.payload !== payload || preview.baseline.state.librarySession !== initial.state.librarySession ||
+          !hasSamePersistedStateRevision(preview.baseline, initial))) throw new Error('资料库已变化，请重新选择文件预览')
       let revision = initial
       while (true) {
         const verifyAsset = verifyImportAssets(prepared.assets, id => storage.getAssetForExport(id))
-        const merged = await mergeImportPayload(revision.state, prepared.payload, payloadDigest, verifyAsset)
+        const merged = await mergeImportPayload(revision.state, prepared.payload, payloadDigest, verifyAsset, !!preview && !overwrite)
         const baseline = captureImportedTradeBaseline(initial.state.trades, merged.tradeIds)
         // 并发阶段或项目变更可能令重算选中新的目标，也要对照导入开始时的本地内容。
         if (revision !== initial) assertImportTradesUnchanged(baseline, merged.tradeIds, revision.state.trades)

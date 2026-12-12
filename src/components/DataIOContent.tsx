@@ -23,6 +23,7 @@ import {
 } from '@/icons/appIcons'
 import {
   applyImport,
+  previewJsonImport,
   downloadExport,
   downloadWebJournalZip,
   exportJournalArchive,
@@ -39,6 +40,7 @@ import { toast } from '@/lib/toast'
 import { useStore } from '@/store/useStore'
 import { CsvImportModal } from './CsvImportModal'
 import { NotionImportModal } from './NotionImportModal'
+import { Select } from '@/components/ui/Select'
 import { ModalShell } from '@/components/ui/ModalShell'
 import { readJsonImportFile } from '@/lib/importLimits'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
@@ -60,6 +62,7 @@ export function DataIOContent({
   const removeTrades = useStore((s) => s.removeTrades)
   const [libraryPath, setLibraryPath] = useState<string | null>(null)
   const [libraryBusy, setLibraryBusy] = useState(false)
+  const [jsonPreview, setJsonPreview] = useState<Awaited<ReturnType<typeof previewJsonImport>> | null>(null)
   const [csvOpen, setCsvOpen] = useState(false)
   const [notionOpen, setNotionOpen] = useState(false)
   const [dupGroups, setDupGroups] = useState<DuplicateGroup[] | null>(null)
@@ -298,7 +301,20 @@ export function DataIOContent({
         toast(userFacingErrorMessage(result.error, '导入文件内容无法识别'), { tone: 'warning' })
         return
       }
-      const imported = await applyImport(result.data)
+      setJsonPreview(await previewJsonImport(result.data))
+    } catch (error) {
+      toast(userFacingErrorMessage(error, '导入预览失败'), { tone: 'error' })
+    } finally {
+      setLibraryBusy(false)
+    }
+  }
+
+  const confirmJson = async (overwrite: boolean) => {
+    if (!jsonPreview || dataBusy) return
+    setLibraryBusy(true)
+    try {
+      const imported = await applyImport(jsonPreview.payload, jsonPreview, overwrite)
+      setJsonPreview(null)
       setDupGroups(null)
       toast(imported.summary, { tone: 'success' })
       onDone?.()
@@ -309,6 +325,7 @@ export function DataIOContent({
     }
   }
 
+  const duplicateRecords = dupGroups ? new Map(trades.map(t => [t.id, t])) : null
   const onScanDuplicates = () => {
     if (dataBusy) return
     duplicateScanTradesRef.current = trades
@@ -518,31 +535,25 @@ export function DataIOContent({
               ) : (
                 <>
                   <p className="dio-desc" role="status">
-                    共 {dupGroups.length} 组。清理时保留较新的一条，其余移入回收站。
+                    共 {dupGroups.length} 组。默认保留较新的一条。可调整保留项或跳过整组，其余移入回收站。
                   </p>
                   <ul className="dio-dup-list">
-                    {dupGroups.slice(0, 12).map((group) => {
-                      const members = group.memberIds
-                        .map((id) => trades.find((trade) => trade.id === id))
-                        .filter(Boolean)
+                    {dupGroups.map((group) => {
+                      const options = group.memberIds.map((id, index) => {
+                        const record = duplicateRecords?.get(id)
+                        return { value: id, label: (record?.ref ?? '—') + ' · ' + (record?.recordedAt ?? record?.openedAt ?? '') + ' · ' + (index + 1) }
+                      })
                       return (
-                        <li key={group.keepId}>
-                          <span className="dio-dup-reason">正文与交易信息相同</span>
-                          <span>
-                            保留 {members.find((m) => m?.id === group.keepId)?.ref ?? '—'}，另有{' '}
-                            {group.memberIds.length - 1} 条：
-                            {members
-                              .filter((m) => m?.id !== group.keepId)
-                              .map((m) => m?.ref)
-                              .join('、')}
-                          </span>
+                        <li key={group.memberIds[0]}>
+                          <span>共 {options.length} 条，保留</span>
+                          <Select ariaLabel="选择保留记录" value={group.keepId} options={options}
+                            onValueChange={keepId => setDupGroups(dupGroups.map(item => item === group ? { ...item, keepId } : item))} />
+                          <button type="button" className="ui-btn" onClick={() => setDupGroups(dupGroups.filter(item => item !== group))}>跳过此组</button>
                         </li>
                       )
                     })}
                   </ul>
-                  {dupGroups.length > 12 && (
-                    <p className="dio-desc">另有 {dupGroups.length - 12} 组未展开显示。</p>
-                  )}
+
                   <div className="dio-dup-actions">
                     <button
                       type="button"
@@ -596,6 +607,20 @@ export function DataIOContent({
 
       <CsvImportModal open={csvOpen} onClose={() => setCsvOpen(false)} />
       <NotionImportModal open={notionOpen} onClose={() => setNotionOpen(false)} />
+      {jsonPreview && (
+        <ModalShell title="合并 JSON 到当前资料库" size="compact" busy={libraryBusy}
+          description="合并文件中的交易、策略、随记与设置。保留本地隐私模式和交易日边界。完整恢复请使用资料库备份。"
+          onClose={() => setJsonPreview(null)}
+          footer={<>
+            <button className="ui-btn" disabled={libraryBusy} onClick={() => setJsonPreview(null)}>取消</button>
+            {jsonPreview.changed.length > 0 && <button className="ui-btn ui-btn-danger" disabled={libraryBusy} onClick={() => void confirmJson(true)}>覆盖同源交易并合并</button>}
+            <button className="ui-btn ui-btn-primary" disabled={libraryBusy} onClick={() => void confirmJson(false)}>保留本地交易并合并</button>
+          </>}>
+          <p>共 {jsonPreview.payload.trades.length} 笔，新增 {jsonPreview.added} 笔，同源差异 {jsonPreview.changed.length} 笔。</p>
+          {!!jsonPreview.moved && <p>有 {jsonPreview.moved} 笔交易的阶段归属与文件不同。新增实盘交易归入当前阶段。</p>}
+          {!!jsonPreview.changed.length && <details><summary>查看差异交易编号</summary>{jsonPreview.changed.join('、')}</details>}
+        </ModalShell>
+      )}
       {pendingLibrarySwitch ? (
         <ModalShell
           title={pendingLibrarySwitch.mode === 'create' ? '创建并切换资料库？' : '切换资料库？'}

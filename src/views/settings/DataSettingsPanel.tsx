@@ -195,6 +195,14 @@ export function DataSettingsPanel({
     }
   }
 
+  const protectedName = restoring ?? (confirmRequest?.kind === 'restore' ? confirmRequest.backup.name : null)
+  useEffect(() => {
+    if (!protectedName) return
+    const bridge = getJournalBridge()
+    bridge?.protectRestore?.(protectedName)
+    return () => bridge?.protectRestore?.(null)
+  }, [protectedName])
+
   const handleRestore = async (backup: BackupInfo) => {
     if (!electron) return
     setConfirmRequest(null)
@@ -524,23 +532,13 @@ export function DataSettingsPanel({
         <ModalShell
           title={confirmRequest.kind === 'restore' ? '恢复这个备份？' : '删除这个备份？'}
           description={confirmRequest.kind === 'restore'
-            ? '当前资料库会被备份中的数据替换。建议先立即备份一次。'
+            ? '系统将先创建并验证当前资料库的安全副本，再用所选备份替换当前数据。'
             : '删除后无法再使用这份备份。'}
           size="compact"
           busy={confirmRequest.kind === 'restore' && restoring !== null}
           onClose={() => setConfirmRequest(null)}
           footer={(
             <>
-              {confirmRequest.kind === 'restore' ? (
-                <button
-                  type="button"
-                  className="ui-btn ui-btn-bordered"
-                  disabled={backing || restoring !== null}
-                  onClick={() => void handleCreateBackup()}
-                >
-                  {backing ? '备份并验证中…' : '恢复前先立即备份'}
-                </button>
-              ) : null}
               <button
                 type="button"
                 className="ui-btn ui-btn-bordered"

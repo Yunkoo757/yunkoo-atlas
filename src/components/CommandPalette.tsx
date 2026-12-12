@@ -357,6 +357,10 @@ function CommandPaletteDialog({
       excerpt: dateQuery.kind === 'text' ? excerptFor(indexCommandTrade(trade, resolveStrategyName(trade.strategyId)).body) : undefined,
       run: openResult('t-' + trade.id, tradeDetailPath(trade)),
     })
+    if (query.startsWith('atlas://record/')) {
+      const found = searchableTrades.find(item => 'atlas://record/' + encodeURIComponent(item.id) === query)
+      return { commands: found ? [tradeCommand(found)] : [], total: found ? 1 : 0 }
+    }
     if (dateQuery.kind === 'incomplete' || dateQuery.kind === 'invalid') return { commands: [], total: 0 }
     if (dateQuery.kind === 'date') {
       return { commands: matchingTrades.slice(0, limit).map(tradeCommand), total: matchingTrades.length }

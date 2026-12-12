@@ -65,3 +65,9 @@ export function testDateQueryCombinesKeywordsAndKeepsAllMatchesBeyondOneBatch():
   const query = parseCommandDateQuery('202405 EURUSD')
   assert(query.kind === 'date' && findDateSearchTrades(trades, query, new Map()).length === 0, '关键词必须与日期同时匹配')
 }
+
+export function testDateAndJournalBodySearch() {
+  const query = parseCommandDateQuery('202405 确认收线')
+  const trade = { ...record('a', '2024-05-18'), note: '<p>等待确认收线</p>' }
+  assert(query.kind === 'date' && findDateSearchTrades([trade], query, new Map()).length === 1, '日期和正文可组合查询')
+}

@@ -1,6 +1,7 @@
 import type { Trade, TradeStatus, TradeSide, Conviction, TradeKind, ReviewCategory } from '@/data/trades'
-import { normalizeTimeframe, resolveTimeframe } from '@/data/trades'
+import { normalizeCashCurrency, normalizeTimeframe, resolveTimeframe } from '@/data/trades'
 import type { Strategy } from '@/data/strategies'
+import { textToNoteHtml } from '@/lib/plainNote'
 import { calcRFromPrices } from '@/lib/tradeCalc'
 import { recordDisplayDay } from '@/lib/periods'
 import { calendarDayFromParts } from '@/lib/calendarDay'
@@ -29,7 +30,7 @@ export type TradeField =
   | 'symbol' | 'side' | 'status' | 'conviction' | 'strategyId'
   | 'tags' | 'tradeKind' | 'reviewCategory' | 'entry' | 'exit' | 'size' | 'pnl'
   | 'rMultiple' | 'openedAt' | 'closedAt' | 'note' | 'stopLoss' | 'stopLossPips' | 'missReason'
-  | 'session' | 'timeframe'
+  | 'session' | 'timeframe' | 'cashCurrency'
 
 const TRADE_FIELDS: { key: TradeField; label: string; required: boolean; type: string }[] = [
   { key: 'symbol', label: '品种', required: true, type: 'string' },
@@ -40,6 +41,7 @@ const TRADE_FIELDS: { key: TradeField; label: string; required: boolean; type: s
   { key: 'tags', label: '标签', required: false, type: 'tags' },
   { key: 'tradeKind', label: '类型', required: false, type: 'tradeKind' },
   { key: 'reviewCategory', label: '快速分类', required: false, type: 'reviewCategory' },
+  { key: 'cashCurrency', label: '盈亏币种', required: false, type: 'string' },
   { key: 'session', label: '交易时段', required: false, type: 'string' },
   { key: 'timeframe', label: '波段级别', required: false, type: 'string' },
   { key: 'entry', label: '入场价', required: false, type: 'number' },
@@ -108,8 +110,21 @@ function parseCsvLine(line: string, delimiter: string): string[] {
 /** 解析 CSV 文本，自动检测分隔符 */
 export function parseCsv(text: string): CsvParseResult {
   const delimiter = detectDelimiter(text)
-  const lines = text.split('\n').filter((l) => l.trim() !== '')
-  if (lines.length === 0) return { headers: [], rows: [], delimiter, totalRows: 0, skippedEmpty: 0 }
+  const lines: string[] = []
+  let quoted = false
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') {
+      if (quoted && text[i + 1] === '"') i++
+      else quoted = !quoted
+    } else if (!quoted && text[i] === '\n') {
+      lines.push(text.slice(start, i))
+      start = i + 1
+    }
+  }
+  if (quoted) throw new Error('CSV 引号未闭合，请检查正文列')
+  if (start < text.length) lines.push(text.slice(start))
+  if (!lines.some(line => line.trim())) return { headers: [], rows: [], delimiter, totalRows: 0, skippedEmpty: lines.length }
 
   let skippedEmpty = 0
   const nonEmpty: string[] = []
@@ -129,7 +144,10 @@ export function autoMapFields(headers: string[]): FieldMapping {
   const lowerHeaders = headers.map((h) => h.toLowerCase().trim())
 
   const patterns: [RegExp, TradeField][] = [
-    [/^(标的|symbol|ticker|pair|instrument|code|name|coin|stock)$/i, 'symbol'],
+    [/^(时间段|交易时段|session)$/i, 'session'],
+    [/^(波段级别|周期|timeframe)$/i, 'timeframe'],
+    [/^(盈亏币种|币种|currency|cashCurrency)$/i, 'cashCurrency'],
+    [/^(品种|标的|symbol|ticker|pair|instrument|code|name|coin|stock)$/i, 'symbol'],
     [/^(方向|side|direction|type|position)$/i, 'side'],
     [/^(状态|status|result|outcome|state)$/i, 'status'],
     [/^(信心|conviction|confidence|priority|评级)$/i, 'conviction'],
@@ -140,11 +158,11 @@ export function autoMapFields(headers: string[]): FieldMapping {
     [/^(入场|entry|入场价|进场|开仓价|buy)/i, 'entry'],
     [/^(出场|exit|出场价|离场|平仓价|sell)/i, 'exit'],
     [/^(仓位|size|quantity|qty|volume|lots|amount|手数)/i, 'size'],
-    [/^(盈亏|pnl|p\/l|profit|pl|gain|net|盈亏金额)/i, 'pnl'],
+    [/^(现金盈亏|盈亏|pnl|p\/l|profit|pl|gain|net|盈亏金额)/i, 'pnl'],
     [/^(r倍数|r multiple|r-multiple|r\/r|rr|风险倍数)/i, 'rMultiple'],
     [/^(开仓|日期|date|time|open date|开仓日|opened|created)/i, 'openedAt'],
     [/^(平仓|closed|close date|平仓日|end date|结束)/i, 'closedAt'],
-    [/^(备注|note|notes?|comment|remark|memo|说明)/i, 'note'],
+    [/^(正文|备注|note|notes?|comment|remark|memo|说明)/i, 'note'],
     [/^(?:止损点数(?:[\s（(]*pips?[)）]?)?|(?:stop(?:\s*loss)?|s\/?l)\s*pips?)$/i, 'stopLossPips'],
     [/^(?!.*(?:点数|pips?\b))(?:止损|stop|stoploss|sl)/i, 'stopLoss'],
     [/^(错过|miss|missreason|miss_reason|错过原因)/i, 'missReason'],
@@ -175,8 +193,8 @@ function parseStatus(val: string): TradeStatus | null {
   if (['win', 'w', '盈', '盈利', '胜', 'winner', 'profit'].includes(v)) return 'win'
   if (['loss', 'l', '亏', '亏损', '败', 'loser'].includes(v)) return 'loss'
   if (['breakeven', 'be', '保本', '平', 'flat'].includes(v)) return 'breakeven'
-  if (['open', 'o', '持仓', '持有', 'active'].includes(v)) return 'open'
-  if (['planned', 'p', '计划', 'plan', 'pending'].includes(v)) return 'planned'
+  if (['open', 'o', '持仓中', '持仓', '持有', 'active'].includes(v)) return 'open'
+  if (['planned', 'p', '计划中', '计划', 'plan', 'pending'].includes(v)) return 'planned'
   if (['missed', 'm', '错过', '错过机会', 'miss'].includes(v)) return 'missed'
   return null
 }
@@ -193,7 +211,8 @@ function parseConviction(val: string): Conviction | null {
 function parseTradeKind(val: string): TradeKind | null {
   const v = val.toLowerCase().trim()
   if (['live', '实盘', '真实', 'real'].includes(v)) return 'live'
-  if (['paper', '模拟', '练习', 'demo', 'practice'].includes(v)) return 'paper'
+  if (['paper', '模拟盘', '模拟', '练习', 'demo', 'practice'].includes(v)) return 'paper'
+  if (['backtest', '回测'].includes(v)) return 'backtest'
   if (['case', '案例', '案例记录', '复盘案例', '错题'].includes(v)) return 'case'
   return null
 }
@@ -255,10 +274,10 @@ function parseTags(val: string): string[] {
 function parseNumber(val: string): number | null {
   const v = val.trim()
   if (!v) return null
-  // 去除货币符号/逗号/空格
-  const cleaned = v.replace(/[$¥€£￥,\s%]/g, '')
-  const n = parseFloat(cleaned)
-  return isNaN(n) ? null : n
+  const numeric = v.replace(/^([+-]?)[¥￥$€£]\s*/, '$1')
+  if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)$/.test(numeric)) return null
+  const n = Number(numeric.replace(/,/g, ''))
+  return Number.isFinite(n) ? n : null
 }
 
 /** 将 CSV 行按映射转换为 Trade 数据，返回预览结果 */
@@ -267,6 +286,7 @@ export function mapRowToTrade(
   mapping: FieldMapping,
   rowIndex: number,
   strategies: Strategy[],
+  defaultCurrency = 'USD',
 ): ImportPreview {
   const trade: Partial<Trade> = {}
   const errors: string[] = []
@@ -312,7 +332,9 @@ export function mapRowToTrade(
         trade.tags = parseTags(raw)
         break
       case 'tradeKind':
+        if (raw.trim() && !parseTradeKind(raw)) errors.push('无法识别交易类型：' + raw)
         trade.tradeKind = parseTradeKind(raw) ?? 'live'
+        if (trade.tradeKind === 'backtest') errors.push('回测记录必须关联回测项目，请从项目内录入')
         break
       case 'reviewCategory':
         trade.reviewCategory = parseReviewCategory(raw) ?? 'normal'
@@ -326,32 +348,46 @@ export function mapRowToTrade(
       case 'exit': {
         const n = parseNumber(raw)
         if (n !== null) trade.exit = n
+        else if (raw.trim()) errors.push((info?.label ?? field) + '格式无效：' + raw)
         break
       }
       case 'size': {
         const n = parseNumber(raw)
-        if (n !== null) trade.size = n
+        if (n !== null && n > 0) trade.size = n
         else errors.push(`仓位无效: "${raw}"`)
         break
       }
+      case 'cashCurrency':
+        if (raw.trim() && !normalizeCashCurrency(raw)) errors.push('币种代码无效：' + raw)
+        break
       case 'pnl': {
+        const code = Object.keys(mapping).find(key => mapping[Number(key)] === 'cashCurrency')
+        const explicit = normalizeCashCurrency(code === undefined ? null : row[Number(code)])
+        const inferred = raw.includes('€') ? 'EUR' : raw.includes('£') ? 'GBP' : raw.includes('$') ? 'USD' : null
+        if (/[¥￥]/.test(raw) && explicit !== 'CNY' && explicit !== 'JPY') errors.push('请在币种列指定 CNY 或 JPY')
+        if (explicit && inferred && explicit !== inferred) errors.push('币种与盈亏符号不一致')
+        if (raw.trim()) trade.cashCurrency = explicit ?? inferred ?? normalizeCashCurrency(defaultCurrency) ?? 'USD'
         const n = parseNumber(raw)
         if (n !== null) trade.pnl = n
+        else if (raw.trim()) errors.push((info?.label ?? field) + '格式无效：' + raw)
         break
       }
       case 'rMultiple': {
         const n = parseNumber(raw)
         if (n !== null) trade.rMultiple = n
+        else if (raw.trim()) errors.push((info?.label ?? field) + '格式无效：' + raw)
         break
       }
       case 'stopLoss': {
         const n = parseNumber(raw)
         if (n !== null) trade.stopLoss = n
+        else if (raw.trim()) errors.push((info?.label ?? field) + '格式无效：' + raw)
         break
       }
       case 'stopLossPips': {
         const n = parseNumber(raw)
         if (n !== null) trade.stopLossPips = n
+        else if (raw.trim()) errors.push((info?.label ?? field) + '格式无效：' + raw)
         break
       }
       case 'openedAt': {
@@ -369,7 +405,7 @@ export function mapRowToTrade(
         break
       }
       case 'note':
-        trade.note = raw.trim() ? `<p>${raw.trim()}</p>` : ''
+        trade.note = textToNoteHtml(raw.replace(/\r\n?/g, '\n'))
         break
       case 'missReason': {
         const r = parseMissReason(raw)
@@ -383,6 +419,7 @@ export function mapRowToTrade(
       case 'timeframe': {
         const tf = normalizeTimeframe(raw)
         if (tf) trade.timeframe = tf
+        else if (raw.trim()) errors.push('波段级别无效：' + raw)
         break
       }
     }
@@ -436,6 +473,7 @@ export function finalizeTrade(
     initialStopLoss: partial.initialStopLoss ?? null,
     stopLossPips: partial.stopLossPips,
     size: partial.size,
+    ...(partial.cashCurrency ? { cashCurrency: partial.cashCurrency } : {}),
     pnl: partial.pnl ?? null,
     rMultiple: partial.rMultiple ?? null,
     resultSource: partial.resultSource,

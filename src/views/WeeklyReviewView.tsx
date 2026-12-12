@@ -43,6 +43,7 @@ import {
   weeklyReviewScoreAverage,
   formatWeeklyReviewRange,
   weekStartFor,
+  weekEndFor,
   type WeeklyReview,
   type WeeklyReviewEvidenceTrade,
   type WeeklyCommitmentResult,
@@ -54,7 +55,7 @@ import { fmtMoney, fmtR } from '@/lib/format'
 import { formatTradeCashPnl } from '@/lib/cashCurrency'
 import { tradeMetricTone } from '@/lib/tradeRowPresentation'
 import type { LegacyCashCurrencyAssumption } from '@/storage/types'
-import { weeklyReviewYear } from '@/lib/weeklyReviewPeriod'
+import { stageContainsWeeklyReviewPeriod, weeklyReviewYear } from '@/lib/weeklyReviewPeriod'
 import { toast } from '@/lib/toast'
 import { evaluateWeeklyReviewCompletion, WEEKLY_REQUIRED_COUNT } from '@/lib/weeklyReviewCompletion'
 import { submitWeeklyReview } from '@/lib/submitWeeklyReview'
@@ -205,6 +206,8 @@ function TradeEvidence({
   legacyCashCurrencyAssumption: LegacyCashCurrencyAssumption | null
 }) {
   const privacyMode = useStore((state) => state.display.privacyMode)
+  const available = useStore(state => state.trades.some(item => item.id === trade.id && !item.deletedAt &&
+    item.tradeKind === 'live' && item.liveStageId === review.liveStageId))
   const isMissedTrade = trade.status === 'missed'
   const displayedMetric = trade.pnl == null ? trade.rMultiple : privacyMode ? null : trade.pnl
   const resultTone = isMissedTrade ? 'opportunity' : tradeMetricTone(trade.status, displayedMetric)
@@ -213,6 +216,13 @@ function TradeEvidence({
     : typeof trade.pnl === 'number'
       ? formatTradeCashPnl(trade, legacyCashCurrencyAssumption, privacyMode)
       : fmtR(trade.rMultiple)
+  const evidence = <>
+        <span className="wr-symbol">{trade.symbol}</span>
+        <span>{trade.ref}</span>
+        <span className={`wr-result is-${resultTone}`}>
+          {result}
+        </span>
+  </>
   const roleButtons = [
     { key: 'highlightTradeIds' as const, label: '做得好' },
     { key: 'mistakeTradeIds' as const, label: '犯错' },
@@ -220,19 +230,15 @@ function TradeEvidence({
   ]
   return (
     <article className="wr-trade-row" data-trade-id={detailFrom.anchorTradeId}>
-      <Link
+      {available ? <Link
         to={tradeDetailPath(trade)}
         state={tradeDetailNavState(detailFrom)}
         onClick={() => rememberTradeReturnAnchor(detailFrom)}
         className="wr-trade-main"
         data-trade-primary-action
       >
-        <span className="wr-symbol">{trade.symbol}</span>
-        <span>{trade.ref}</span>
-        <span className={`wr-result is-${resultTone}`}>
-          {result}
-        </span>
-      </Link>
+        {evidence}
+      </Link> : <span className="wr-trade-main" aria-disabled="true" title="原记录不可用，仅展示复盘快照">{evidence}</span>}
       {!isMissedTrade ? (
         <div className="wr-trade-roles" aria-label={`${trade.symbol} 复盘角色`}>
           {roleButtons.map(({ key, label }) => (
@@ -310,16 +316,21 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
     trades, reviews: assignedReviews, stageIds: liveStages.map((stage) => stage.id),
     selectedStageId: selectedReviewStageId, currentWeek, tradingDayStartHour,
     currentTradingDayKey: businessDateAnchor.currentTradingDayKey, allStages,
-  }), [trades, assignedReviews, liveStages, selectedReviewStageId, currentWeek, tradingDayStartHour, businessDateAnchor.currentTradingDayKey, allStages])
+  }).filter(item => {
+    if (selectedReviewStage?.status === 'archived' && item.liveStageId !== selectedReviewStageId) return false
+    const owner = liveStages.find(stage => stage.id === item.liveStageId)
+    return !!item.review || owner?.status !== 'archived' ||
+      stageContainsWeeklyReviewPeriod(owner, item.week, weekEndFor(item.week))
+  }), [selectedReviewStage, allStages, trades, assignedReviews, liveStages, selectedReviewStageId, currentWeek, tradingDayStartHour, businessDateAnchor.currentTradingDayKey])
   const availableWeeks = useMemo(() => [...new Set(historyItems.map((item) => item.week))], [historyItems])
   const routeReviews = useMemo(() => allStages
     ? historyItems.map((item) => ({ id: item.routeId, weekStart: item.week, liveStageId: item.liveStageId }))
-    : assignedReviews, [allStages, historyItems, assignedReviews])
+    : historyItems.flatMap(item => item.review ? [item.review] : []), [allStages, historyItems])
   const routeResolution = useMemo(
     () => resolveWeeklyReviewRouteState(
       returnRequest?.restoreSearch ?? location.search,
       {
-        currentWeek,
+        currentWeek: selectedReviewStage?.status === 'archived' ? historyItems[0]?.week ?? currentWeek : currentWeek,
         availableWeeks,
         availableReviews: routeReviews.map((review) => ({
           id: review.id,
@@ -331,7 +342,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
         verifiedReturnReviewId: verifiedReturnReviewIdRef.current,
       },
     ),
-    [routeReviews, availableWeeks, currentWeek, location.search, returnRequest?.restoreSearch, selectedReviewStageId],
+    [selectedReviewStage, historyItems, routeReviews, availableWeeks, currentWeek, location.search, returnRequest?.restoreSearch, selectedReviewStageId],
   )
   const { selectedWeek, selectedReviewId, tab } = routeResolution.state
   const [showAllEvidence, setShowAllEvidence] = useState(Boolean(returnRequest))
@@ -738,6 +749,9 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
     ? yearReviews
     : yearReviews.filter((item) => item.liveStageId === trendLiveStageId)
   const trendData = buildWeeklyReviewTrend(yearReviews, trendLiveStageId)
+  if (!storedReview && selectedReviewStage?.status === 'archived' && !selectedHistoryItem) {
+    return <><header className="wr-toolbar">{header}</header><section className="wr-main"><p>该阶段暂无可复盘的完整周。</p><Link to="/weekly-review">返回当前阶段</Link></section></>
+  }
 
   return (
     <>
@@ -987,7 +1001,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                       {window.journalBridge?.isElectron && (
                         <Button variant="ghost" size="sm" onClick={() => {
                           dispatchEvent(new CustomEvent('atlas:ai-open', {
-                            detail: { prompt: WEEKLY_EVIDENCE_QUESTION },
+                            detail: { prompt: WEEKLY_EVIDENCE_QUESTION, target: { librarySession, stageId: reviewLiveStageId, weekStart: selectedWeek } },
                           }))
                         }}>
                           核对复盘证据

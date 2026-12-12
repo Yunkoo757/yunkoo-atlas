@@ -1,3 +1,11 @@
+.quick-conversion {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--type-row-size);
+}
+
 .quick-notes-page {
   height: 100%;
   min-height: 0;
