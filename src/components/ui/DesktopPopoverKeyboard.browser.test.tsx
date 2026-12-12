@@ -121,6 +121,8 @@ async function run(): Promise<void> {
       () => document.activeElement?.getAttribute('aria-label') === '2026-01-16',
       'ArrowRight 日期错误',
     )
+    assert(getComputedStyle(document.activeElement!).boxShadow !== 'none', '方向键移动后应显示候选日期')
+    assert(document.activeElement?.getAttribute('aria-selected') === 'false', '移动候选日期不应提前提交')
     press(document.activeElement!, 'ArrowDown')
     await waitFor(
       () => document.activeElement?.getAttribute('aria-label') === '2026-01-23',

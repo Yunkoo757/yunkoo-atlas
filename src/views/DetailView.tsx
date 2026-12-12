@@ -1671,27 +1671,34 @@ function EditableDataRow({
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (editing) inputRef.current?.focus()
-  }, [editing])
+    if (masked) setEditing(false)
+    else if (editing) inputRef.current?.focus()
+  }, [editing, masked])
 
+  const [invalid, setInvalid] = useState(false)
   const startEdit = () => {
     if (masked) return
+    setInvalid(false)
     setDraft(value == null ? '' : String(value))
     setEditing(true)
   }
 
   const commit = () => {
+    const empty = draft.trim() === ''
+    if (inputRef.current?.validity.badInput || (empty ? !nullable : !Number.isFinite(Number(draft)))) {
+      setInvalid(true)
+      return
+    }
     setEditing(false)
-    if (nullable && draft.trim() === '') {
+    if (empty) {
       if (value !== null) onSave(null)
       return
     }
-    const num = parseFloat(draft)
-    if (isNaN(num)) return
+    const num = Number(draft)
     if (num !== value) onSave(num)
   }
 
-  if (editing) {
+  if (editing && !masked) {
     return (
       <div className="dv-datarow dv-datarow-edit">
         <span className="dv-datarow-label">{inputUnit ? `${label}（${inputUnit}）` : label}</span>
@@ -1702,7 +1709,8 @@ function EditableDataRow({
           type={inputType}
           step={step}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          aria-invalid={invalid}
+          onChange={(e) => { setInvalid(false); setDraft(e.target.value) }}
           onBlur={commit}
           onKeyDown={(e) => {
             if (isComposingKey(e.nativeEvent)) return
@@ -1713,6 +1721,7 @@ function EditableDataRow({
             }
           }}
         />
+        {invalid && <span className="dv-number-error" role="alert">数字无效，未保存。按 Esc 还原</span>}
       </div>
     )
   }

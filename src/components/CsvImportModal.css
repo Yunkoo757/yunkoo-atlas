@@ -98,3 +98,12 @@
   font-size: var(--type-row-size);
   color: var(--text-tertiary);
 }
+
+.csv-map-hint [role="status"] { color: var(--text-primary); }
+
+.csv-currency {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-row-gap);
+  align-items: center;
+}

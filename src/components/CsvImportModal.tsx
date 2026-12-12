@@ -63,6 +63,7 @@ export function CsvImportModal({ open, onClose }: Props) {
   const requestGenerationRef = useRef(0)
 
   const usedFields = useMemo(() => new Set(Object.values(mapping)), [mapping])
+  const missing = TRADE_FIELD_LIST.filter(field => field.required && !usedFields.has(field.key))
   const duplicateCount = useMemo(() => Object.keys(duplicateByRow).length, [duplicateByRow])
 
   const invalidatePendingRequest = () => {
@@ -128,11 +129,12 @@ export function CsvImportModal({ open, onClose }: Props) {
       }
       next[colIdx] = field
     }
+    setError('')
     setMapping(next)
   }
 
   const handlePreview = async () => {
-    if (!csvResult) return
+    if (!csvResult || missing.length) return
     const requestGeneration = requestGenerationRef.current + 1
     requestGenerationRef.current = requestGeneration
     const pre: ImportPreview[] = []
@@ -315,7 +317,7 @@ export function CsvImportModal({ open, onClose }: Props) {
           variant="primary"
           size="lg"
           onClick={handlePreview}
-          disabled={Object.keys(mapping).length === 0}
+          disabled={missing.length > 0}
         >
           预览导入 <ArrowRight size={ICON_MD} />
         </Button>
@@ -381,10 +383,11 @@ export function CsvImportModal({ open, onClose }: Props) {
           <div className="csv-map-area">
             <p className="csv-map-hint">
               已匹配 {Object.keys(mapping).length} 列
+              {missing.length > 0 && <span role="status"> · 还需映射{missing.map(field => field.label).join('、')}</span>}
             </p>
-            {usedFields.has('pnl') && <div className="csv-map-hint">
-              无币种标记的盈亏按 <Select value={defaultCurrency} onValueChange={setDefaultCurrency}
-                ariaLabel="默认盈亏币种" options={['USD', 'CNY', 'EUR', 'GBP', 'JPY', 'HKD', 'AUD', 'CAD', 'CHF', 'SGD'].map(value => ({ value, label: value }))} /> 导入
+            {usedFields.has('pnl') && <div className="csv-map-hint csv-currency">
+              默认盈亏币种<Select value={defaultCurrency} onValueChange={setDefaultCurrency}
+                ariaLabel="默认盈亏币种" options={['USD', 'CNY', 'EUR', 'GBP', 'JPY', 'HKD', 'AUD', 'CAD', 'CHF', 'SGD'].map(value => ({ value, label: value }))} />
             </div>}
             <div className="csv-map-table-wrap">
               <table className="csv-map-table">
@@ -400,7 +403,7 @@ export function CsvImportModal({ open, onClose }: Props) {
                     <tr key={i}>
                       <td className="csv-map-col">{h}</td>
                       <td className="csv-map-sample">
-                        {csvResult.rows[0]?.[i] ?? ''}
+                        {privacyMode ? '••••' : csvResult.rows[0]?.[i] ?? ''}
                       </td>
                       <td>
                         <Select
@@ -412,7 +415,7 @@ export function CsvImportModal({ open, onClose }: Props) {
                             { value: '', label: '— 忽略 —' },
                             ...TRADE_FIELD_LIST.map((field) => ({
                               value: field.key,
-                              label: `${field.label} (${field.key})${field.required ? ' *' : ''}`,
+                              label: `${field.label}${field.required ? ' *' : ''}`,
                               disabled: usedFields.has(field.key) && mapping[i] !== field.key,
                             })),
                           ]}
@@ -449,7 +452,7 @@ export function CsvImportModal({ open, onClose }: Props) {
             )}
             <ImportPreviewList rows={previews}>{preview => (
               <ImportPreviewRecord
-                trade={preview.trade} rowIndex={preview.rowIndex} privacyMode={privacyMode} errors={preview.errors}
+                trade={preview.trade} rowIndex={preview.rowIndex} privacyMode={privacyMode} errors={privacyMode ? preview.errors.map(error => error.split(/[:：]/)[0]!) : preview.errors}
                 duplicate={duplicateByRow[preview.rowIndex]} forceImport={Boolean(forceImportRows[preview.rowIndex])}
                 onToggleForce={skipDuplicates && !importing ? () => setForceImportRows(current => ({
                   ...current, [preview.rowIndex]: !current[preview.rowIndex],

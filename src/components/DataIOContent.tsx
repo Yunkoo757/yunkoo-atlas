@@ -613,12 +613,17 @@ export function DataIOContent({
           onClose={() => setJsonPreview(null)}
           footer={<>
             <button className="ui-btn" disabled={libraryBusy} onClick={() => setJsonPreview(null)}>取消</button>
-            {jsonPreview.changed.length > 0 && <button className="ui-btn ui-btn-danger" disabled={libraryBusy} onClick={() => void confirmJson(true)}>覆盖同源交易并合并</button>}
-            <button className="ui-btn ui-btn-primary" disabled={libraryBusy} onClick={() => void confirmJson(false)}>保留本地交易并合并</button>
+            {jsonPreview.changed.length > 0 && <button className="ui-btn ui-btn-danger" disabled={libraryBusy} onClick={() => void confirmJson(true)}>覆盖 {jsonPreview.changed.length} 笔并合并</button>}
+            <button className="ui-btn ui-btn-primary" disabled={libraryBusy} onClick={() => void confirmJson(false)}>保留本地并合并</button>
           </>}>
           <p>共 {jsonPreview.payload.trades.length} 笔，新增 {jsonPreview.added} 笔，同源差异 {jsonPreview.changed.length} 笔。</p>
           {!!jsonPreview.moved && <p>有 {jsonPreview.moved} 笔交易的阶段归属与文件不同。新增实盘交易归入当前阶段。</p>}
-          {!!jsonPreview.changed.length && <details><summary>查看差异交易编号</summary>{jsonPreview.changed.join('、')}</details>}
+          {!!jsonPreview.changed.length && <details className="dio-import-diff">
+            <summary>查看差异字段</summary>
+            {jsonPreview.changed.map(({ ref, symbol, openedAt, fields }, index) => (
+              <p key={index}>{ref} · {symbol} · {openedAt.slice(0, 10)}<br />{fields.join('、')}</p>
+            ))}
+          </details>}
         </ModalShell>
       )}
       {pendingLibrarySwitch ? (

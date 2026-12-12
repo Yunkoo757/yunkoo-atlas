@@ -193,7 +193,7 @@ export function BacktestProjectsView() {
     ['平均 R', number(stats.averageR, ' R'), '', '总 R ÷ 有效 R 笔数；没有有效 R 时不显示数值。'],
   ] : []
   return <div className={`backtest-page${id ? ' is-project' : ''}`}>
-    <Toolbar title={project?.name ?? '回测项目'} titleTooltip={Boolean(project)} context={project ? <span className="backtest-progress">已确认 {stats.evaluatedCount} / {project.targetCount}{project.archivedAt ? <span className="backtest-lifecycle">已归档</span> : project.completedAt ? <span className="backtest-lifecycle">已完成</span> : null}</span> : undefined}
+    <Toolbar title={project?.name ?? '回测项目'} titleTooltip={Boolean(project)} context={project ? <span className="backtest-progress"><span className="backtest-progress-label">已确认</span> {stats.evaluatedCount} / {project.targetCount}{project.archivedAt ? <span className="backtest-lifecycle">已归档</span> : project.completedAt ? <span className="backtest-lifecycle">已完成</span> : null}</span> : undefined}
       actions={<><SaveStatusIndicator />{!id && (scope === 'archived' || scopedProjects.length > 0) && <Button variant="primary" onClick={() => setEditing('new')}>新建项目</Button>}{project && <>{project.archivedAt ? <Button variant="bordered" onClick={() => updateLifecycle('archivedAt')}>重新打开项目</Button> : (records.length > 0 || recordScope !== 'all') && <Button variant="primary" onClick={createRecord}>新建回测记录</Button>}<Menu align="right" maxWidth={360} trigger={<Button variant="ghost" size="sm" aria-label="切换项目">切换项目</Button>} value={`project:${project.id}`} options={[
         { value: 'all', label: '全部项目' }, { type: 'separator' },
         ...projects.map(item => ({ value: `project:${item.id}`, label: `${item.name}${item.archivedAt ? '（已归档）' : ''}` })),

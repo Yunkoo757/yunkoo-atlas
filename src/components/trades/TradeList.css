@@ -311,6 +311,7 @@
   transition: opacity var(--motion-state) var(--ease-out), color var(--motion-state) var(--ease-out);
 }
 
+.trade-row:has(.trade-row-open:focus-visible) :is(.trade-row-check, .trade-row-star),
 .trade-row:hover .trade-row-check,
 .trade-row:hover .trade-row-star,
 .trade-list.is-selection-mode .trade-row-check,
@@ -694,3 +695,11 @@ button.trade-row-symbol-main {
 
 .trade-row-date-detail { pointer-events:auto; padding:0; border:0; background:transparent; color:inherit; font:inherit; cursor:pointer; }
 .trade-row-date-detail[data-value-state="missing"] { color: var(--text-content-metadata); }
+
+.trade-row-warning {
+  pointer-events: auto;
+  padding-inline: var(--sp-1);
+  cursor: pointer;
+  color: var(--warn);
+  font-weight: var(--font-weight-semibold);
+}

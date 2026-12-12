@@ -77,7 +77,7 @@
   font-family: var(--font-ui);
   font-size: var(--type-financial-size);
   font-weight: var(--font-weight-semibold);
-  line-height: var(--type-financial-line-height);
+  line-height: calc(var(--font-size-title2) * var(--type-financial-line-height));
   font-variant-numeric: var(--numeric-tabular);
   font-feature-settings: "tnum" 1, "kern" 1;
   overflow-wrap: anywhere;
@@ -85,7 +85,6 @@
 .db-card-value[data-tone="positive"] { color: var(--result-positive); }
 .db-card-value[data-tone="negative"] { color: var(--result-negative); }
 .db-card.is-primary .db-card-value { font-size: var(--font-size-title2); }
-.db-card:hover .db-card-label { color: var(--text-strong); }
 
 .db-chart {
   min-width: 0;

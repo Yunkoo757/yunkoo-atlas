@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -25,7 +26,19 @@ function Launcher({ triggerHost }: { triggerHost: HTMLElement }) {
   const [phase, setPhase] = useState<AssistantPhase>('idle')
   const opener = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const position = useAssistantLauncherPosition(state => state.position)
+  const preference = useAssistantLauncherPosition(state => state.position)
+  const { pathname } = useLocation()
+  const [compact, setCompact] = useState(() => window.innerWidth < 1100)
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 1099px)')
+    const sync = () => setCompact(query.matches)
+    sync()
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [])
+  // 这些页面的末列或底栏始终包含可操作内容，悬浮入口会挡住它们。
+  const hasEdgeControls = /^\/(list|board|review-cases|review-session|period|dashboard|backtests)(\/|$)/.test(pathname)
+  const position = compact || hasEdgeControls ? 'titlebar' : preference
   const { hint } = useShortcutHint('global.toggleReviewAssistant')
 
   useLayoutEffect(() => {

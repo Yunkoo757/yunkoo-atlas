@@ -191,3 +191,11 @@
 
 .quick-notes-actions-disclosure { margin-inline-start: auto; max-width: 100%; }
 .quick-notes-actions-disclosure > summary { margin-inline-start: auto; }
+
+.quick-notes-editor-header,
+.quick-notes-editor-meta {
+  padding-inline: max(clamp(var(--page-inset-compact), 4vw, var(--page-inset-wide)), (100% - var(--page-rail-reading)) / 2);
+}
+
+.quick-notes-editor-header > input:not(:focus) { text-overflow: ellipsis; }
+.quick-conversion [role="status"] { grid-column: 2; color: var(--text-secondary); }

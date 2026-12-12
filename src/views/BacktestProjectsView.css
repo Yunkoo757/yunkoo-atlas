@@ -15,6 +15,8 @@
 }
 
 .backtest-progress {
+  white-space: nowrap;
+  width: max-content;
   display: inline-flex;
   align-items: center;
   gap: var(--space-row-gap);
@@ -233,4 +235,8 @@
 }
 .backtest-page .ui-toolbar-context {
   flex-shrink: 0;
+}
+
+@media (max-width: 1099px) {
+  .backtest-progress-label { display: none; }
 }

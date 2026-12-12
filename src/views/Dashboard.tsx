@@ -315,7 +315,7 @@ export function Dashboard({ header }: { header?: ReactNode } = {}) {
             </div>
             <div className="db-toolbar-actions">
               {hasClosedTrades && (
-                <Link to={performanceDrilldownHref} className="ui-btn ui-btn-ghost ui-btn-sm" data-current-live-trade-link>
+                <Link to={performanceDrilldownHref} className="ui-btn ui-btn-ghost ui-btn-sm" data-current-live-trade-link data-kpi-drilldown>
                   查看交易<ChevronRight size={ICON_SM} aria-hidden />
                 </Link>
               )}
@@ -341,15 +341,15 @@ export function Dashboard({ header }: { header?: ReactNode } = {}) {
                       label="净盈亏"
                       value={stats.pnlCount ? fmtMoney(stats.totalPnl, PERFORMANCE_REPORT_CURRENCY, privacyMode) : '—'}
                       tone={privacyMode || stats.pnlCount === 0 || stats.totalPnl === 0 ? undefined : stats.totalPnl > 0 ? 'positive' : 'negative'}
-                      to={performanceDrilldownHref}
+                      samples={stats.pnlCount} total={scopedClosedCount}
                       primary
                     />
-                    <Metric label="胜率" value={rateLabel(stats.winRate)} to={performanceDrilldownHref} />
+                    <Metric label="胜率" value={rateLabel(stats.winRate)} samples={stats.evaluatedCount} total={scopedClosedCount} />
                     <Metric
                       label="平均 R"
                       value={averageRLabel(stats.averageR)}
                       tone={stats.averageR === null || stats.averageR === 0 ? undefined : stats.averageR > 0 ? 'positive' : 'negative'}
-                      to={performanceDrilldownHref}
+                      samples={stats.rCount} total={scopedClosedCount}
                     />
                   </div>
                   <EquityChart curve={stats.curve} privacyMode={privacyMode} onOpenTrade={openTrade} />
@@ -487,21 +487,23 @@ function Metric({
   label,
   value,
   tone,
-  to,
+  samples,
+  total,
   primary = false,
 }: {
   label: string
   value: string
   tone?: 'positive' | 'negative'
-  to: string
+  samples: number
+  total: number
   primary?: boolean
 }) {
   const numberRef = useValueMotion<HTMLElement>(value)
   return (
-    <Link className={primary ? 'db-card is-primary' : 'db-card'} to={to} data-kpi-drilldown>
-      <span className="db-card-label">{label}{primary && <small>{PERFORMANCE_REPORT_CURRENCY}</small>}</span>
+    <div className={primary ? 'db-card is-primary' : 'db-card'}>
+      <span className="db-card-label">{label}{primary && <small>{PERFORMANCE_REPORT_CURRENCY}</small>}{samples < total && <small>{samples}/{total} 笔</small>}</span>
       <strong ref={numberRef} className="db-card-value" data-tone={tone}>{value}</strong>
-    </Link>
+    </div>
   )
 }
 

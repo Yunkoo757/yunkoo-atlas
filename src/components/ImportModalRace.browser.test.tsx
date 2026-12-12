@@ -173,6 +173,8 @@ function resetStore(): void {
 async function testCsvRace(host: HTMLElement): Promise<void> {
   resetStore()
   const storage = getStorage()
+  const display = useStore.getState().display
+  useStore.setState({ display: { ...display, privacyMode: true } })
   const originalGetAsset = storage.getAssetForExport.bind(storage)
   let assetLoaderCalls = 0
   let closeCalls = 0
@@ -200,6 +202,15 @@ async function testCsvRace(host: HTMLElement): Promise<void> {
     assert(!document.body.textContent?.includes('old_symbol'), 'CSV 旧解析结果必须被丢弃')
 
     const previewButton = await waitForButton('预览导入')
+    assert(previewButton.disabled && document.body.textContent?.includes('还需映射品种'), '未映射的必填列必须阻止预览')
+    assert(!document.body.textContent?.includes('NEWUSDT'), '直播模式不得展示未映射列的样例')
+    useStore.setState({ display })
+    await settleFrames()
+    document.querySelector<HTMLButtonElement>('.csv-map-area .ui-select-trigger[data-value=""]')!.click()
+    await settleFrames()
+    document.querySelector<HTMLElement>('[role="option"][data-value="symbol"]')!.click()
+    await settleFrames()
+    assert(!previewButton.disabled, '补齐品种映射后应允许预览')
     previewButton.click()
     const confirmButton = await waitForButton('确认导入')
     assert(!confirmButton.disabled, 'CSV 正文索引完成后应开放确认导入')

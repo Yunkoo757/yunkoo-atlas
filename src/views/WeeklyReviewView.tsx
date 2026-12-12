@@ -918,8 +918,8 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                 </header>
                 {metrics.tradeCount > 0 ? (
                   <div className="wr-metric-grid">
-                    <Metric primary label="净盈亏" value={metrics.pnlCount ? fmtMoney(metrics.totalPnl, 'USD', privacyMode) : '—'} tone={privacyMode ? undefined : metrics.totalPnl > 0 ? 'positive' : metrics.totalPnl < 0 ? 'negative' : undefined} hint={metrics.pnlCount < metrics.tradeCount ? `${metrics.pnlCount}/${metrics.tradeCount} 笔含盈亏` : undefined} />
-                    <Metric label="平均 R" value={fmtR(metrics.averageR)} tone={(metrics.averageR ?? 0) > 0 ? 'positive' : (metrics.averageR ?? 0) < 0 ? 'negative' : undefined} hint={metrics.rCount < metrics.tradeCount ? `${metrics.rCount}/${metrics.tradeCount} 笔含 R` : undefined} />
+                    <Metric primary label="净盈亏" value={metrics.pnlCount ? fmtMoney(metrics.totalPnl, 'USD', privacyMode) : '—'} tone={privacyMode ? undefined : metrics.totalPnl > 0 ? 'positive' : metrics.totalPnl < 0 ? 'negative' : undefined} partial={metrics.pnlCount < metrics.tradeCount ? `${metrics.pnlCount}/${metrics.tradeCount} 笔含盈亏` : undefined} />
+                    <Metric label="平均 R" value={fmtR(metrics.averageR)} tone={(metrics.averageR ?? 0) > 0 ? 'positive' : (metrics.averageR ?? 0) < 0 ? 'negative' : undefined} partial={metrics.rCount < metrics.tradeCount ? `${metrics.rCount}/${metrics.tradeCount} 笔含 R` : undefined} />
                     <Metric label="平仓交易" value={`${metrics.tradeCount}`} hint={`已复盘 ${metrics.reviewedCount} 笔`} />
                     <Metric label="胜率" value={metrics.winRate === null ? '—' : `${metrics.winRate.toFixed(0)}%`} hint={`${metrics.winCount} 赢 · ${metrics.lossCount} 亏 · ${metrics.breakevenCount} 平`} />
                   </div>
@@ -1298,11 +1298,11 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   )
 }
 
-function Metric({ label, value, hint, tone, primary }: {
-  label: string; value: string; hint?: string; tone?: 'positive' | 'negative'; primary?: boolean
+function Metric({ label, value, hint, partial, tone, primary }: {
+  label: string; value: string; hint?: string; partial?: string; tone?: 'positive' | 'negative'; primary?: boolean
 }) {
   const numberRef = useValueMotion<HTMLElement>(value)
-  const body = <div className="wr-metric" data-primary={primary || undefined}><span>{label}</span><strong ref={numberRef} className={tone ? `is-${tone}` : ''}>{value}</strong></div>
+  const body = <div className="wr-metric" data-primary={primary || undefined}><span>{label}{partial && <> · {partial}</>}</span><strong ref={numberRef} className={tone ? `is-${tone}` : ''}>{value}</strong></div>
   return hint ? <Tooltip content={hint} label={`${label} ${value}，${hint}`} focusable>{body}</Tooltip> : body
 }
 

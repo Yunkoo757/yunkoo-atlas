@@ -345,7 +345,8 @@ function CommandPaletteDialog({
 
     const resolveStrategyName = (strategyId: string | undefined) =>
       (strategyId ? strategyNames.get(strategyId) : undefined) ?? '未分类'
-    const excerptFor = commandBodyExcerptMatcher(query)
+    const excerptQuery = dateQuery.kind === 'date' ? dateQuery.text : query
+    const excerptFor = commandBodyExcerptMatcher(excerptQuery)
     const tradeCommand = (trade: (typeof trades)[number]): Cmd => ({
       id: 't-' + trade.id,
       group: dateQuery.kind === 'date' ? dateQuery.label : '交易',
@@ -354,7 +355,7 @@ function CommandPaletteDialog({
       hint: trade.ref,
       date: trade.openedAt.slice(0, 10),
       source: { case: '案例', paper: '模拟盘', backtest: '回测', live: '日志' }[trade.tradeKind],
-      excerpt: dateQuery.kind === 'text' ? excerptFor(indexCommandTrade(trade, resolveStrategyName(trade.strategyId)).body) : undefined,
+      excerpt: excerptQuery ? excerptFor(indexCommandTrade(trade, resolveStrategyName(trade.strategyId)).body) : undefined,
       run: openResult('t-' + trade.id, tradeDetailPath(trade)),
     })
     if (query.startsWith('atlas://record/')) {

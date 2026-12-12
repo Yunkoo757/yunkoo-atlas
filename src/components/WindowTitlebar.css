@@ -123,3 +123,8 @@
 body:has([aria-modal='true']) .window-titlebar {
   app-region: no-drag;
 }
+
+.window-page-tools > .ui-toolbar-context:has(.backtest-progress) {
+  flex: none;
+  max-width: none;
+}

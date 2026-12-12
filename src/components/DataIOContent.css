@@ -408,3 +408,7 @@
     gap: var(--sp-2) var(--sp-4);
   }
 }
+
+.dio-import-diff { min-width: 0; overflow-wrap: anywhere; }
+.dio-import-diff summary { cursor: pointer; }
+.dio-import-diff p { margin-block: var(--sp-2); }

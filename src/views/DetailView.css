@@ -1066,3 +1066,9 @@
   gap: var(--sp-2);
 }
 /* 详情局部控件使用内边界标识键盘位置，属性只标记值而不高亮整行。 */
+
+.dv-number-error {
+  grid-column: 2;
+  color: var(--danger);
+  font-size: var(--type-metadata-size);
+}

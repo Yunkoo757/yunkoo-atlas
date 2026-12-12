@@ -240,8 +240,15 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
   const [draft, setDraft] = useState<{
     id: string; kind: 'live' | 'case' | 'paper'; symbol: string; strategyId: string; side: 'long' | 'short'; caseType: CaseType
   } | null>(null)
+  const needsContent = (titleMode: string | undefined, html: string) =>
+    titleMode !== 'manual' && !textFromQuickNoteHtml(html).trim() && !/<img\b/i.test(html)
   const convertNote = (kind: 'live' | 'case') => {
     if (!selectedNote) return
+    const content = getNoteDraft(noteDraftKey('quickNote', selectedNote.id)) ?? editorHtml
+    if (needsContent(selectedNote.titleMode, content)) {
+      toast('请先填写随记内容或添加截图', { tone: 'warning' })
+      return
+    }
     setDraft({ id: selectedNote.id, kind, symbol: symbols[0] ?? '', strategyId: strategies[0]?.id ?? '', side: 'long', caseType: 'exemplar' })
   }
   const confirmConversion = () => {
@@ -255,12 +262,15 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
     const operation = (async () => {
       let awaitingViewExit = false
       try {
-        if (!await flushDraft()) return
+        if (!await flushDraft()) {
+          if (isCurrent()) setDraft(draft)
+          return
+        }
         const store = useStore.getState()
         if (store.librarySession !== librarySession) return
         const latest = store.quickNotes.find((note) => note.id === selectedNote.id)
         if (!latest) return
-        if (latest.titleMode !== 'manual' && !latest.contentHtml.replace(/<[^>]*>|&nbsp;/gi, '').trim() && !/<img\b/i.test(latest.contentHtml)) {
+        if (needsContent(latest.titleMode, latest.contentHtml)) {
           toast('请先填写随记内容或添加截图', { tone: 'warning' })
           return
         }
@@ -289,6 +299,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
           toast(message, { actionLabel: '打开草稿', onAction: openCreated })
         }
       } catch (error) {
+        if (isCurrent()) setDraft(draft)
         toast(error instanceof Error ? error.message : '未能写入记录', { tone: 'error' })
       } finally {
         releaseConversion(awaitingViewExit)
@@ -350,6 +361,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
                   value={editingTitle?.id === selectedNote.id ? editingTitle.value : selectedNote.title}
                   maxLength={80}
                   aria-label="随记标题"
+                  title={selectedNote.title}
                   onFocus={(event) => event.currentTarget.select()}
                   onKeyDown={(event) => {
                     if (event.key !== 'Enter' || isComposingKey(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -454,7 +466,7 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
       </div>
 
       {draft && selectedNote?.id === draft.id && (
-        <ModalShell title={draft.kind === 'case' ? '转为案例草稿' : '转为交易计划'} size="compact"
+        <ModalShell initialFocusSelector=".quick-conversion input" title={draft.kind === 'case' ? '转为案例草稿' : '转为交易计划'} size="compact"
           description="原随记将保留，确认后打开新记录。" onClose={() => setDraft(null)} busy={converting}
           footer={<>
             <button className="ui-btn" disabled={converting} onClick={() => setDraft(null)}>取消</button>
@@ -463,8 +475,10 @@ function QuickNotesWorkspace({ librarySession }: { librarySession: number }) {
           </>}>
           <div className="quick-conversion">
             <span>品种</span><input className="ui-input" aria-label="品种" value={draft.symbol} onChange={e => setDraft({ ...draft, symbol: e.target.value })} />
+            {!draft.symbol.trim() && <span role="status">请填写品种</span>}
             <span>策略</span><Select ariaLabel="策略" value={draft.strategyId} options={strategies.map(s => ({ value: s.id, label: s.name }))}
               onValueChange={strategyId => setDraft({ ...draft, strategyId })} />
+            {!draft.strategyId && <span role="status">请先在设置中添加策略</span>}
             <span>方向</span><Select ariaLabel="方向" value={draft.side} options={[{ value: 'long', label: '做多' }, { value: 'short', label: '做空' }]}
               onValueChange={side => setDraft({ ...draft, side: side === 'long' ? 'long' : 'short' })} />
             {draft.kind === 'case' ? <><span>分类</span><Select ariaLabel="分类" value={draft.caseType}

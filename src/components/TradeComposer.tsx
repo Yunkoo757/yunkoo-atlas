@@ -653,16 +653,17 @@ export function TradeComposer() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              aria-label="拖入或粘贴图表截图"
+              aria-label="选择截图，或拖入 / 粘贴"
             >
               <span className="composer-drop-zone-icon" aria-hidden>
                 <Plus size={ICON_XL} />
               </span>
               <span>
                 {images.length > 0
-                  ? `已添加 ${images.length} 张，继续拖入或粘贴`
-                  : '拖入或粘贴图表截图'}
+                  ? `已添加 ${images.length} 张，点击继续添加`
+                  : '选择截图，或拖入 / 粘贴'}
               </span>
+              <kbd aria-hidden>Enter</kbd>
             </div>
             {images.length > 0 && (
               <div className="composer-images-preview">

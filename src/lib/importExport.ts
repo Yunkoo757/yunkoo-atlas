@@ -650,6 +650,14 @@ async function sha256CanonicalImportPayload(payload: ExportPayload): Promise<str
   return `sha256:${await sha256Hex(bytes)}`
 }
 
+const importFieldNames: Record<string, string> = {
+  ref: '编号', symbol: '品种', side: '方向', status: '状态', strategyId: '策略', liveStageId: '阶段',
+  tradeKind: '类型', entry: '入场价', exit: '出场价', size: '仓位', stopLoss: '止损', takeProfit: '止盈',
+  openedAt: '开仓时间', closedAt: '平仓时间', pnl: '盈亏', cashCurrency: '币种', rMultiple: 'R 倍数',
+  note: '笔记', images: '截图', tags: '标签', mistakeTags: '错误标签', reviewStatus: '复盘状态',
+  reviewCategory: '复盘分类', timeframe: '周期', updatedAt: '更新时间',
+}
+
 export async function previewJsonImport(payload: ExportPayload) {
   const baseline = capturePersistedStateRevision()
   const storage = getStorage()
@@ -658,14 +666,25 @@ export async function previewJsonImport(payload: ExportPayload) {
   const merged = await mergeImportPayload(baseline.state, prepared.payload, await sha256CanonicalImportPayload(payload), verify)
   const local = new Map(baseline.state.trades.map(t => [t.id, t]))
   const after = new Map(merged.state.trades.map(t => [t.id, t]))
-  const changed: string[] = []
+  const changed: Array<{ ref: string; symbol: string; openedAt: string; fields: string[] }> = []
   let added = 0
   let moved = 0
   for (const source of payload.trades) {
     const target = after.get(merged.tradeIds.get(source.id)!)!
     const previous = local.get(target.id)
     if (!previous) added++
-    else if (canonicalImportValue(previous) !== canonicalImportValue(target)) changed.push(previous.ref)
+    else if (canonicalImportValue(previous) !== canonicalImportValue(target)) {
+      const before = new Map(Object.entries(previous))
+      const next = new Map(Object.entries(target))
+      const keys = new Set([...before.keys(), ...next.keys()])
+      const fields = new Set<string>()
+      for (const key of keys) {
+        if (canonicalImportValue(before.get(key)) !== canonicalImportValue(next.get(key))) {
+          fields.add(importFieldNames[key] ?? '其他信息')
+        }
+      }
+      changed.push({ ref: previous.ref, symbol: previous.symbol, openedAt: previous.openedAt, fields: [...fields] })
+    }
     if ('liveStageId' in source && 'liveStageId' in target && source.liveStageId !== target.liveStageId) moved++
   }
   return { payload, baseline, added, changed, moved }

@@ -33,13 +33,15 @@ function reportDataSettingsFailure(operation: string, error: unknown): void {
   console.warn(`[DataSettings] ${operation}`, error)
 }
 
-function fmtBackupTime(ts: number): string {
+function fmtBackupTime(ts: number, full = false): string {
   const d = new Date(ts)
   return d.toLocaleString('zh-CN', {
+    year: full ? 'numeric' : undefined,
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
   })
 }
 
@@ -437,7 +439,7 @@ export function DataSettingsPanel({
                     {backups.map((b) => (
                       <div key={b.name} className="backup-row">
                         <Clock size={ICON_SM} className="backup-icon" />
-                        <span className="backup-time">{fmtBackupTime(b.timestamp)}</span>
+                        <span className="backup-time" title={b.name}>{fmtBackupTime(b.timestamp)}</span>
                         <span className="backup-meta">
                           {b.tradeCount != null ? `${b.tradeCount} 笔` : ''}
                           {b.strategyCount != null ? ` · ${b.strategyCount} 策略` : ''}
@@ -561,7 +563,8 @@ export function DataSettingsPanel({
           )}
         >
           <dl className="dio-backup-facts">
-            <div><dt>备份时间</dt><dd>{fmtBackupTime(confirmRequest.backup.timestamp)}</dd></div>
+            <div><dt>备份时间</dt><dd>{fmtBackupTime(confirmRequest.backup.timestamp, true)}</dd></div>
+            <div><dt>备份文件</dt><dd>{confirmRequest.backup.name}</dd></div>
             <div><dt>交易与案例</dt><dd>{confirmRequest.backup.tradeCount ?? '—'}</dd></div>
             <div><dt>策略</dt><dd>{confirmRequest.backup.strategyCount ?? '—'}</dd></div>
             <div><dt>附件</dt><dd>{confirmRequest.backup.attachmentCount ?? '—'}</dd></div>

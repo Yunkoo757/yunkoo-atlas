@@ -96,6 +96,7 @@ export const DatePicker = forwardRef<
   const [mode, setMode] = useState<'days' | 'months' | 'years'>('days')
   const [yearStart, setYearStart] = useState(() => yearPageStart(viewDate.getUTCFullYear()))
   const [yearInput, setYearInput] = useState('')
+  const [periodCandidate, setPeriodCandidate] = useState<number | null>(null)
   const [yearError, setYearError] = useState(false)
   const [position, setPosition] = useState({ left: 0, top: 0, placement: 'bottom' as 'top' | 'bottom' })
   const days = useMemo(() => buildCalendarDays(viewDate), [viewDate])
@@ -128,6 +129,7 @@ export const DatePicker = forwardRef<
   }
 
   const changeOpen = (next: boolean) => {
+    setPeriodCandidate(null)
     setOpen(next)
     onOpenChange?.(next)
   }
@@ -196,6 +198,7 @@ export const DatePicker = forwardRef<
     if (next == null) return
     event.preventDefault()
     buttons[next]?.focus()
+    setPeriodCandidate(next)
   }
 
   const handleCalendarKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -356,11 +359,11 @@ export const DatePicker = forwardRef<
             </div>
           )}
           {mode !== 'days' && (
-            <div className="ui-date-period-grid" role="group" aria-label={mode === 'years' ? '选择年份' : '选择月份'} onKeyDown={handlePeriodKeys}>
+            <div className="ui-date-period-grid" role="group" aria-label={mode === 'years' ? '选择年份' : '选择月份'} onKeyDown={handlePeriodKeys} onBlur={() => setPeriodCandidate(null)}>
               {Array.from({ length: 12 }, (_, index) => mode === 'years' ? (
-                <button type="button" key={yearStart + index} aria-pressed={yearStart + index === viewDate.getUTCFullYear()} onClick={() => chooseYear(yearStart + index)}>{yearStart + index}年</button>
+                <button type="button" key={yearStart + index} data-candidate={periodCandidate === index || undefined} aria-pressed={yearStart + index === viewDate.getUTCFullYear()} onClick={() => chooseYear(yearStart + index)}>{yearStart + index}年</button>
               ) : (
-                <button type="button" key={index} aria-pressed={index === viewDate.getUTCMonth()} onClick={() => { moveActiveDate(addMonthsClamped(viewDate, index - viewDate.getUTCMonth())); setMode('days') }}>{index + 1}月</button>
+                <button type="button" key={index} data-candidate={periodCandidate === index || undefined} aria-pressed={index === viewDate.getUTCMonth()} onClick={() => { moveActiveDate(addMonthsClamped(viewDate, index - viewDate.getUTCMonth())); setMode('days') }}>{index + 1}月</button>
               ))}
             </div>
           )}

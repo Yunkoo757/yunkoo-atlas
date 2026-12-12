@@ -156,7 +156,13 @@ export function ModalShell({
         : panel.querySelector<HTMLElement>('[data-autofocus]')
       preferred?.focus()
       if (preferred && document.activeElement === preferred) return
-      ;(focusableElements(panel)[0] ?? panel).focus()
+      const controls = focusableElements(panel)
+      const field = controls.find(element => element.matches(
+        '.modal-shell-body :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], textarea):not([readonly])',
+      ))
+      const cancel = controls.find(element => element.matches('.modal-shell-footer button') && element.textContent?.trim() === '取消')
+      const initial = field ?? cancel ?? controls.find(element => element.matches('.modal-shell-close')) ?? panel
+      initial.focus()
     })
     return () => {
       cancelAnimationFrame(frame)

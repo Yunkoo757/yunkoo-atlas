@@ -202,3 +202,6 @@ input.composer-input-quick {
 .composer-backtest-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
 .composer-backtest-result { display: flex; flex-direction: column; gap: var(--space-row-gap); }
 .composer-backtest-hint { margin: 0; color: var(--text-content-metadata); font-size: var(--type-metadata-size); font-weight: var(--type-metadata-weight); line-height: var(--type-metadata-line-height); }
+
+.composer-drop-zone > kbd { display: none; }
+.composer-drop-zone:focus-visible > kbd { display: inline; }

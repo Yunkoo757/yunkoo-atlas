@@ -251,7 +251,10 @@ export function ReviewAssistantSettingsPanel() {
       <div hidden={group !== 'preferences'}>
         {api && (
           <section className="settings-card assistant-settings assistant-launcher-setting">
-            <h2>入口位置</h2>
+            <div>
+              <h2>入口位置</h2>
+              <p className="settings-section-desc">窄窗口或悬浮按钮会遮挡操作时，入口自动移至窗口栏。</p>
+            </div>
             <SegmentedControl label="复盘助手入口位置" value={position} options={LAUNCHER_POSITIONS} onChange={setPosition} />
           </section>
         )}

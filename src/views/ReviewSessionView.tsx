@@ -367,7 +367,7 @@ export function ReviewSessionView() {
   const hasExplicitEmptySelection = Boolean(
     session &&
     session.ids.length === 0 &&
-    typeof session.filters.stageSource === 'object' &&
+    session.filters.includeLiveTrades && typeof session.filters.stageSource === 'object' &&
     session.filters.stageSource.stageIds.length === 0,
   )
   const roundEnded = Boolean(
@@ -697,7 +697,7 @@ export function ReviewSessionView() {
       setPendingFilters(null)
       if (
         nextPool.length === 0 &&
-        !(typeof nextFilters.stageSource === 'object' && nextFilters.stageSource.stageIds.length === 0)
+        !(nextFilters.includeLiveTrades && typeof nextFilters.stageSource === 'object' && nextFilters.stageSource.stageIds.length === 0)
       ) {
         if (libraryId) clearReviewSessionStorage(libraryId)
         setSession(null)
@@ -882,7 +882,7 @@ export function ReviewSessionView() {
           liveStages={liveStages}
           currentLiveStageId={currentLiveStageId}
           hasActiveSession={Boolean(session && session.ids.length > 0 && !roundEnded)}
-          activeStageSource={session && session.ids.length > 0 && !roundEnded ? session.filters.stageSource : null}
+          activeStageSource={session?.filters.includeLiveTrades && session.ids.length > 0 && !roundEnded ? session.filters.stageSource : null}
           poolSize={settingsPoolSize}
           onChange={setSettingsDraft}
           onApply={applySettings}
@@ -901,6 +901,18 @@ export function ReviewSessionView() {
       ) : null}
     </div>
   )
+}
+
+function reviewScopeLabel(filters: ReviewSessionFilters) {
+  const activeScopeParts: string[] = []
+  if (filters.includeLiveTrades) activeScopeParts.push(reviewStageSourceLabel(filters.stageSource))
+  if (filters.includePaperTrades) activeScopeParts.push('模拟盘')
+  if (filters.includeCases) {
+    const scope = CASE_SCOPE_OPTIONS.find(option => option.value === filters.caseScope)?.label ?? '案例'
+    activeScopeParts.push(filters.reviewTiming === 'due' ? (filters.caseScope === 'all' ? '到期案例' : scope + '（到期）') : scope)
+  }
+  if (filters.requireContent) activeScopeParts.push('仅含有效图文')
+  return activeScopeParts.join(' · ')
 }
 
 function ReviewSessionStart({
@@ -926,7 +938,7 @@ function ReviewSessionStart({
   decisionPoolSize: number
   onStartDecision: () => void
 }) {
-  const hasEmptyStageSelection = typeof filters.stageSource === 'object' && filters.stageSource.stageIds.length === 0
+  const hasEmptyStageSelection = filters.includeLiveTrades && typeof filters.stageSource === 'object' && filters.stageSource.stageIds.length === 0
   const emptyMessage = hasEmptyStageSelection
     ? '尚未选择实盘阶段'
     : globalCandidateCount === 0
@@ -935,10 +947,7 @@ function ReviewSessionStart({
   const emptyHint = globalCandidateCount === 0
     ? '先返回交易日志补充内容，或新建交易。'
     : '全局仍有候选内容，可以调整复盘设置或管理复盘池。'
-  const activeScopeParts = [reviewStageSourceLabel(filters.stageSource)]
-  if (filters.includeCases && filters.reviewTiming === 'due') activeScopeParts.push('到期案例')
-  if (filters.requireContent) activeScopeParts.push('仅含有效图文')
-  const activeScopeLabel = activeScopeParts.join(' · ')
+  const activeScopeLabel = reviewScopeLabel(filters)
 
   return (
     <section className="review-session-start" data-review-session-start-focus tabIndex={-1}>
@@ -966,7 +975,7 @@ function ReviewSessionStart({
 
       <div className="review-session-start-footer">
         <div>
-          <span className="review-session-available-count">{poolSize > 0 ? `可随机复盘 ${poolSize} 条` : emptyMessage}</span>
+          <span className="review-session-available-count">{poolSize > 0 ? `按当前设置可随机复盘 ${poolSize} 条` : emptyMessage}</span>
           <span>{poolSize > 0 ? activeScopeLabel : emptyHint}</span>
         </div>
         <div className="review-session-start-actions">
@@ -1081,12 +1090,13 @@ function ReviewSessionSettingsModal({
           <Select
             className="review-session-stage-source-select"
             value={stageSourceSelectValue(filters.stageSource)}
+            disabled={!filters.includeLiveTrades}
             ariaLabel="阶段来源"
             options={REVIEW_STAGE_SOURCE_OPTIONS}
             onValueChange={changeStageSource}
           />
         </label>
-        {typeof filters.stageSource === 'object' ? (
+        {filters.includeLiveTrades && typeof filters.stageSource === 'object' ? (
           <fieldset className="review-session-stage-options">
             <legend>选择一个或多个实盘阶段</legend>
             {orderedStages.map((stage) => (
@@ -1226,7 +1236,7 @@ function ReviewSessionRegenerationConfirmation({
           onConfirm()
         }}
       >
-        <p className="review-session-settings-count">新阶段来源：{reviewStageSourceLabel(filters.stageSource)}</p>
+        <p className="review-session-settings-count">{filters.includeLiveTrades ? '新阶段来源：' + reviewStageSourceLabel(filters.stageSource) : '新范围：' + reviewScopeLabel(filters)}</p>
       </form>
     </ModalShell>
   )

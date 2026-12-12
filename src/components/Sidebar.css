@@ -674,3 +674,7 @@ html[data-ui-settled='1'] .sb-item {
 @media (prefers-reduced-motion: reduce) {
   .sb-risk-popover { animation: none; }
 }
+
+.sb-workspace:not(:hover, :focus-within) .sb-workspace-menu[aria-expanded="false"] {
+  opacity: 0;
+}

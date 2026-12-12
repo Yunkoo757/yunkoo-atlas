@@ -128,7 +128,7 @@ export const TradeRow = memo(function TradeRow({
               </button>
             </CaseContentPreview>
           ) : (
-            <button type="button" className="trade-row-symbol-main"
+            <button type="button" tabIndex={-1} className="trade-row-symbol-main"
               aria-label={`打开 ${trade.symbol} ${trade.ref}`} onClick={() => onOpen(trade)}>
               <SymbolIcon symbol={trade.symbol} overrides={symbolIcons} size={ICON_LG} quiet />
               <OverflowTooltip text={trade.symbol}>
@@ -164,6 +164,11 @@ export const TradeRow = memo(function TradeRow({
               : undefined
           }
         >
+          {result.integrity === 'conflict' && (
+            <Tooltip asChild content={result.accessibleSummary} label={result.accessibleSummary}>
+              <button type="button" tabIndex={-1} className="trade-row-warning" onClick={() => onOpen(trade)}>!</button>
+            </Tooltip>
+          )}
           {result.r.text}
         </span>
       }
