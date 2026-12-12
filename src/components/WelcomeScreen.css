@@ -19,17 +19,6 @@
   gap: var(--sp-5);
 }
 
-.welcome-icon {
-  width: 80px;
-  height: 80px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-14);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-}
-
 .welcome-title {
   margin: 0;
   font-size: var(--type-page-title-size);

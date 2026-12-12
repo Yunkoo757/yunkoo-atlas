@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Download, RotateCcw } from '@/icons/appIcons'
+import { AtlasLogo } from '@/components/AtlasLogo'
 import { InlineStatus, type InlineStatusTone } from '@/components/ui/InlineStatus'
 import { LoadingIndicator } from '@/icons/LoadingIndicator'
 import { ICON_SM } from '@/icons/iconSize'
@@ -66,6 +67,7 @@ export function UpdatesSettingsPanel() {
 
       <section className="settings-card update-section" aria-labelledby="update-version-title">
         <div className="update-section-head">
+          <AtlasLogo />
           <div className="update-version-copy">
             <h2 id="update-version-title">Trader Atlas {state.currentVersion}</h2>
             {UPDATE_STATUS_TONES[state.phase]

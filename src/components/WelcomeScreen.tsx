@@ -1,8 +1,9 @@
-import { ICON_HERO, ICON_LG, ICON_MD } from '@/icons/iconSize'
+import { ICON_LG, ICON_MD } from '@/icons/iconSize'
 import { useRef, useState } from 'react'
 import type { JournalBridge, LibrarySwitchMode } from '@/types/journalBridge'
 import { userFacingErrorMessage } from '@/lib/userFacingError'
-import { FolderOpen, Plus, HardDrive } from '@/icons/appIcons'
+import { FolderOpen, Plus } from '@/icons/appIcons'
+import { AtlasLogo } from './AtlasLogo'
 import { Button } from '@/components/ui/Button'
 import { OverflowTooltip } from '@/components/ui/Tooltip'
 import './WelcomeScreen.css'
@@ -49,9 +50,7 @@ export function WelcomeScreen({ pickFolder, activateSelection }: Props) {
   return (
     <div className="welcome-overlay">
       <div className="welcome-card">
-        <div className="welcome-icon">
-          <HardDrive size={ICON_HERO} />
-        </div>
+        <AtlasLogo size={80} />
         <h1 className="welcome-title">欢迎使用 Trader Atlas</h1>
         <p className="welcome-desc">
           你的交易数据完全存储在本地。请选择或创建一个库目录来开始。

@@ -370,8 +370,10 @@ export async function testDarwinTrayUsesPackagedTransparentTemplateAsset(): Prom
     assert(alpha.some((value) => value === 0) && alpha.some((value) => value > 0), '托盘 PNG 必须同时包含透明背景和非空图形')
     const pixelAlpha = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]
     const scale = expectedSizes[index] / 18
-    assert(pixelAlpha(9 * scale, 9 * scale) === 0, '菜单栏品牌环形标记中心必须保持透明，不能退化成实心方块')
-    assert(pixelAlpha(13 * scale, 5 * scale) > 0, '菜单栏品牌标记必须包含右上角识别点')
+    assert(data.every((value, i) => i % 4 === 3 || value === 0), '菜单栏模板只通过透明度表达图形，不得带入彩色渐变')
+    assert(pixelAlpha(9 * scale, 9 * scale) === 0, '岁差标记的中心必须留空')
+    assert(pixelAlpha(6 * scale, 6 * scale) > 200 && pixelAlpha(11 * scale, 11 * scale) > 200, '两侧交汇处必须清晰可见')
+    assert(pixelAlpha(14 * scale, 7 * scale) < 24 && pixelAlpha(15 * scale, 7 * scale) > 180, '外圈与相邻轨道之间必须保留空隙')
   }
   assert(
     main.includes("'trayTemplate.png'") && main.includes('setTemplateImage(true)') &&

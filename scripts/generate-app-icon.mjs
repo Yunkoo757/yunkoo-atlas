@@ -18,11 +18,10 @@ const buildDir = path.join(root, 'build')
 const publicDir = path.join(root, 'public')
 
 const BRAND = {
-  bg: '#12141a',
-  panel: '#161922',
-  accent: '#5e6ad2',
-  ink: '#e8eaf6',
-  mute: '#9aa3b5',
+  bg: '#101012',
+  accent: '#B8B9BC',
+  ink: '#F2F1ED',
+  mute: '#A7A7AA',
 }
 
 /** NSIS MUI 逻辑尺寸；实际 BMP 按 SCALE 输出。 */
@@ -132,7 +131,7 @@ async function buildInstallerSidebar(iconPng) {
 <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
   <defs>
     <linearGradient id="glow" x1="${w / 2}" y1="${40 * NSIS_BMP_SCALE}" x2="${w / 2}" y2="${220 * NSIS_BMP_SCALE}" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="${BRAND.accent}" stop-opacity="0.2"/>
+      <stop offset="0" stop-color="${BRAND.accent}" stop-opacity="0.1"/>
       <stop offset="1" stop-color="${BRAND.bg}" stop-opacity="0"/>
     </linearGradient>
   </defs>
@@ -186,11 +185,14 @@ async function main() {
   fs.mkdirSync(publicDir, { recursive: true })
 
   const svg = fs.readFileSync(svgPath)
+  // Sharp 按母版尺寸栅格化后再缩放，不能靠 SVG 媒体查询选择小图形。
+  const compactSvg = Buffer.from(svg.toString('utf8').replace('</svg>',
+    '  <style>#standard { display: none } #compact { display: inline }</style>\n</svg>'))
   const png1024 = await renderIconPng(svg, 1024)
   const png512 = await renderIconPng(svg, 512)
   fs.writeFileSync(path.join(buildDir, 'icon.png'), png1024)
 
-  const png32 = await renderIconPng(svg, 32)
+  const png32 = await renderIconPng(compactSvg, 32)
   const png180 = await renderIconPng(svg, 180)
   for (const destination of [publicDir, path.join(root, 'atlas-website/assets'), path.join(root, 'atlas-docs-site/assets')]) {
     fs.writeFileSync(path.join(destination, 'favicon.svg'), svg)
@@ -202,7 +204,7 @@ async function main() {
   const icoSizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
   const icoPngs = []
   for (const size of icoSizes) {
-    icoPngs.push(await renderIconPng(svg, size))
+    icoPngs.push(await renderIconPng(size <= 32 ? compactSvg : svg, size))
   }
   const ico = pngsToIco(icoPngs)
   fs.writeFileSync(path.join(buildDir, 'icon.ico'), ico)
@@ -214,8 +216,8 @@ async function main() {
   fs.writeFileSync(path.join(buildDir, 'installerHeader.bmp'), headerBmp)
 
   // macOS 随系统外观着色，菜单栏只需要前景轮廓的透明蒙版。
-  const traySvg = Buffer.from(svg.toString('utf8').replace('</svg>',
-    '  <style>#tile { display: none } path { fill: black }</style>\n</svg>'))
+  const traySvg = Buffer.from(compactSvg.toString('utf8').replace('</svg>',
+    '  <style>#tile { display: none } #mark { fill: black }</style>\n</svg>'))
   fs.writeFileSync(traySvgPath, traySvg)
   const tray1x = await renderIconPng(traySvg, 18)
   const tray2x = await renderIconPng(traySvg, 36)

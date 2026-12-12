@@ -136,8 +136,7 @@ function getWindowIconPath(): string | undefined {
 function getTrayImage(): Electron.NativeImage {
   const iconPath = process.platform === 'darwin'
     ? path.join(app.isPackaged ? process.resourcesPath : path.join(process.cwd(), 'build'), 'trayTemplate.png')
-    : getWindowIconPath()
-  if (!iconPath) throw new Error('找不到托盘图标')
+    : path.join(app.getAppPath(), app.isPackaged ? 'dist' : 'public', 'favicon-32.png')
   const image = nativeImage.createFromPath(iconPath)
   if (image.isEmpty()) throw new Error('托盘图标为空')
   if (process.platform === 'darwin') {
@@ -519,6 +518,7 @@ function isTrustedAppNavigation(rawUrl: string, devUrl: string | undefined, inde
 
 function createWindow(): BrowserWindow {
   const icon = getWindowIconPath()
+  if (process.platform === 'darwin' && !app.isPackaged && icon) app.dock?.setIcon(icon)
   const windowState = loadWindowState()
   const minimumBounds = resolveWindowMinimumBounds(windowState)
   const devUrl = process.env.VITE_DEV_SERVER_URL

@@ -1,9 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <title>Trader Atlas</title>
-  <g id="tile">
-    <path d="M 227.556 0 C 101.88 0 0 101.88 0 227.556 L 0 796.444 C 0 922.12 101.88 1024 227.556 1024 L 796.444 1024 C 922.12 1024 1024 922.12 1024 796.444 L 1024 227.556 C 1024 101.88 922.12 0 796.444 0 L 227.556 0 Z" fill="#121318" />
-    <rect x="2" y="2" width="1020" height="1020" rx="225.556" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4" />
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 100 100">
+  <title>Trader Atlas · 岁差</title>
+  <defs>
+    <linearGradient id="graphite" x1=".3" y1="0" x2=".65" y2="1">
+      <stop stop-color="#29292B"/>
+      <stop offset="1" stop-color="#101012"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="4%" y1="14%" x2="79%" y2="94%">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".28" stop-color="#E9E8E5"/>
+      <stop offset=".68" stop-color="#B8B9BC"/>
+      <stop offset="1" stop-color="#767679"/>
+    </linearGradient>
+    <path id="orbit" fill-rule="evenodd" d="M30.075 50a19.925 41.925 0 1 1 39.85 0a19.925 41.925 0 1 1 -39.85 0ZM31.925 50a18.075 40.075 0 1 1 36.15 0a18.075 40.075 0 1 1 -36.15 0Z"/>
+    <path id="orbit-small" fill-rule="evenodd" d="M28.35 50a21.65 43.65 0 1 1 43.3 0a21.65 43.65 0 1 1 -43.3 0ZM33.65 50a16.35 38.35 0 1 1 32.7 0a16.35 38.35 0 1 1 -32.7 0Z"/>
+  </defs>
+  <style>
+    @media (max-width: 32px) {
+      #standard { display: none }
+      #compact { display: inline }
+    }
+  </style>
+  <rect id="tile" x=".28" y=".28" width="99.44" height="99.44" rx="22.6" fill="url(#graphite)" stroke="#FFFFFF" stroke-opacity=".13" stroke-width=".56"/>
+  <g id="mark" fill="url(#silver)">
+    <g id="standard" transform="translate(50 50) scale(.86) translate(-50 -50)">
+      <use xlink:href="#orbit" transform="rotate(5 50 50)"/>
+      <use xlink:href="#orbit" transform="rotate(16 50 50)"/>
+      <use xlink:href="#orbit" transform="rotate(27 50 50)"/>
+      <use xlink:href="#orbit" transform="rotate(38 50 50)"/>
+      <use xlink:href="#orbit" transform="rotate(49 50 50)"/>
+      <use xlink:href="#orbit" transform="rotate(60 50 50)"/>
+      <use xlink:href="#orbit" transform="rotate(71 50 50)"/>
+    </g>
+    <g id="compact" display="none" transform="translate(50 50) scale(.9202) translate(-50 -50)">
+      <use xlink:href="#orbit-small" transform="rotate(5 50 50)"/>
+      <use xlink:href="#orbit-small" transform="rotate(38 50 50)"/>
+      <use xlink:href="#orbit-small" transform="rotate(71 50 50)"/>
+    </g>
   </g>
-  <path d="M 214.418 309.707 C 333.04 180.394 530.383 162.093 670.762 267.387 C 675.705 316.528 711.786 356.868 760.074 367.24 C 849.118 518.449 809.003 712.537 667.311 816.057 C 525.619 919.576 328.521 898.794 211.535 768 C 94.549 637.206 95.796 439.019 214.418 309.707 Z M 465.95 768 C 591.625 768 693.505 666.12 693.505 540.444 C 693.505 414.769 591.625 312.889 465.95 312.889 C 340.274 312.889 238.394 414.769 238.394 540.444 C 238.394 666.12 340.274 768 465.95 768 Z" fill="#E7E7EB" fill-rule="evenodd" />
-  <path d="M 869.302 256 C 869.301 208.872 831.096 170.668 783.968 170.668 C 736.841 170.668 698.636 208.872 698.635 256 C 698.636 303.128 736.841 341.332 783.968 341.332 C 831.096 341.332 869.301 303.128 869.302 256 Z" fill="#737BDD" />
 </svg>
