@@ -32,10 +32,18 @@ export async function testTradeListGroupTogglePreservesInteractionContract(): Pr
   for (const forbidden of [
     '.trade-row.is-selected::after',
     '.trade-row.is-focused::after',
-    '.trade-row:has(.trade-row-open:focus-visible)',
   ]) {
     if (css.includes(forbidden)) throw new Error(`不得恢复整行高亮：${forbidden}`)
   }
+  // 焦点可以显现行内操作，不能把背景或焦点框画到整行及其伪元素。
+  assert(
+    !/\.trade-row:has\(\.trade-row-open:focus-visible\)\s*(?:[,{]|::?before|::?after)/.test(css),
+    '键盘焦点不得恢复整行高亮',
+  )
+  assert(
+    css.includes('.trade-row:has(.trade-row-open:focus-visible) :is(.trade-row-check, .trade-row-star)'),
+    '键盘进入交易行时应显现复选框和星标',
+  )
   assert(
     !css.includes("html[data-keyboard-navigation='true'] .trade-row:focus-within::after"),
     '不得保留键盘导航行内焦点框',
