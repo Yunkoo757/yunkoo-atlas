@@ -1,110 +1,28 @@
-export const teachingTrade = {
-  ref: 'TRD-教学-01',
-  symbol: 'BTCUSDT',
-  direction: '做多',
-  status: '计划中',
-  timeframe: '4H',
-  strategy: '趋势延续',
-  tags: ['仓位大小错误', '情绪化交易'],
-  openedAt: '2026-09-05',
-  scope: 'live',
-};
+export const teachingTrade = { ref: 'TRD-101', symbol: 'BTCUSDT' };
 
 export const teachingStats = {
-  live: {
-    label: '实盘',
-    trades: '12',
-    winRate: '58%',
-    result: '+2.4R',
-    note: '只统计已完成的实盘记录',
-    tone: 'positive',
-  },
-  paper: {
-    label: '模拟盘',
-    trades: '8',
-    winRate: '50%',
-    result: '+0.8R',
-    note: '独立来源，不计入实盘绩效',
-    tone: 'pending',
-  },
-  all: {
-    label: '全部记录',
-    trades: '20',
-    winRate: '55%',
-    result: '+3.2R',
-    note: '包含已选范围内的实盘与模拟盘',
-    tone: 'positive',
-  },
-  missed: {
-    label: '错过机会',
-    trades: '3',
-    winRate: '—',
-    result: '不计入',
-    note: '用于复盘判断，不计入实盘绩效',
-    tone: 'opportunity',
-  },
+  live: { label: '实盘', trades: 12, wins: 7, result: '+2.4 R', note: '只看所选实盘阶段中符合条件的平仓交易。' },
+  paper: { label: '模拟盘', trades: 8, wins: 4, result: '+0.8 R', note: '单独查看模拟交易，不计入实盘绩效。' },
+  all: { label: '全部记录', trades: 20, wins: 11, result: '+3.2 R', note: '合并示例中的实盘与模拟盘平仓交易。' },
 };
 
 export const sourceCards = [
-  {
-    id: 'live',
-    label: '实盘',
-    description: '真实执行的交易事实',
-    scope: '进入实盘统计',
-    tone: 'live',
-  },
-  {
-    id: 'paper',
-    label: '模拟盘',
-    description: '练习策略与执行，不动用真实仓位',
-    scope: '独立统计',
-    tone: 'paper',
-  },
-  {
-    id: 'missed',
-    label: '错过机会',
-    description: '记录看见但没有执行的场景',
-    scope: '不计入实盘',
-    tone: 'missed',
-  },
-  {
-    id: 'notes',
-    label: '随记',
-    description: '先记下想法，不替代交易记录',
-    scope: '不进入交易统计',
-    tone: 'neutral',
-  },
+  { id: 'live', label: '实盘', description: '实际执行了一笔交易', scope: '交易日志 → 新建交易 → 实盘。符合统计条件的结果计入实盘。' },
+  { id: 'paper', label: '模拟盘', description: '模拟执行交易计划', scope: '交易日志 → 新建交易 → 模拟盘。与实盘分开统计。' },
+  { id: 'missed', label: '错过机会', description: '看到了具体机会，但未执行', scope: '新建交易 → 更多信息 → 状态 → 错过机会。可复盘，不计入实盘盈亏。' },
+  { id: 'notes', label: '随记', description: '先记下观察或情绪', scope: '我的空间 → 随记 → 新建随记。内容不进入交易统计。' },
+  { id: 'backtest', label: '回测项目', description: '用历史行情检验规则', scope: '我的空间 → 回测项目。按项目汇总，不计入实盘盈亏。' },
 ];
 
 export const shortcutRows = [
-  { label: '打开命令面板', windows: 'Ctrl K', macos: 'Command K' },
-  { label: '记录一笔交易', windows: 'N', macos: 'N' },
-  { label: '进入下一条复盘', windows: 'J', macos: 'J' },
+  { label: '打开命令面板', windows: 'Ctrl + K', macos: '⌘ + K' },
+  { label: '新建交易', windows: 'N', macos: 'N' },
+  { label: '新建随记', windows: 'Alt + Shift + N', macos: '⌥ + ⇧ + N' },
 ];
 
 export const maintenanceOptions = [
-  {
-    id: 'backup',
-    label: '完整备份',
-    description: '交易、正文、截图与设置的完整副本',
-    action: '导出 .journal.zip',
-  },
-  {
-    id: 'json',
-    label: 'JSON 数据副本',
-    description: '结构化数据，不包含个人资料与快捷键',
-    action: '下载 JSON',
-  },
-  {
-    id: 'import',
-    label: '导入与迁移',
-    description: '导入 CSV、Notion 或现有 Atlas 数据',
-    action: '选择来源',
-  },
-  {
-    id: 'recovery',
-    label: '恢复数据库',
-    description: '从完整备份恢复数据与附件',
-    action: '选择 .journal.zip',
-  },
+  { id: 'backup', label: '完整备份', action: '导出 .journal.zip', description: '保存资料库内容与原始图片。换电脑前，另存一份完整归档。' },
+  { id: 'json', label: 'JSON 副本', action: '导出 JSON', description: '导出结构化交易数据。需要保留原图或恢复整库时，另选完整备份。' },
+  { id: 'import', label: '导入其他来源', action: 'JSON、CSV 或 Notion', description: '选择来源，检查预览和冲突提示，核对即将导入的记录。' },
+  { id: 'recovery', label: '从归档恢复', action: '选择归档…', description: '使用 .journal.zip 完整备份恢复。先核对目标资料库，确认替换范围。' },
 ];

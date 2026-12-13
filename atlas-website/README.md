@@ -1,59 +1,51 @@
-# Trader Atlas 官网与教学站
+# Trader Atlas 官网与使用指南
 
-面向 Windows / macOS 桌面用户。线上地址 https://yunkoo.net/ ，教学站在 /guide/。
+[官网](https://yunkoo.net/) 展示 Windows 与 macOS 桌面客户端。[使用指南](https://yunkoo.net/guide/) 共 11 章、44 步，包含操作练习、搜索、平台切换和进度恢复。两站共用岁差组合标志、导航、图标、字体和颜色。
 
-本地预览：在仓库根目录执行 node atlas-website/server.mjs，打开 http://127.0.0.1:4175/。执行 node atlas-website/build.mjs 生成 dist 后，在 atlas-website 目录执行 npx wrangler deploy 发布到 yunkoo.net。
+## 本地预览
 
-## 共用设计
+在仓库根目录执行 `node atlas-website/server.mjs`，打开 [官网](http://127.0.0.1:4175/) 或 [指南](http://127.0.0.1:4175/guide/)。修改服务端模块或资源清单后重启预览。用 `ATLAS_WEBSITE_PORT` 可更换端口。
 
-两站共用 site-shell.js 导航、site-shell.css 布局以及 brand.css 字体与颜色。使用统一 SVG 图标、宽正文与低密度排版。官网文字聚焦支持暂停、键盘操作和减少动态效果。
-
-## 产品窗口
-
-product-shot.js 展示真实客户端截图，仅作页面内展示，不提供放大、原图跳转或下载控件。当前 8 张示例截图和采集清单位于 atlas-docs-site/assets/product/showcase。
-
-capture-window.ps1 通过启用 DPI 感知的 PrintWindow 捕获运行中的 Trader Atlas 自身窗口表面，避免桌面悬浮图标与光标混入。使用 -OutputPath 指定输出 PNG；先在客户端打开所需页面。不要使用桌面截图或放大低分辨率图片替代。图片含用户授权展示的实际窗口内容，构建不包含真实资料库文件。
-
-## 内容覆盖
-
-官网介绍交易日志、单笔复盘、随记与反思、案例库、随机复盘、周期复盘、统计分析、风险与资料库、工作空间。预览提供 7 个页面；日志在首屏，随记另设独立介绍。
-
-教学站共 11 章、44 步，保留操作练习、问答、搜索及桌面平台切换。官网功能链接可直接进入对应章节。练习使用独立教学数据，不连接真实资料库。
-
-## 验证
-
-node atlas-docs-site/verify.mjs 检查章节结构；构建后检查静态截图、标签切换、章节跳转与教学练习。浏览器测试使用 localhost 独立来源，不覆盖 127.0.0.1 的教学进度。所有源文件 UTF-8 无 BOM。
-
-本轮模块展示规范见根目录 design.md 第 15 节。九项功能使用双行低速自动往返滚动，悬停、聚焦与暂停按钮均可停止，支持前后按钮、方向键、Home/End；七张软件预览支持叠层翻页，页码与标签同步。Liquid Ether 流体仅作用于官网首屏，减少动态效果设置下关闭；教学正文保持静态。动效与模块尺寸取自共享 brand.css 的官网展示 token。
-顶部固定宽度胶囊循环逐字输入、停留、删除真实功能文案，读屏名称固定。自动流动速度、流体力度、黏度和色板、打字间隔均由共享 token 定义。
-
-背景使用 React Bits LiquidEther 适配为原生模块，Three.js 固定为 0.180.0，均本地加载；许可保存在 vendor。参数取自 2026-09-06 TikHub 首屏配置：force 8、cursor 80、viscous 60、resolution .5、autoSpeed .3、autoIntensity .6、resume 5000ms、opacity .45。
-
-可见度校准：流体高度止于首张产品截图，暗色着色移除重复衰减；当前视觉增益 1.8、透明度 .32、力度 12、半径 100、黏度 45、空闲强度 .8。覆盖上文参考站原始参数，以共享 token 为准。
-
-导航与截图构图遵循 design.md 15.2：共享透明玻璃导航，首屏完整概览，功能区以固定 16:9 视窗展示原图局部。
-
-
-新版展示素材：先运行 pnpm build:app，再运行 node atlas-website/capture-showcase.mjs。脚本创建独立 userData 与 library，核对实际路径后导入 showcase-fixture.mjs；在空白渲染页导入以避免界面旧状态回写。截图为最新 Electron 3x 原生输出，4320×2880，无重采样。输出 assets/product/showcase；页面明确标注示例数据。保留 test-results 下隔离资料库用于复核。不得改用实际用户资料库路径。
-
-
-## 可复现构建与按需背景
-
-构建先核对全部必要输入，缺件时保留上一份成功的 `dist`。
-
-官网流体模块只在精细指针、允许动态效果、文档可见且首屏实际可见时加载，并等待正文首帧和空闲时机。直接打开页脚等深链接不会先为离开的首屏加载图形模块；之后回到首屏仍会显示原有动效。减少动态效果或页面离开时释放效果，已挂载效果继续沿用 vendor 自带的离屏/后台暂停。Three.js 和上游许可保留，不改变页面排版。
-
-源码构建与加载时序回归：
+检查可发布的静态文件时执行以下命令。
 
 ```sh
-node --test scripts/fixtures/website-build.test.mjs scripts/fixtures/website-fluid.test.mjs
+node atlas-website/build.mjs
+node atlas-website/server.mjs --dist
+```
+
+构建先校验输入、实拍图尺寸和 SHA-256，再生成首页并写入 `atlas-website/dist/`。资源范围见 `public-files.mjs`。本地构建不会部署。首页使用站点根路径，需通过 HTTP 服务打开。
+
+## 页面与演示数据
+
+- `render-home.mjs` 组装首页模板、九项功能、七个软件预览页签及安装包链接。品牌资源在 `atlas-docs-site/assets/precession.svg` 和两站的 `assets/favicon.svg`。
+- `stage.mjs` 和 `stage.js` 提供首页工作台。可直接访问 [示例详情](http://127.0.0.1:4175/?stage=detail&record=0#hero-stage)。左右键切换筛选和随记，上下键选择记录，Esc 返回。示例来自 `demo-data.mjs`，搜索词和筛选状态只保留在内存中。
+- 演示与实拍均使用 Yunkoo 和 `atlas-docs-site/assets/yunkoo.jpg`。这是客户端保存的 128 × 128 JPEG。保持原文件，避免从截图截取、放大或重新编码头像。演示记录、图表和笔记全为虚构数据。
+- 首屏保留白色与蓝紫色双行标题。悬停或用方向键移动聚焦框，右上角按钮可暂停打字和文字聚焦。系统开启减少动态效果时保留清晰的完整标题。
+- Liquid Ether 只在首屏可见、指针精细且允许动态效果时延迟加载，停留 1.8 秒后恢复自动流动。流体覆盖到演示窗口上沿，不透明度为 0.32。色板从共享样式读取，传入着色器前统一为 sRGB。Three.js 及许可随站点提供。指南正文保持静态。
+- 首页功能区支持暂停、方向键、Home 与 End。
+- 下载区保留最近核实的三条安装包直链。接近下载区时查询公开版本，只有更高的正式版本且 Windows 和两种 Mac 架构的七项文件完整时才一起切换。更新静态版本号前核对 GitHub Release 的实际文件。
+
+## 更新实拍
+
+客户端有改动时先在仓库根目录执行 `pnpm build:app`，然后执行以下命令。
+
+```sh
+node atlas-website/capture-showcase.mjs
+node atlas-website/capture-share.mjs
 node atlas-website/build.mjs
 ```
 
-浏览器运行验证（先启动本地预览，或将 `ATLAS_WEBSITE_BASE_URL` 指向构建产物的本地服务器）：
+采集程序在 `test-results/website-showcase-*` 下创建隔离的用户目录与资料库，核对路径和构建身份后导入演示样例。八张截图直接来自 1440 × 960 窗口的三倍像素输出，保存到 `atlas-docs-site/assets/product/showcase/`。同一张示例图表也用于互动详情。分享图由实拍日志和品牌素材生成。
+
+更新实拍后核对 `atlas-docs-site/product-shot.js` 的取景坐标和图片缓存版本。复查隔离演示库时可运行 `node atlas-website/open-showcase.mjs test-results/website-showcase-目录后缀`，参数使用本次采集创建的目录。详见[使用指南维护说明](../atlas-docs-site/README.md)。
+
+## 验证
+
+启动构建预览后，在另一个终端执行以下命令。浏览器测试可通过 `ATLAS_WEBSITE_BASE_URL` 指定本地地址，验证结果保存在 `test-results/`。
 
 ```sh
+node --test scripts/fixtures/website-build.test.mjs scripts/fixtures/website-fluid.test.mjs
 node atlas-website/verify-runtime.mjs
+node atlas-website/verify-polish.mjs
+node atlas-docs-site/verify.mjs --browser
 ```
-
-该脚本使用独立浏览器上下文检查 1440 / 1100 两档桌面宽度、7 个画廊页签，以及流体的首帧、深链接、媒体与缓存行为。结果写入 `test-results/website-runtime/`；不连接真实桌面资料库、不部署线上站点。

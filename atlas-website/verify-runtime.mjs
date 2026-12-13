@@ -9,11 +9,48 @@ await fs.mkdir(output,{recursive:true});
 const browser = await chromium.launch({headless:true,args:['--enable-unsafe-swiftshader']});
 const report = {cases:[],screens:[],errors:[]};
 const resources = page => page.evaluate(() => performance.getEntriesByType('resource').filter(resource=>resource.name.includes('/vendor/')).map(resource=>({name:resource.name.split('/').at(-1),bytes:resource.decodedBodySize,start:resource.startTime})));
+
+async function verifyMasthead(page) {
+  const fluid = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const host = document.querySelector('.ambient-fluid');
+    const bounds = host.getBoundingClientRect();
+    return {
+      opacity: Number(getComputedStyle(host).opacity),
+      top: bounds.top, bottom: bounds.bottom, width: bounds.width,
+      stageTop: document.querySelector('#hero-stage').getBoundingClientRect().top,
+      focusColor: getComputedStyle(document.querySelector('.focus-line')).color,
+    };
+  });
+  assert.equal(fluid.opacity, 0.32, 'Restore the full hero fluid opacity');
+  assert.ok(Math.abs(fluid.bottom - fluid.stageTop) <= 1, 'The fluid should end at the demo window');
+  assert.equal(fluid.focusColor, 'rgb(94, 106, 210)', 'The focus line must use the blue-violet accent');
+  report.masthead = fluid;
+
+  const toggle = page.locator('#focus-toggle');
+  assert.ok(await toggle.isVisible(), 'The animated title must have a pause control');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+
+  // Sweep the real pointer through the hero, then give the shader a frame to present its trail.
+  for (const [x, y] of [[.08, .60], [.24, .29], [.48, .16], [.74, .32], [.9, .65]]) {
+    await page.mouse.move(x * fluid.width, fluid.top + y * (fluid.bottom - fluid.top), {steps: 8});
+  }
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.screenshot({path: path.join(output, 'home-motion-1440.png')});
+}
+
 try {
   for (const [name,options,url] of [['normal',{},'/'],['footer',{},'/#download'],['coarse',{hasTouch:true},'/'],['reduced',{reducedMotion:'reduce'},'/']]) {
     const context=await browser.newContext({viewport:{width:1440,height:1000},...options});
     const page=await context.newPage();
     page.on('pageerror',error=>report.errors.push(error.message));
+    page.on('console', message => {
+      if (/THREE\.Color:.*Unknown color/i.test(message.text())) report.errors.push(message.text());
+    });
     await page.goto(base+url,{waitUntil:'networkidle'});
     const initialResources=await resources(page);
     if(name==='normal') {
@@ -22,15 +59,18 @@ try {
       const initial=await resources(page);
       assert.equal(initial.length,3);
       assert.ok(initial.every(resource=>resource.start>=timing.fcp),'Decorative modules must start after content paint');
-      await page.screenshot({path:path.join(output,'home-motion-1440.png')});
+      await verifyMasthead(page);
       await page.emulateMedia({reducedMotion:'reduce'});
       await page.locator('.ambient-fluid canvas').waitFor({state:'detached'});
+      await page.locator('#focus-toggle').waitFor({state:'hidden'});
       await page.emulateMedia({reducedMotion:'no-preference'});
       await page.locator('.ambient-fluid canvas').waitFor();
+      await page.locator('#focus-toggle').waitFor({state:'visible'});
       assert.equal((await resources(page)).length,3,'Re-enabling motion must reuse the module cache');
     } else {
       assert.equal((await resources(page)).length,0,name+' must not download the decorative module graph');
       assert.equal(await page.locator('.ambient-fluid canvas').count(),0);
+      if(name==='reduced') assert.ok(await page.locator('#focus-toggle').isHidden());
       if(name==='footer') {
         await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
         await page.locator('.ambient-fluid canvas').waitFor();
@@ -60,5 +100,5 @@ try {
   assert.deepEqual(report.errors,[]);
   report.result='passed';
   await fs.writeFile(path.join(output,'report.json'),JSON.stringify(report,null,2)+'\n','utf8');
-  console.log('PASS website fluid eligibility/paint/cache, 7 gallery views at two widths.');
+  console.log('PASS website fluid palette/geometry/eligibility/paint/cache, title controls, 7 gallery views at two widths.');
 } finally {await browser.close()}

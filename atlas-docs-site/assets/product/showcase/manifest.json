@@ -1,54 +1,74 @@
 {
-  "capturedAt": "2026-09-06T07:27:14.081Z",
-  "source": "Latest Electron build; isolated Yunkoo demonstration library",
+  "capturedAt": "2026-12-12T10:35:05.435Z",
+  "source": "Trader Atlas Electron · Yunkoo 隔离示例资料库",
+  "version": "1.5.22",
+  "build": {
+    "commit": "cb8eb12260252f8aae230922fa28cffdae88d2f0",
+    "dirty": false
+  },
+  "electron": "43.7.8",
+  "platform": "darwin",
+  "viewport": {
+    "width": 1440,
+    "height": 960,
+    "scale": 3
+  },
   "captures": [
     {
       "key": "journal",
       "path": "/list",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "d523dca21b3d885a0754173b49c6795789e686bbef273bfb7ffb82f92738acde"
     },
     {
       "key": "cases",
       "path": "/review-cases",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "244aa35b9b70523eb5c909ae7ccf06fbb9d5c70df098644ef068fec4399c60a8"
     },
     {
       "key": "board",
       "path": "/review-cases/board",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "cd0eca1af434bb1c62ea8495321555939feffce4beba8d3d9304bfd0c21c1674"
     },
     {
       "key": "detail",
-      "path": "/trade/TRD-101",
+      "path": "/trade/showcase-live-0",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "46f3a51731dc407a52b9d9a07f51cc8f6cfd91adfc033248031809bb432a5ae5"
     },
     {
       "key": "notes",
-      "path": "/notes",
+      "path": "/notes/showcase-note-0",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "ce2348db539a5dbaee9b3ec1b983750fb44cd04eddf879400aa357ab310bd28f"
     },
     {
       "key": "stats",
-      "path": "/dashboard",
+      "path": "/dashboard?range=all",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "e96f15dde6ab66966f43068272cd9e3411352b6720d5c144de35f70cd92fe19b"
     },
     {
       "key": "period",
-      "path": "/weekly-review",
+      "path": "/weekly-review?week=2026-12-07",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "814cd9ea2bd0e63163ce0142ba5ea2dabff1dcf8dc0f5046a9ad0bb4be6ecd9c"
     },
     {
       "key": "random",
       "path": "/review-session",
       "width": 4320,
-      "height": 2880
+      "height": 2880,
+      "sha256": "6ed3f9c93cfe27c6b8f8147a9026855c6db726a8f29742f9c6996e354dcb4a46"
     }
   ]
 }

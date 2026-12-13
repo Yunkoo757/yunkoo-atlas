@@ -1,39 +1,27 @@
-# Atlas 互动教学站（独立站）
+# Trader Atlas 使用指南
 
-> 状态：已完成首版互动教学路径。
-> 日期：2026-09-06
-> 范围：独立于桌面客户端的 Windows / macOS 桌面浏览器教学站；不改 `src/` 产品代码。
+官网在 `/guide/` 提供 11 章、44 步练习。内容对应 Windows 和 macOS 桌面客户端。正文、习题和搜索词在 `content.js`，示例数值与默认按键在 `data.js`。共用导航、字体和图标由 `site-shell.js` 及共享样式提供。实拍图通过 `product-shot.js` 展示，素材更新参见[官网说明](../atlas-website/README.md)。
 
-Trader Atlas 的互动说明书网站。本目录与桌面客户端隔离，包含教学站实现和展示资源。
+## 预览与验证
 
-## 任务边界
+在仓库根目录执行以下命令，页面入口为 [本地指南](http://127.0.0.1:4175/guide/)。
 
-- **做**：任务地图、循序渐进的互动教学、产品实景对照、核心模块说明和本地教学进度。
-- **借**：TikHub 官网的版型、区块节奏、玻璃质感、特殊文字处理。
-- **不借**：TikHub 的配色、字体、品牌色、API 产品信息架构。
-- **必须沿用**：Atlas 现有设计令牌与产品语义，来源是 `src/styles/tokens.css` 与仓库根目录 `design.md`。
-- **平台**：网站按 Windows / macOS 桌面浏览器设计。不做手机、平板或其它端适配。
-
-## 本版包含
-
-- 11 个章节、44 个教学步骤。
-- 主线闭环：认识 Atlas、记录交易、补充详情、完成复盘、沉淀案例、读懂统计、周期与随机复盘。
-- 分支模块：模拟盘、错过机会、随记、今日工作台、风险、数据维护、回收站、设置与桌面效率。
-- Windows / macOS 平台快捷键切换、章节搜索、刷新恢复和教学进度重置。
-- 严格复用 `src/styles/tokens.css` 与 `design.md` 的 Atlas 语义 token。
-
-## 本地预览
-
-在仓库根目录执行：
-
-```powershell
-python -m http.server 4174 --bind 127.0.0.1 --directory atlas-docs-site
+```sh
+node atlas-website/server.mjs
 ```
 
-然后打开 `http://127.0.0.1:4174/index.html`。
+在另一个终端执行内容检查，或者加上 `--browser` 同时在全新的 Chromium 浏览器上下文里验证全部章节。默认检查 1440 × 900 和 960 × 640 两档窗口，覆盖插图加载、搜索、练习、答错后重试、历史导航、刷新恢复、回看、重置与平台切换。
 
-内容检查：
-
-```powershell
+```sh
 node atlas-docs-site/verify.mjs
+node atlas-docs-site/verify.mjs --browser
 ```
+
+可用 `ATLAS_WEBSITE_BASE_URL` 指向另一个本地预览地址。若要检查构建成品，请先运行 `node atlas-website/build.mjs`，再以 `node atlas-website/server.mjs --dist` 启动预览。
+
+## 交互与兼容
+
+- 使用 `/guide/?lesson=quick-notes` 这类链接直达章节。更改标题时保留章节 ID，官网入口和旧书签都依赖它。
+- 使用 Ctrl + K 或 ⌘ + K 搜索章节。空格可分开多个关键词。方向键选择结果，Enter 打开，Esc 关闭。练习选项可用键盘操作。
+- 学习进度和练习填写内容仅保存在当前浏览器的 `atlas-teaching-progress-v1`。禁用存储时仍能完成本次练习。回看不扣除完成数，重置需要再次确认。练习不连接桌面端资料库。
+- 更新说明时应对照 `src/config/default-profile.json`、`src/lib/settingsNav.ts`、对应客户端表单与页面。课内数值只为说明功能，截图仅使用隔离示例。

@@ -21,7 +21,9 @@ const mountRef={current:host},webglRef={current:null},resizeObserverRef={current
       const w = arr.length;
       const data = new Uint8Array(w * 4);
       for (let i = 0; i < w; i++) {
-        const c = new THREE.Color(arr[i]);
+        // The raw output shader writes directly to the canvas without a
+        // colorspace chunk. Keep the CSS palette in display sRGB here.
+        const c = new THREE.Color(arr[i]).convertLinearToSRGB();
         data[i * 4 + 0] = Math.round(c.r * 255);
         data[i * 4 + 1] = Math.round(c.g * 255);
         data[i * 4 + 2] = Math.round(c.b * 255);
@@ -264,10 +266,8 @@ const mountRef={current:host},webglRef={current:null},resizeObserverRef={current
           if (this.active) this.forceStop();
           return;
         }
-        if (this.mouse.isHoverInside) {
-          if (this.active) this.forceStop();
-          return;
-        }
+        // Pointer movement resets the idle timer. A resting pointer should not
+        // prevent the ambient flow from resuming after the configured delay.
         if (!this.active) {
           this.active = true;
           this.current.copy(this.mouse.coords);
