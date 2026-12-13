@@ -78,7 +78,7 @@ async function verifyLibraryReplacement() {
     commitmentText: '先看结构', commitmentCriteria: '按计划执行',
   }
   const note = { ...createQuickNote(), title: '源库随记', titleMode: 'manual' as const, contentHtml: '<p>源库随记</p>' }
-  const source = { ...snapshot, weeklyReviews: [review], quickNotes: [note], trades: [] }
+  const source = { ...snapshot, strategies: [{ id: 'test-strategy', name: '隔离策略', icon: 'target' as const, color: '#5e6ad2' }], weeklyReviews: [review], quickNotes: [note], trades: [] }
   const target = { ...source, weeklyReviews: [{ ...review, contentHtml: '<p>目标库周复盘</p>' }],
     quickNotes: [{ ...note, title: '目标库标题', contentHtml: '<p>目标库随记</p>' }] }
   const storage = getStorage()
@@ -96,6 +96,13 @@ async function verifyLibraryReplacement() {
       const action = () => weekly
         ? [...document.querySelectorAll('button')].find(button => button.textContent === '完成本周复盘')
         : document.querySelector<HTMLButtonElement>('[data-note-convert-case]')
+      const submit = async () => {
+        action()!.click()
+        if (weekly) return
+        const confirm = () => document.querySelector<HTMLButtonElement>('[data-confirm-conversion]')
+        await waitFor(() => confirm()?.disabled === false, '随记转换应先打开确认窗口')
+        confirm()!.click()
+      }
       const key = weekly ? noteDraftKey('weeklyReview', review.id) : noteDraftKey('quickNote', note.id)
       try {
         root.render(<MemoryAppRouter initialEntries={[weekly ? '/weekly-review' : '/notes/' + note.id]}><Routes>
@@ -112,7 +119,7 @@ async function verifyLibraryReplacement() {
           title.dispatchEvent(new Event('input', { bubbles: true }))
         }
         setNoteDraft(key, '<p>等待落盘</p><img src="data:image/png;base64,AQID">')
-        action()!.click()
+        await submit()
         await waitFor(() => writes === 1, '提交应等待真实草稿保存')
         replaceLibraryInStore(target)
         await waitFor(() => editor()?.textContent?.includes('目标库') === true && editor()?.isContentEditable === true, '切库后应显示同 ID 目标正文')
@@ -129,10 +136,10 @@ async function verifyLibraryReplacement() {
         if (useStore.getState().weeklyReviews[0].status !== 'draft') failures.push('旧操作完成了新库的周复盘')
         if (useStore.getState().trades.length !== 0) failures.push('旧操作从新库随记创建了案例')
         if (!editor()?.textContent?.includes('目标库')) failures.push('新库正文未在原路由就绪')
-        action()?.click()
+        await submit()
         await waitFor(() => weekly
           ? useStore.getState().weeklyReviews[0]?.status === 'completed'
-          : useStore.getState().trades.length === 1, '新资料库应可独立完成或转换')
+          : useStore.getState().trades.length === 1, weekly ? '新资料库应可独立完成周复盘' : '新资料库应可独立转换随记')
         await waitForPendingStorageOperations()
       } finally {
         release('old-library-asset')

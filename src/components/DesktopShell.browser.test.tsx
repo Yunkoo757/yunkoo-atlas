@@ -155,7 +155,8 @@ async function run(): Promise<void> {
     assert(controls.length === 1, '每个位置只应渲染一个复盘助手入口')
     return controls[0]!
   }
-  assert(launcher().closest('.review-assistant-launcher'), '首次使用应恢复右下角悬浮入口')
+  assert(useAssistantLauncherPosition.getState().position === 'bottom-right', '首次使用应默认偏好右下角入口')
+  assert(titlebar.contains(launcher()), '日志末列有操作时入口应移到窗口栏')
   const { setPosition } = useAssistantLauncherPosition.getState()
   setPosition('titlebar')
   await nextFrame()
@@ -163,7 +164,7 @@ async function run(): Promise<void> {
   assert(document.querySelector('main')!.getBoundingClientRect().width === pane.width, '切换入口不得占用内容宽度')
   setPosition('bottom-right')
   await nextFrame()
-  assert(launcher().closest('.review-assistant-launcher'), '切回悬浮后应立即恢复右下角入口')
+  assert(titlebar.contains(launcher()), '切回悬浮偏好也不能遮挡日志末列')
   assert(bar.height === WINDOW_TITLEBAR_HEIGHT && bar.bottom === pane.top, '窗口工具栏必须直接衔接内容窗格')
   assert(title.getBoundingClientRect().left === pane.left, '位置标题必须与内容窗格对齐')
   assert(!document.querySelector('main .ui-toolbar') && !!titlebar.querySelector('[data-test-action]'), '桌面页面操作应由窗口栏承接，内容区不重复显示标题行')
@@ -223,6 +224,17 @@ async function run(): Promise<void> {
   await expectTitle('交易日志')
   document.querySelector<HTMLAnchorElement>('[data-window-settings]')!.click()
   await expectTitle('设置', '风险管理')
+  const checkPreferredPosition = () => {
+    if (window.innerWidth < 1100) assert(titlebar.contains(launcher()), '窄窗口应保持窗口栏入口')
+    else assert(launcher().closest('.review-assistant-launcher'), '离开日志后应恢复右下角悬浮偏好')
+  }
+  checkPreferredPosition()
+  setPosition('titlebar')
+  await nextFrame()
+  assert(titlebar.contains(launcher()), '设置页面应响应窗口栏偏好')
+  setPosition('bottom-right')
+  await nextFrame()
+  checkPreferredPosition()
   assert(forward.disabled, '从历史中间切换页面应丢弃旧的前进分支')
 
   const nav = document.getElementById(toggle.getAttribute('aria-controls')!)!
