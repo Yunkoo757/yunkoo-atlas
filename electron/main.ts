@@ -1,5 +1,4 @@
 import { registerImageContextMenu } from './imageContextMenu'
-import { registerReviewAssistantIpc } from './reviewAssistant/ipc'
 import { applyNativeWindowBounds } from './nativeWindowBounds'
 import {
   app,
@@ -653,7 +652,6 @@ if (!hasSingleInstanceLock) {
     }
 
     registerLibraryIpc()
-    registerReviewAssistantIpc(() => mainWindow)
     registerWindowIpc()
     ipcMain.handle('app:get-windows-close-preference', () => windowsClosePreference)
     ipcMain.handle('app:set-windows-close-preference', (_event, input: unknown) => {

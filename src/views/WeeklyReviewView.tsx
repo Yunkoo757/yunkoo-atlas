@@ -92,9 +92,9 @@ import {
   getWeeklyVisualIssues,
   type WeeklyVisualIssue,
 } from '@/lib/weeklyReviewVisualState'
-import { WEEKLY_EVIDENCE_QUESTION, type ReviewAssistantTarget } from '@/features/reviewAssistant/reviewTarget'
-import type { ReconciliationSummaryPreview } from '@/features/reviewAssistant/commitReviewAction'
-import { evaluateWeekendReviewCommitment, reconciliationCounts, weekendReviewAction } from '@/features/reviewAssistant/weekendReview'
+import type { WeeklyReviewTarget } from '@/features/weeklyReview/contracts'
+import type { ReconciliationSummaryPreview } from '@/features/weeklyReview/saveReconciliationSummary'
+import { evaluateWeekendReviewCommitment, reconciliationCounts, weekendReviewAction } from '@/features/weeklyReview/weekendReview'
 import { useDraftNoteEditor } from './useDraftNoteEditor'
 import { withLibrarySession } from './withLibrarySession'
 import './WeeklyReviewView.css'
@@ -261,7 +261,7 @@ type WeeklyReviewProps = { header?: ReactNode }
 
 const WeeklyReconciliationDialog = lazy(() => import('@/components/WeeklyReconciliationDialog')
   .then(module => ({ default: module.WeeklyReconciliationDialog })))
-const WeekendReconciliationSummaryDialog = lazy(() => import('@/features/reviewAssistant/WeekendReconciliationSummaryDialog')
+const WeekendReconciliationSummaryDialog = lazy(() => import('@/features/weeklyReview/WeekendReconciliationSummaryDialog')
   .then(module => ({ default: module.WeekendReconciliationSummaryDialog })))
 
 export const WeeklyReviewView = withLibrarySession<WeeklyReviewProps>(WeeklyReviewWorkspace)
@@ -391,7 +391,7 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
     }
   }, [])
   const [overrideEventsOpen, setOverrideEventsOpen] = useState(false)
-  const [closeoutTarget, setCloseoutTarget] = useState<ReviewAssistantTarget | null>(null)
+  const [closeoutTarget, setCloseoutTarget] = useState<WeeklyReviewTarget | null>(null)
   const [reconcileReviewId, setReconcileReviewId] = useState<string | null>(null)
   const [reconciliationPreview, setReconciliationPreview] = useState<ReconciliationSummaryPreview | null>(null)
   const [trendLiveStageId, setTrendLiveStageId] = useState<string | undefined>(allStages ? undefined : selectedReviewStageId)
@@ -532,13 +532,6 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
   const customMistakeEvidence = Object.entries(metrics.mistakeTagCounts)
     .filter(([tag]) => !WEEKLY_MISTAKE_DIMENSIONS.includes(tag as typeof WEEKLY_MISTAKE_DIMENSIONS[number]))
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], 'zh-CN'))
-  const requestedCloseout = location.state?.assistantCloseout as ReviewAssistantTarget | undefined
-  useEffect(() => {
-    if (!requestedCloseout || routeResolution.needsReplace) return
-    if (requestedCloseout.librarySession === librarySession && requestedCloseout.weekStart === selectedWeek &&
-      requestedCloseout.stageId === reviewLiveStageId && tab !== 'year') setCloseoutTarget(requestedCloseout)
-    navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null })
-  }, [requestedCloseout, routeResolution.needsReplace, librarySession, selectedWeek, reviewLiveStageId, tab, navigate, location.pathname, location.search])
   const closeoutHere = closeoutTarget?.librarySession === librarySession && closeoutTarget.weekStart === selectedWeek &&
     closeoutTarget.stageId === reviewLiveStageId && tab !== 'year'
 
@@ -998,15 +991,6 @@ function WeeklyReviewWorkspace({ header, librarySession }: WeeklyReviewProps & {
                   <section data-weekly-section="judgment" aria-labelledby="weekly-judgment-title">
                     <header className="wr-judgment-head">
                       <h2 id="weekly-judgment-title">本周判断</h2>
-                      {window.journalBridge?.isElectron && (
-                        <Button variant="ghost" size="sm" onClick={() => {
-                          dispatchEvent(new CustomEvent('atlas:ai-open', {
-                            detail: { prompt: WEEKLY_EVIDENCE_QUESTION, target: { librarySession, stageId: reviewLiveStageId, weekStart: selectedWeek } },
-                          }))
-                        }}>
-                          核对复盘证据
-                        </Button>
-                      )}
                     </header>
                     <div className="wr-editor-wrap" data-completed={locked || undefined}
                       data-weekly-field="review-content" data-invalid={sectionHasIssue('judgment')}>

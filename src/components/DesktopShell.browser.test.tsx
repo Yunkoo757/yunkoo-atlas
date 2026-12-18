@@ -10,8 +10,6 @@ import { WindowTitlebar } from './WindowTitlebar'
 import { WINDOW_TITLEBAR_HEIGHT } from '../lib/windowBounds'
 import { useStore } from '../store/useStore'
 import { useShortcutHost } from '../shortcuts/ShortcutHost'
-import { ReviewAssistantLauncher } from '../features/reviewAssistant/ReviewAssistantLauncher'
-import { useAssistantLauncherPosition } from '../features/reviewAssistant/launcherPosition'
 import { AppFrame } from './ui/AppFrame'
 import { Toolbar, WindowToolbarHost } from './ui/Toolbar'
 
@@ -31,28 +29,22 @@ function nextFrame(): Promise<void> {
 
 function DesktopFixture({ onSearch }: { onSearch: (button: HTMLElement) => void }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null)
-  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null)
-  const [panelOpen, setPanelOpen] = useState(false)
   const collapsed = useStore(state => state.display.sidebarCollapsed === true)
   const searchOpen = useShortcutStore(state => state.cmdkOpen)
   const setSearchOpen = useShortcutStore(state => state.setCmdkOpen)
   useShortcutHost({ onToggleCmdk: () => setSearchOpen(!searchOpen) })
   return (
     <AppFrame
-      titlebar={<WindowTitlebar pageToolbarRef={setHost} assistantTriggerRef={setAssistantHost} onOpenSearch={button => {
+      titlebar={<WindowTitlebar pageToolbarRef={setHost} onOpenSearch={button => {
         onSearch(button)
         setSearchOpen(true)
       }} searchOpen={searchOpen} sidebarCollapsed={collapsed} />}
       sidebarCollapsed={collapsed}
       sidebar={<Sidebar showSearch={false} />}
-      panel={<>
-        {panelOpen && <section data-window-panel style={{ width: 180 }}>右侧窗格</section>}
-        {assistantHost && <ReviewAssistantLauncher triggerHost={assistantHost} />}
-      </>}
     >
       <WindowToolbarHost.Provider value={host}>
         <Toolbar title="测试页标题" context="当前范围" actions={
-          <button data-test-action onClick={() => setPanelOpen(open => !open)}>页面操作</button>
+          <button data-test-action>页面操作</button>
         } />
       </WindowToolbarHost.Provider>
       <Link to="/review-cases/mistakes" data-window-case>错题</Link>
@@ -150,21 +142,7 @@ async function run(): Promise<void> {
   const forward = titlebar.querySelector<HTMLButtonElement>('[aria-label="前进"]')!
   const pane = document.querySelector<HTMLElement>('.ui-main-frame')!.getBoundingClientRect()
   const bar = titlebar.getBoundingClientRect()
-  const launcher = () => {
-    const controls = document.querySelectorAll<HTMLButtonElement>('button[aria-label="复盘助手"]')
-    assert(controls.length === 1, '每个位置只应渲染一个复盘助手入口')
-    return controls[0]!
-  }
-  assert(useAssistantLauncherPosition.getState().position === 'bottom-right', '首次使用应默认偏好右下角入口')
-  assert(titlebar.contains(launcher()), '日志末列有操作时入口应移到窗口栏')
-  const { setPosition } = useAssistantLauncherPosition.getState()
-  setPosition('titlebar')
-  await nextFrame()
-  assert(titlebar.contains(launcher()), '右上角选项应将入口放到窗口栏')
-  assert(document.querySelector('main')!.getBoundingClientRect().width === pane.width, '切换入口不得占用内容宽度')
-  setPosition('bottom-right')
-  await nextFrame()
-  assert(titlebar.contains(launcher()), '切回悬浮偏好也不能遮挡日志末列')
+  assert(Math.abs(pane.right + parseFloat(getComputedStyle(document.querySelector<HTMLElement>('.ui-main-frame')!).marginRight) - bar.right) < 1, '主窗格应占满侧栏以右的可用宽度')
   assert(bar.height === WINDOW_TITLEBAR_HEIGHT && bar.bottom === pane.top, '窗口工具栏必须直接衔接内容窗格')
   assert(title.getBoundingClientRect().left === pane.left, '位置标题必须与内容窗格对齐')
   assert(!document.querySelector('main .ui-toolbar') && !!titlebar.querySelector('[data-test-action]'), '桌面页面操作应由窗口栏承接，内容区不重复显示标题行')
@@ -180,17 +158,6 @@ async function run(): Promise<void> {
   assert(document.querySelectorAll('[data-command-palette-trigger]').length === 1, '桌面只保留一个搜索入口')
   assert(title.textContent?.includes('交易日志') && forward.disabled, '日志标题应稳定，前进状态应匹配真实历史')
   assert(!titlebar.querySelector('[data-workspace-page="log"]'), '数据范围属于日志工具栏')
-  const panelToggle = titlebar.querySelector<HTMLButtonElement>('[data-test-action]')!
-  panelToggle.click()
-  await nextFrame()
-  const panel = document.querySelector<HTMLElement>('[data-window-panel]')!
-  const withPanel = document.querySelector('main')!.getBoundingClientRect()
-  assert(withPanel.width === pane.width - 180 && withPanel.right <= panel.getBoundingClientRect().left,
-    '停靠窗格应占用独立列并给主内容留出边界')
-  panelToggle.click()
-  await nextFrame()
-  assert(document.querySelector('main')!.getBoundingClientRect().width === pane.width,
-    '关闭停靠窗格应归还全部内容宽度')
   async function verifySearchDialogAndDismiss() {
     await nextFrame()
     const input = document.querySelector<HTMLInputElement>('[role="dialog"][aria-label="搜索与命令"] [role="combobox"]')
@@ -224,17 +191,6 @@ async function run(): Promise<void> {
   await expectTitle('交易日志')
   document.querySelector<HTMLAnchorElement>('[data-window-settings]')!.click()
   await expectTitle('设置', '风险管理')
-  const checkPreferredPosition = () => {
-    if (window.innerWidth < 1100) assert(titlebar.contains(launcher()), '窄窗口应保持窗口栏入口')
-    else assert(launcher().closest('.review-assistant-launcher'), '离开日志后应恢复右下角悬浮偏好')
-  }
-  checkPreferredPosition()
-  setPosition('titlebar')
-  await nextFrame()
-  assert(titlebar.contains(launcher()), '设置页面应响应窗口栏偏好')
-  setPosition('bottom-right')
-  await nextFrame()
-  checkPreferredPosition()
   assert(forward.disabled, '从历史中间切换页面应丢弃旧的前进分支')
 
   const nav = document.getElementById(toggle.getAttribute('aria-controls')!)!

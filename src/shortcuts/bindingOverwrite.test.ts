@@ -3,6 +3,7 @@ import { SHORTCUT_ACTIONS } from '@/shortcuts/actions'
 import { migrateShortcutBindings } from '@/shortcuts/migrate'
 import { chordFromEvent, eventMatchesChord } from '@/shortcuts/chords'
 import { handleShortcutKeydown, registerShortcutHandlers } from '@/shortcuts/engine'
+import { useShortcutStore } from '@/store/shortcutStore'
 import { formatBinding } from '@/shortcuts/format'
 
 function assert(condition: unknown, message: string): void {
@@ -103,8 +104,7 @@ export function testPageBindingsConflictWithGlobalButNotOtherPages(): void {
 }
 
 export function testBackquoteShortcutWorksAcrossEnglishAndChineseIme(): void {
-  const defaultBinding = resolveBinding('global.toggleReviewAssistant', {})
-  assert(defaultBinding && !Array.isArray(defaultBinding) && defaultBinding.key === '`', '复盘助手默认快捷键应为反引号 `')
+  const defaultBinding = { key: '`' }
   assert(formatBinding(defaultBinding) === '` / ~', '反引号快捷键应清晰展示为 ` / ~')
 
   const makeKeyEvent = (props: Partial<KeyboardEvent> & { target?: unknown }) => ({
@@ -135,16 +135,19 @@ export function testBackquoteShortcutWorksAcrossEnglishAndChineseIme(): void {
     assert(eventMatchesChord(ev, defaultBinding as { key: string }), `应匹配默认反引号快捷键: ${ev.key}`)
   }
 
+  const { bindings } = useShortcutStore.getState()
+  useShortcutStore.setState({ bindings: { ...bindings, 'global.toggleSidebar': defaultBinding } })
   let triggered = 0
   const unregister = registerShortcutHandlers({
-    'global.toggleReviewAssistant': () => { triggered++ },
+    'global.toggleSidebar': () => { triggered++ },
   })
   try {
     assert(handleShortcutKeydown(makeKeyEvent({ key: 'Process', code: 'Backquote', keyCode: 229 }), '/list'), '中文输入法非输入态应触发')
-    assert(triggered === 1, '应触发 1 次复盘助手切换')
+    assert(triggered === 1, '应触发 1 次侧栏切换')
     assert(!handleShortcutKeydown(makeKeyEvent({ key: '·', code: 'Backquote', target: { tagName: 'TEXTAREA' } as unknown as EventTarget }), '/list'), '输入文字时不得抢占反引号')
     assert(triggered === 1, '输入文字时触发次数不应增加')
   } finally {
     unregister()
+    useShortcutStore.setState({ bindings })
   }
 }

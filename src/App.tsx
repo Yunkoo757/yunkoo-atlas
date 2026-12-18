@@ -321,12 +321,6 @@ const UpdatesSettingsPanel = lazy(() =>
 const ReviewTemplatesPanel = lazy(() =>
   import('./views/settings/ReviewTemplatesPanel').then((module) => ({ default: module.ReviewTemplatesPanel })),
 )
-const ReviewAssistantSettingsPanel = lazy(() =>
-  import('./views/settings/ReviewAssistantSettingsPanel').then(module => ({ default: module.ReviewAssistantSettingsPanel })),
-)
-const ReviewAssistantLauncher = lazy(() =>
-  import('./features/reviewAssistant/ReviewAssistantLauncher').then(module => ({ default: module.ReviewAssistantLauncher })),
-)
 
 export function TradeLogPage() {
   const { pathname, search, state } = useLocation()
@@ -483,7 +477,6 @@ function Shell() {
   const desktop = getDesktopPlatform()
   const [pageToolbarHost, setPageToolbarHost] = useState<HTMLDivElement | null>(null)
   const [detailToolbarHost, setDetailToolbarHost] = useState<HTMLDivElement | null>(null)
-  const [assistantTriggerHost, setAssistantTriggerHost] = useState<HTMLDivElement | null>(null)
   const sidebarCollapsed = useStore(state => state.display.sidebarCollapsed === true) && Boolean(desktop)
   const [commandPalette, setCommandPalette] = useState<'unloaded' | 'open' | 'closed'>('unloaded')
   const cmdkOpen = commandPalette === 'open'
@@ -515,10 +508,9 @@ function Shell() {
     <>
       <AppFrame
         titlebar={desktop && <WindowTitlebar pageToolbarRef={setPageToolbarHost} detailToolbarRef={setDetailToolbarHost}
-          assistantTriggerRef={setAssistantTriggerHost} onOpenSearch={openCmdk} searchOpen={cmdkOpen} sidebarCollapsed={sidebarCollapsed} />}
+          onOpenSearch={openCmdk} searchOpen={cmdkOpen} sidebarCollapsed={sidebarCollapsed} />}
         sidebarCollapsed={sidebarCollapsed}
         sidebar={<Sidebar showSearch={!desktop} onOpenSearch={() => openCmdk()} />}
-        panel={desktop && assistantTriggerHost && <Suspense fallback={null}><ReviewAssistantLauncher triggerHost={assistantTriggerHost} /></Suspense>}
       >
         <WindowToolbarHost.Provider value={pageToolbarHost}>
         <StageRolloverBanner />
@@ -587,7 +579,6 @@ function Shell() {
             <Route path="tags" element={<TagPresetsPanel />} />
             <Route path="symbols" element={<SymbolsPanel />} />
             <Route path="review-templates" element={<ReviewTemplatesPanel />} />
-            <Route path="review-assistant" element={<ReviewAssistantSettingsPanel />} />
             <Route path="dispute-types" element={<Navigate to="/settings/tags" replace />} />
             <Route path="display" element={<DisplaySettingsPanel />} />
             <Route path="data" element={<DataSettingsPanel />} />

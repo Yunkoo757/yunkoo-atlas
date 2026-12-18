@@ -29,7 +29,6 @@ export const SHORTCUT_ACTIONS: ShortcutActionMeta[] = [
   act('global.newQuickNote', '新建随记', '通用', 'global'),
   act('global.toggleFullscreen', '切换应用全屏', '通用', 'global', true),
   act('global.toggleSidebar', '折叠或展开左侧导航', '导航', 'global'),
-  act('global.toggleReviewAssistant', '复盘助手', '通用', 'global'),
 
   act('nav.list', PRIMARY_NAV_LABELS.trades, '导航', 'navigation'),
   act('nav.reviewCases', PRIMARY_NAV_LABELS.reviewCases, '导航', 'navigation'),

@@ -5,7 +5,7 @@ import { InlineStatus } from '@/components/ui/InlineStatus'
 import { ModalShell } from '@/components/ui/ModalShell'
 import { formatWeeklyReviewRange } from '@/data/weeklyReviews'
 import { ICON_SM } from '@/icons/iconSize'
-import { saveReconciliationSummary, type ReconciliationSummaryPreview } from './commitReviewAction'
+import { saveReconciliationSummary, type ReconciliationSummaryPreview } from './saveReconciliationSummary'
 import { reconciliationCounts } from './weekendReview'
 
 export function WeekendReconciliationSummaryDialog({ preview, opener, onClose, onSaved }: {

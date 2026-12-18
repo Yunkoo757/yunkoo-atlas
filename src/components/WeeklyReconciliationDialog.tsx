@@ -22,9 +22,9 @@ import { toMoneyCents } from '@/lib/money'
 import { useStore } from '@/store/useStore'
 import './WeeklyReconciliationDialog.css'
 import { buildWeeklyReviewTradeSelection, type WeeklyReconciliationSummary, type WeeklyReview } from '@/data/weeklyReviews'
-import { auditWeeklyReadiness } from '@/features/reviewAssistant/weeklyReadiness'
-import { weekendReviewAction } from '@/features/reviewAssistant/weekendReview'
-import { REVIEW_GAP_KEYS, REVIEW_GAP_LABELS } from '@/features/reviewAssistant/contracts'
+import { auditWeeklyReadiness } from '@/features/weeklyReview/weeklyReadiness'
+import { weekendReviewAction } from '@/features/weeklyReview/weekendReview'
+import { REVIEW_GAP_KEYS, REVIEW_GAP_LABELS } from '@/features/weeklyReview/contracts'
 
 interface WeeklyReconciliationProps {
   scope: BrokerWeekScope

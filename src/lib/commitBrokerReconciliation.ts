@@ -9,8 +9,8 @@ import { capturePersistedStateRevision, hasSamePersistedStateRevision } from '@/
 import { createWeeklyReview, type WeeklyReview } from '@/data/weeklyReviews'
 import { stageContainsWeeklyReviewPeriod } from '@/lib/weeklyReviewPeriod'
 import { plainDataEqual } from '@/lib/plainData'
-import { weekendReviewAction } from '@/features/reviewAssistant/weekendReview'
-import type { ReviewActionDraft } from '@/features/reviewAssistant/contracts'
+import { weekendReviewAction } from '@/features/weeklyReview/weekendReview'
+import type { ReviewActionDraft } from '@/features/weeklyReview/contracts'
 import { useStore } from '@/store/useStore'
 
 const selectedAfter = (plan: BrokerReconciliationPlan) => plan.batches.flatMap(batch => batch.records.map(record => record.after))

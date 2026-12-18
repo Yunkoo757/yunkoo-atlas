@@ -148,7 +148,7 @@ async function run() {
       const entries = [...results()]
       return entries.length === SETTINGS_NAV.length &&
         SETTINGS_NAV.every(({ label }) => entries.some(entry => entry.textContent?.includes(label)))
-    }, '搜索设置应列出所有设置分区，包括复盘助手')
+    }, '搜索设置应列出所有设置分区')
     queryInput('风险管理')
     await waitFor(() => results().length === 1 && results()[0]?.textContent?.includes('风险管理') === true,
       '特定设置应可通过名称直接检索')

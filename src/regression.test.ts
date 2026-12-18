@@ -567,7 +567,6 @@ export function testApprovedShortcutDefaultsMatchProfile(): void {
     'global.closeOverlay': 'escape',
     'global.toggleFullscreen': 'f11',
     'global.toggleSidebar': '[',
-    'global.toggleReviewAssistant': '`',
     'nav.quickNotes': 'q',
     'nav.backtests': null,
     'nav.active': 'alt+1',

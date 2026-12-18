@@ -10,8 +10,26 @@ import { isExecutedClosed } from '@/lib/tradeStatus'
 import { getTradeSessionMeta } from '@/lib/tradeView'
 import { stopDistanceUnit } from '@/lib/stopDistance'
 import { REVIEW_GAP_KEYS, type ReviewGap, type WeeklyReadinessEvidence } from './contracts'
-import { recordedReentryTimes, type ReviewDiagnosisScope } from './reentryDiagnosis'
 import { plannedStopDistance, tradePriceEvidence } from './priceEvidence'
+
+interface WeeklyScope {
+  stageId: string
+  weekStart: string
+  currentTradingDayKey: string
+  startHour: number
+}
+
+function recordedReentryTimes(trade: Trade) {
+  const fills = trade.settlement?.executions ?? []
+  const opens = fills.filter(fill => fill.kind === 'open')
+  const closes = fills.filter(fill => fill.kind === 'close')
+  const lastClose = closes.reduce<string | null>((last, fill) =>
+    !last || Date.parse(fill.at) > Date.parse(last) ? fill.at : last, null)
+  return {
+    openedAt: opens[0]?.at ?? trade.openedAt,
+    closedAt: lastClose ?? trade.closedAt,
+  }
+}
 
 interface WeeklyReadinessRow {
   trade: Trade
@@ -50,7 +68,7 @@ export function auditRecordReadiness(trade: Trade, execution: Trade | null = tra
 }
 
 export function auditWeeklyReadiness(
-  trades: Trade[], selected: Trade[], missed: Trade[], scope: ReviewDiagnosisScope,
+  trades: Trade[], selected: Trade[], missed: Trade[], scope: WeeklyScope,
   priorityIds: ReadonlySet<string>,
 ): WeeklyReadiness {
   const included = new Map([...selected, ...missed].map(trade => [trade.id, { trade, provisional: false }]))

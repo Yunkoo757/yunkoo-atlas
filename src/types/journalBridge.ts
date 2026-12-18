@@ -1,12 +1,4 @@
 import type { AppUpdateState } from '@/lib/appUpdate'
-import type {
-  ModelReviewActionDraft, ReviewDiagnosisEvidence, ReviewAnswer, ReviewQuestion, ReviewAssistantResponse,
-  ReviewAssistantSettings, ReviewAssistantSettingsUpdate, ReviewAssistantStreamEvent, ReviewAssistantTestInput,
-} from '@/features/reviewAssistant/contracts'
-import type { AgentStepRequest, AgentStepResponse } from '@/features/reviewAssistant/agentContracts'
-import type { FeedbackMemory, FeedbackMemoryChange, FeedbackMemoryList } from '@/features/reviewAssistant/feedbackMemory'
-import type { SystemRuleVersion } from '@/features/reviewAssistant/systemRules'
-import type { ReviewAssistantPrompts } from '@/features/reviewAssistant/diagnosisPrompts'
 import type { WindowHotkeyState, WindowHotkeyUpdateResult } from '@/lib/windowHotkeyBinding'
 import type { KeyChord } from '@/shortcuts/types'
 import type { WindowSizePresetId } from '@/lib/windowBounds'
@@ -144,23 +136,6 @@ export type LibraryLocationState =
 export type TrayDestination = '/list' | '/dashboard' | '/settings'
 
 export interface JournalBridge {
-  reviewAssistant?: {
-    getSettings(): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
-    configure(update: ReviewAssistantSettingsUpdate): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
-    savePrompts(prompts: ReviewAssistantPrompts): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
-    savePlaybook?(playbook: string, expected?: string): Promise<ReviewAssistantResponse<ReviewAssistantSettings>>
-    listFeedbackMemories?(): Promise<ReviewAssistantResponse<FeedbackMemoryList>>
-    changeFeedbackMemory?(token: string, change: FeedbackMemoryChange): Promise<ReviewAssistantResponse<FeedbackMemoryList & { item: FeedbackMemory }>>
-    listSystemRules?(): Promise<ReviewAssistantResponse<SystemRuleVersion[]>>
-    readSystemRules?(id?: string): Promise<ReviewAssistantResponse<SystemRuleVersion | null>>
-    saveSystemRules?(input: Pick<SystemRuleVersion, 'fileName' | 'markdown'>): Promise<ReviewAssistantResponse<SystemRuleVersion>>
-    test(draft?: ReviewAssistantTestInput): Promise<ReviewAssistantResponse<{ model: string }>>
-    generate(evidence: ReviewDiagnosisEvidence): Promise<ReviewAssistantResponse<ModelReviewActionDraft>>
-    ask(question: ReviewQuestion): Promise<ReviewAssistantResponse<ReviewAnswer>>
-    agentStep?(step: AgentStepRequest): Promise<ReviewAssistantResponse<AgentStepResponse>>
-    cancel(id: string): Promise<ReviewAssistantResponse<boolean>>
-    onStream?(callback: (event: ReviewAssistantStreamEvent) => void): () => void
-  }
   copyCaseContent?: (content: CaseClipboardContent) => Promise<CaseClipboardResult>
   outputImage?: (action: 'copy' | 'save', bytes: Uint8Array) => Promise<boolean>
   isElectron: true

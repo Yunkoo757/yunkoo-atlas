@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import type { Trade } from '@/data/trades'
 import { createFullPersistedSnapshotFixture } from '@/storage/fixtures/fullPersistedSnapshot'
 import { auditWeeklyReadiness } from './weeklyReadiness'
-import { weeklyReviewRequest } from './weeklyReviewQuestion'
 
 const scope = { stageId: 'stage', weekStart: '2026-11-30', currentTradingDayKey: '2026-12-05', startHour: 6 }
 const base = createFullPersistedSnapshotFixture().trades.find(trade => trade.tradeKind === 'live')!
@@ -36,16 +35,6 @@ export function testWeeklyAuditSeparatesNotesScreenshotsAndExecutionData() {
   assert.deepEqual(report.rows.find(row => row.trade.id === missed.id)?.gaps, ['emptyNote'])
   assert.deepEqual(report.rows.find(row => row.trade.id === uncertainWeek.id)?.gaps, ['missingOpenTime', 'missingCloseTime'])
   assert.deepEqual(report.rows.find(row => row.trade.id === imported.id)?.gaps, ['missingStopPips'])
-}
-
-export function testWeeklyRequestsIncludeTheRightReadinessChecks() {
-  assert.deepEqual(weeklyReviewRequest('帮我看看这周交易情况怎样'), { kind: 'diagnosis' })
-  assert.deepEqual(weeklyReviewRequest('检查下哪些信息没补全'), { kind: 'readiness', filter: 'all' })
-  assert.deepEqual(weeklyReviewRequest('哪些只贴了截图，没有文字？'), { kind: 'readiness', filter: 'screenshots' })
-  assert.deepEqual(weeklyReviewRequest('这周哪些忘了写复盘'), { kind: 'readiness', filter: 'note' })
-  assert.deepEqual(weeklyReviewRequest('本周有哪些开仓时间没录'), { kind: 'readiness', filter: 'time' })
-  assert.deepEqual(weeklyReviewRequest('交易时段和止损哪些漏了'), { kind: 'readiness', filter: 'all' })
-  assert.equal(weeklyReviewRequest('本周的11笔交易哪个没有登记止损'), undefined)
 }
 
 export function testWeekCheckDistinguishesMissingStopFromUnusablePlannedPrice() {

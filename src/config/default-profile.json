@@ -47,7 +47,6 @@
     "global.closeOverlay": { "key": "escape" },
     "global.toggleFullscreen": { "key": "f11" },
     "global.toggleSidebar": { "key": "[" },
-    "global.toggleReviewAssistant": { "key": "`" },
     "nav.quickNotes": { "key": "q" },
     "nav.backtests": null,
     "nav.active": { "alt": true, "key": "1" },

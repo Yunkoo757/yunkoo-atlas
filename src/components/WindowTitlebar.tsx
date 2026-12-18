@@ -78,10 +78,9 @@ function useWindowLocation() {
   }
 }
 
-export function WindowTitlebar({ onOpenSearch, searchOpen, sidebarCollapsed, detailToolbarRef, pageToolbarRef, assistantTriggerRef }: {
+export function WindowTitlebar({ onOpenSearch, searchOpen, sidebarCollapsed, detailToolbarRef, pageToolbarRef }: {
   pageToolbarRef?: Ref<HTMLDivElement>
   detailToolbarRef?: Ref<HTMLDivElement>
-  assistantTriggerRef?: Ref<HTMLDivElement>
   onOpenSearch: (trigger: HTMLElement) => void
   searchOpen: boolean
   sidebarCollapsed: boolean
@@ -141,7 +140,6 @@ export function WindowTitlebar({ onOpenSearch, searchOpen, sidebarCollapsed, det
         </div>
       )}
       <div className="window-utilities">
-        {assistantTriggerRef && <div className="window-assistant-trigger-host" ref={assistantTriggerRef} />}
         <WindowActionHint actionId="global.commandPalette" label="搜索与命令">
           <Button size="sm" data-command-palette-trigger aria-label="搜索与命令"
             aria-haspopup="dialog" aria-expanded={searchOpen} onClick={event => onOpenSearch(event.currentTarget)}>

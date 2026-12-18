@@ -10,7 +10,6 @@ import {
   TagsNavIcon,
   UpdatesNavIcon,
 } from '@/icons/SettingsIcons'
-import { Sparkles } from 'lucide-react'
 
 export const SETTINGS_SECTIONS = {
   profile: { to: '/settings/profile', label: '资料', icon: ProfileNavIcon },
@@ -20,7 +19,6 @@ export const SETTINGS_SECTIONS = {
   tags: { to: '/settings/tags', label: '标签', icon: TagsNavIcon },
   symbols: { to: '/settings/symbols', label: '品种', icon: SymbolsNavIcon },
   reviewTemplates: { to: '/settings/review-templates', label: '复盘起稿', icon: ReviewTemplatesNavIcon },
-  reviewAssistant: { to: '/settings/review-assistant', label: '复盘助手', icon: Sparkles },
   display: { to: '/settings/display', label: '显示', icon: DisplayNavIcon },
   data: { to: '/settings/data', label: '数据', icon: DataNavIcon },
   updates: { to: '/settings/updates', label: '更新', icon: UpdatesNavIcon },
@@ -43,7 +41,6 @@ export const SETTINGS_NAV_GROUPS = [
       SETTINGS_SECTIONS.tags,
       SETTINGS_SECTIONS.symbols,
       SETTINGS_SECTIONS.reviewTemplates,
-      SETTINGS_SECTIONS.reviewAssistant,
     ],
   },
   {
