@@ -9,7 +9,7 @@ const views = {
   period: { title: '周期复盘，核对本周交易并写下行动和验收标准', crop: [768, 123, 3510] },
   random: { title: '随机复盘，对照案例洞见与来源交易的图文记录', crop: [732, 170, 3564] },
 }
-const revision = 'cb8eb122'
+const revision = '5e2fa1c1'
 const stageCrop = [0, 0, 4320]
 
 class ProductShot extends HTMLElement {

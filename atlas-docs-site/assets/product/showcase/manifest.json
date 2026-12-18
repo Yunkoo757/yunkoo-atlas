@@ -1,9 +1,9 @@
 {
-  "capturedAt": "2026-12-12T10:35:05.435Z",
+  "capturedAt": "2026-12-18T14:24:17.922Z",
   "source": "Trader Atlas Electron · Yunkoo 隔离示例资料库",
-  "version": "1.5.22",
+  "version": "1.5.24",
   "build": {
-    "commit": "cb8eb12260252f8aae230922fa28cffdae88d2f0",
+    "commit": "5e2fa1c14ecc0eb3f7423dea7dd48e5c450c2fdd",
     "dirty": false
   },
   "electron": "43.7.8",
@@ -19,56 +19,56 @@
       "path": "/list",
       "width": 4320,
       "height": 2880,
-      "sha256": "d523dca21b3d885a0754173b49c6795789e686bbef273bfb7ffb82f92738acde"
+      "sha256": "5efac33529378e5d0fa8bc0ae6f0702f5d6ba98e11bd44f0322b2f8112668bd0"
     },
     {
       "key": "cases",
       "path": "/review-cases",
       "width": 4320,
       "height": 2880,
-      "sha256": "244aa35b9b70523eb5c909ae7ccf06fbb9d5c70df098644ef068fec4399c60a8"
+      "sha256": "91774c4c7fbbc1d5f69fdb6d135265630f297f5de224223881fdf9c5ef1121a9"
     },
     {
       "key": "board",
       "path": "/review-cases/board",
       "width": 4320,
       "height": 2880,
-      "sha256": "cd0eca1af434bb1c62ea8495321555939feffce4beba8d3d9304bfd0c21c1674"
+      "sha256": "6c71e2701791477d8c57c2bf1b8e18e2db58e1184b6190f7d396ad611e45db92"
     },
     {
       "key": "detail",
       "path": "/trade/showcase-live-0",
       "width": 4320,
       "height": 2880,
-      "sha256": "46f3a51731dc407a52b9d9a07f51cc8f6cfd91adfc033248031809bb432a5ae5"
+      "sha256": "0e5980d4575a331ab39bd2df79a0a5af96cddb31e30847b02833c41dd12ff593"
     },
     {
       "key": "notes",
       "path": "/notes/showcase-note-0",
       "width": 4320,
       "height": 2880,
-      "sha256": "ce2348db539a5dbaee9b3ec1b983750fb44cd04eddf879400aa357ab310bd28f"
+      "sha256": "a365c4a76afc2b8fd3fa21d3a4b830b27dd4788dacf2f01caba0ce7d2976e623"
     },
     {
       "key": "stats",
       "path": "/dashboard?range=all",
       "width": 4320,
       "height": 2880,
-      "sha256": "e96f15dde6ab66966f43068272cd9e3411352b6720d5c144de35f70cd92fe19b"
+      "sha256": "9da2ddfdbcf9f15f152b73cee7c893fb4f7ef37d476c1502e69ac95a44e8cbb4"
     },
     {
       "key": "period",
       "path": "/weekly-review?week=2026-12-07",
       "width": 4320,
       "height": 2880,
-      "sha256": "814cd9ea2bd0e63163ce0142ba5ea2dabff1dcf8dc0f5046a9ad0bb4be6ecd9c"
+      "sha256": "a7bcfc08b3fe8439de8abf3672b5a2d40323ee17be5d85a8eaeacb881f7ce02b"
     },
     {
       "key": "random",
       "path": "/review-session",
       "width": 4320,
       "height": 2880,
-      "sha256": "6ed3f9c93cfe27c6b8f8147a9026855c6db726a8f29742f9c6996e354dcb4a46"
+      "sha256": "c0b617ce1e52d50ef84fa9194d7d0c7c234b38e5b8d835730fa37bf318341070"
     }
   ]
 }
