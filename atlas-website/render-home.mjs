@@ -25,7 +25,7 @@ const gallery = [
 ]
 
 // Verified public release, independent of the development version.
-const version = '1.5.23'
+const version = '1.5.24'
 const installers = [
   ['windows', 'Windows', 'x64', 'win-x64.exe'],
   ['apple', 'macOS', 'Apple 芯片', 'mac-arm64.dmg'],
