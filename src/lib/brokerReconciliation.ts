@@ -8,7 +8,10 @@ import { pnlToStatus } from '@/lib/tradeCalc'
 import { isExecutedClosed } from '@/lib/tradeStatus'
 import { brokerSymbolKey, isTradeSettlement, migrateLegacySettlement, tradeExecutionLabel } from '@/lib/tradeSettlement'
 import { projectTradeUpsert } from '@/lib/tradeUpsert'
-import { resultRFromOpeningRisk } from '@/lib/openingRisk'
+import { brokerSession } from './brokerSession'
+import { getTradeSessionMeta } from './tradeView'
+import { plannedPriceDistance, stopDistanceField, stopDistanceValue } from './stopDistance'
+import { resultRFromOpeningRisk, resultRFromRiskAmount } from '@/lib/openingRisk'
 
 export interface BrokerResult {
   id: string
@@ -360,13 +363,13 @@ function exactTrade(evidence: BrokerResult, trade: Trade): boolean {
       (near(trade.openedAt, evidence.openedAt) && trade.size === evidence.quantity))
 }
 
-function matchedRow(evidence: BrokerResult, trade: Trade, candidates: Trade[], startHour: number): ReconciliationRow {
+function matchedRow(evidence: BrokerResult, trade: Trade, candidates: Trade[], startHour: number, riskAmount: number | null): ReconciliationRow {
   return { evidence, trade, candidates,
-    state: previewBrokerCorrection(trade, evidence, startHour).fields.length ? 'changed' : 'same' }
+    state: previewBrokerCorrection(trade, evidence, startHour, riskAmount).fields.length ? 'changed' : 'same' }
 }
 
 export function reconcileBrokerWeek(
-  evidence: readonly BrokerResult[], trades: readonly Trade[], scope: BrokerWeekScope,
+  evidence: readonly BrokerResult[], trades: readonly Trade[], scope: BrokerWeekScope, riskAmount: number | null = null,
 ): ReconciliationRow[] {
   const dayOf = (time: string) => time.includes('T') ? getTradingDayKey(new Date(time), scope.startHour) : time
   const inWeek = (time: string) => {
@@ -396,7 +399,7 @@ export function reconcileBrokerWeek(
       brokerResultExecutionKeys(item).includes(key))))) continue
     taken.add(trade.id)
     group.forEach(item => remaining.delete(item))
-    results.push(parts ? { state: 'split', trade, parts } : matchedRow(group[0]!, trade, [], scope.startHour))
+    results.push(parts ? { state: 'split', trade, parts } : matchedRow(group[0]!, trade, [], scope.startHour, riskAmount))
   }
 
   // For a legacy combined trade, both boundary timestamps and the total must corroborate the group.
@@ -442,7 +445,7 @@ export function reconcileBrokerWeek(
     const chosen = exact.length === 1 && possible.filter(item => item.exact.some(trade => trade.id === exact[0]!.id)).length === 1
       ? exact[0]! : null
     if (chosen) taken.add(chosen.id)
-    results.push(chosen ? matchedRow(row, chosen, candidates, scope.startHour) :
+    results.push(chosen ? matchedRow(row, chosen, candidates, scope.startHour, riskAmount) :
       { evidence: row, trade: null, candidates, blocked, state: 'unmatched' })
   }
   return results.map(row => {
@@ -455,7 +458,26 @@ export function reconcileBrokerWeek(
   })
 }
 
-export function applyBrokerResult(trade: Trade, evidence: BrokerResult, startHour: number): Trade {
+function brokerOpeningFields(trade: Trade, evidence: BrokerResult, executions: TradeExecution[]): Partial<Trade> {
+  if (!hasCompleteBrokerOpening(evidence)) return {}
+  const patch: Partial<Trade> = {}
+  if (!getTradeSessionMeta(trade)) patch.session = brokerSession(evidence.openedAt)
+  const opening = executions.find(fill => fill.kind === 'open')
+  const stop = opening?.attachedStopPrice
+  // 平仓价可能包含滑点。只认同一笔开仓附带的止损，保留手动移动过的止损及距离。
+  if (!opening || !stop || stop <= 0 || opening.price <= 0 || trade.side !== evidence.side ||
+    (trade.initialStopLoss ?? trade.stopLoss ?? stop) !== stop) return patch
+  const delta = plannedPriceDistance(trade.side, opening.price, stop)
+  if (!delta) return patch
+  if (trade.initialStopLoss == null) patch.initialStopLoss = stop
+  if (trade.stopLoss == null) patch.stopLoss = stop
+  const field = stopDistanceField(trade.symbol)
+  const value = stopDistanceValue(trade.symbol, delta)
+  if (value !== null && trade[field] == null && trade.initialStopTicks == null) patch[field] = value
+  return patch
+}
+
+export function applyBrokerResult(trade: Trade, evidence: BrokerResult, startHour: number, riskAmount: number | null = null): Trade {
   const existing = migrateLegacySettlement(trade)
   const statement = evidence.settlement
   const previous = existing.settlement
@@ -469,9 +491,11 @@ export function applyBrokerResult(trade: Trade, evidence: BrokerResult, startHou
   const pnl = statement.net
   const automaticR = resultRFromOpeningRisk({ ...trade, cashCurrency: statement.currency }, pnl)
   const existingR = pnl === trade.pnl && (trade.cashCurrency === undefined || trade.cashCurrency === statement.currency) ? trade.rMultiple : null
-  const r = automaticR ?? existingR
+  const policyR = statement.currency === 'USD' ? resultRFromRiskAmount(pnl, riskAmount) : null
+  const r = automaticR ?? policyR ?? existingR
   return {
     ...existing,
+    ...brokerOpeningFields(existing, evidence, executions),
     settlement: executions === statement.executions ? statement : { ...statement, executions },
     pnl, rMultiple: r, resultSource: r === null ? 'pnl' : 'imported', cashCurrency: statement.currency,
     status: isExecutedClosed(trade.status) && trade.status === 'breakeven' ? 'breakeven' : pnlToStatus(pnl),
@@ -481,7 +505,7 @@ export function applyBrokerResult(trade: Trade, evidence: BrokerResult, startHou
 }
 
 const settlementFields = ['commission', 'gross', 'financing'] as const
-const tradeFields = ['rMultiple', 'status', 'closedTradingDayKey', 'reviewStatus'] as const
+const tradeFields = ['session', 'stopLoss', 'initialStopLoss', 'stopLossPips', 'stopLossPoints', 'rMultiple', 'status', 'closedTradingDayKey', 'reviewStatus'] as const
 export type BrokerCorrectionField = (typeof settlementFields)[number] | (typeof tradeFields)[number] |
   'pnl' | 'cashCurrency' | 'openedAt' | 'closedAt' | 'settlement' | 'executions'
 
@@ -509,8 +533,8 @@ function compareExecutionFields(before: TradeExecution | null, after: TradeExecu
   })
 }
 
-export function previewBrokerCorrection(trade: Trade, evidence: BrokerResult, startHour: number) {
-  const after = projectTradeUpsert(trade, applyBrokerResult(trade, evidence, startHour), startHour)
+export function previewBrokerCorrection(trade: Trade, evidence: BrokerResult, startHour: number, riskAmount: number | null = null) {
+  const after = projectTradeUpsert(trade, applyBrokerResult(trade, evidence, startHour, riskAmount), startHour)
   const previous = trade.settlement
   const settlement = after.settlement ?? evidence.settlement
   const fields: BrokerCorrectionField[] = []

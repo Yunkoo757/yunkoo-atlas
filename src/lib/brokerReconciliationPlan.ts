@@ -18,6 +18,12 @@ interface BrokerPlanContext {
   riskPolicies: readonly RiskPolicyVersion[]
   stageId: string
   startHour: number
+  currentTradingDayKey?: string
+}
+
+export function brokerRiskAmount(context: BrokerPlanContext): number | null {
+  const today = context.currentTradingDayKey ?? getTradingDayKey(new Date(), context.startHour)
+  return activeRiskPolicy(context.riskPolicies, today, context.stageId)?.riskAmount ?? null
 }
 
 export interface PlannedBrokerTrade {
@@ -58,7 +64,7 @@ function splitRecords(
   trade: Trade, parts: readonly BrokerResult[], context: BrokerPlanContext, nextReference: () => string,
 ): PlannedBrokerTrade[] {
   const original = migrateLegacySettlement(trade)
-  const basis = brokerSplitBasis(original, parts, context)
+  const basis = brokerRiskAmount(context) ?? brokerSplitBasis(original, parts, context)
   const openingIndex = parts.findIndex(part => Date.parse(part.openedAt!) === Date.parse(original.openedAt))
   return parts.map((part, index) => {
     const before = index === Math.max(0, openingIndex) ? trade : null
@@ -71,13 +77,14 @@ function splitRecords(
     const result = applyBrokerResult({
       ...newPart, entry: part.entry!, exit: part.exit, size: part.quantity, rMultiple: null,
       openingRisk: hasOriginalRisk ? newPart.openingRisk : undefined,
+      session: hasOriginalRisk ? newPart.session : undefined,
+      stopLossPips: hasOriginalRisk ? newPart.stopLossPips : undefined,
+      stopLossPoints: hasOriginalRisk ? newPart.stopLossPoints : undefined,
+      initialStopTicks: hasOriginalRisk ? newPart.initialStopTicks : undefined,
       stopLoss: hasOriginalRisk ? newPart.stopLoss : undefined,
       initialStopLoss: hasOriginalRisk ? newPart.initialStopLoss : undefined,
-    }, part, context.startHour)
-    const rMultiple = result.rMultiple ?? (basis !== null ? quantizeDecimal(part.settlement.net / basis, 4) : null)
-    const after = projectTradeUpsert(before ?? undefined, {
-      ...result, rMultiple, resultSource: rMultiple === null ? 'pnl' : 'imported',
-    }, context.startHour)
+    }, part, context.startHour, basis)
+    const after = projectTradeUpsert(before ?? undefined, result, context.startHour)
     return { before, after, evidence: part }
   })
 }
@@ -85,6 +92,7 @@ function splitRecords(
 export function prepareBrokerReconciliationPlan(
   selections: readonly BrokerReconciliationSelection[], context: BrokerPlanContext,
 ): BrokerReconciliationPlan {
+  const riskAmount = brokerRiskAmount(context)
   let nextRef = getMaxRefNumber(context.trades, 'TRD') + 1
   const nextReference = () => 'TRD-' + nextRef++
   const seenTargets = new Set<string>()
@@ -122,7 +130,7 @@ export function prepareBrokerReconciliationPlan(
       const draft = selection.kind === 'create'
         ? newBrokerDraft(evidence, selection.strategyId, context.stageId, nextReference())
         : selection.trade
-      const after = projectTradeUpsert(trade ?? undefined, applyBrokerResult(draft, evidence, context.startHour), context.startHour)
+      const after = projectTradeUpsert(trade ?? undefined, applyBrokerResult(draft, evidence, context.startHour, riskAmount), context.startHour)
       batches.push({ selection, records: [{ before: trade, after, evidence }] })
     }
   }

@@ -1,5 +1,5 @@
 import { reconcileBrokerWeek, unverifiedLocalBrokerTrades, type BrokerResult, type BrokerWeekScope } from '@/lib/brokerReconciliation'
-import { prepareBrokerReconciliationPlan, type BrokerReconciliationPlan } from '@/lib/brokerReconciliationPlan'
+import { brokerRiskAmount, prepareBrokerReconciliationPlan, type BrokerReconciliationPlan } from '@/lib/brokerReconciliationPlan'
 import { commitSnapshotBatch } from '@/lib/committedPublish'
 import { applyTradeUpsertsToSlice } from '@/lib/tradeUpsert'
 import { flushStorageBeforeCutover } from '@/storage/cutover'
@@ -51,7 +51,9 @@ export async function commitBrokerReconciliation(
       (closeout.action && !plainDataEqual(closeout.action, weekendReviewAction(review)))
     )) throw new Error('复盘范围、对账摘要或下周行动已变化，请重新查看。')
     const selections = preview.batches.map(batch => batch.selection)
-    const current = reconcileBrokerWeek(evidence, state.trades, scope)
+    const context = { trades: state.trades, stageId, startHour, riskPolicies: state.riskPolicyVersions }
+    const riskAmount = brokerRiskAmount(context)
+    const current = reconcileBrokerWeek(evidence, state.trades, scope, riskAmount)
     if (closeout && !current.length) throw new Error('账单没有本周可核对的成交。')
     for (const selection of selections) {
       if (selection.kind === 'split') {
@@ -72,9 +74,7 @@ export async function commitBrokerReconciliation(
         throw new Error('目标交易已变化，请重新核对。')
       }
     }
-    const planned = prepareBrokerReconciliationPlan(selections, {
-      trades: state.trades, stageId, startHour, riskPolicies: state.riskPolicyVersions,
-    })
+    const planned = prepareBrokerReconciliationPlan(selections, context)
     if (planned.issue) throw new Error(planned.issue)
     if (JSON.stringify(selectedAfter(planned)) !== JSON.stringify(selectedAfter(preview))) {
       throw new Error('待保存的内容或编号已变化，请再次查看预览。')
@@ -93,7 +93,7 @@ export async function commitBrokerReconciliation(
     }
     let weeklyReviews = state.weeklyReviews
     if (closeout) {
-      const remaining = reconcileBrokerWeek(evidence, next.trades, scope)
+      const remaining = reconcileBrokerWeek(evidence, next.trades, scope, riskAmount)
       const matched = remaining.filter(row => row.state === 'same').length
       const pending = remaining.length - matched + unverifiedLocalBrokerTrades(next.trades, remaining, scope).length + closeout.unmatchedSourceRows
       const previous = review?.reconciliationSummary

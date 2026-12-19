@@ -31,8 +31,13 @@ export function confirmOpeningRisk(trade: Trade, amountUsd: number | undefined, 
 export function resultRFromOpeningRisk(trade: Trade, pnl: number | null): number | null {
   const risk = trade.openingRisk
   if (pnl === null || !risk?.confirmedAt || !isCanonicalIsoInstant(risk.confirmedAt) ||
-    !isPositiveUsd(risk.amountUsd) || (trade.cashCurrency !== undefined && trade.cashCurrency !== 'USD')) return null
-  const r = pnl / risk.amountUsd
+    (trade.cashCurrency !== undefined && trade.cashCurrency !== 'USD')) return null
+  return resultRFromRiskAmount(pnl, risk.amountUsd)
+}
+
+export function resultRFromRiskAmount(pnl: number, amount: number | null): number | null {
+  if (!isPositiveUsd(amount)) return null
+  const r = pnl / amount
   if (!Number.isFinite(r) || Math.abs(r) > Number.MAX_SAFE_INTEGER / 10_000) return null
   return quantizeDecimal(r, 4) || r
 }

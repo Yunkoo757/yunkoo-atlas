@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, FileSpreadsheet, FolderOpen } from 'lucide-react'
 import { SymbolIcon } from '@/components/SymbolIcon'
 import { Button } from '@/components/ui/Button'
@@ -15,9 +15,12 @@ import {
 import { formatTradeCashPnl } from '@/lib/cashCurrency'
 import { commitBrokerReconciliation } from '@/lib/commitBrokerReconciliation'
 import {
-  prepareBrokerReconciliationPlan, type BrokerReconciliationSelection, type PlannedBrokerTrade,
+  brokerRiskAmount, prepareBrokerReconciliationPlan, type BrokerReconciliationSelection, type PlannedBrokerTrade,
 } from '@/lib/brokerReconciliationPlan'
 import { fmtDateTime, fmtFullDateTime, fmtMoney, fmtPrice, fmtR } from '@/lib/format'
+import { useBusinessDateAnchor } from '@/hooks/useLocalDateKey'
+import { getTradeSessionMeta } from '@/lib/tradeView'
+import { formatRegisteredStopDistance, initialStopDistance } from '@/lib/initialStopDistance'
 import { toMoneyCents } from '@/lib/money'
 import { useStore } from '@/store/useStore'
 import './WeeklyReconciliationDialog.css'
@@ -39,6 +42,8 @@ interface WeeklyReconciliationProps {
 const sourceLabel: Record<TradeSettlement['source'], string> = { oanda: 'OANDA', ctrader: 'cTrader' }
 const empty = '—'
 const fieldLabel: Record<Exclude<BrokerCorrectionField, 'executions'>, string> = {
+  session: '交易时段', stopLoss: '止损价', initialStopLoss: '初始止损价',
+  stopLossPips: '初始止损距离', stopLossPoints: '初始止损距离',
   pnl: '净盈亏', commission: '开平仓佣金', openedAt: '开仓时间', closedAt: '平仓时间', rMultiple: 'R 倍数',
   status: '交易状态', closedTradingDayKey: '平仓归属日', reviewStatus: '复盘状态', gross: '扣费前盈亏',
   financing: '融资／隔夜利息', settlement: '券商结算', cashCurrency: '盈亏币种',
@@ -57,6 +62,11 @@ function settlementMoney(amount: number | null | undefined, masked: boolean, com
 
 function correctionValue(field: Exclude<BrokerCorrectionField, 'executions'>, trade: Trade, masked: boolean): string {
   switch (field) {
+    case 'session': return getTradeSessionMeta(trade)?.label ?? empty
+    case 'stopLoss':
+    case 'initialStopLoss': return trade[field] == null ? empty : fmtPrice(trade[field])
+    case 'stopLossPips':
+    case 'stopLossPoints': return trade[field] == null ? empty : formatRegisteredStopDistance(trade.symbol, trade[field])
     case 'pnl': return formatTradeCashPnl(trade, null, masked)
     case 'cashCurrency': return trade.cashCurrency ?? (trade.cashCurrency === null ? '未确认' : 'USD（默认）')
     case 'commission': return settlementMoney(trade.settlement?.commission, masked, true)
@@ -94,6 +104,7 @@ function CorrectionPreview({ trade, preview, masked }: {
   const { after, fields, executionChanges } = preview
   if (!fields.length) return <p className="weekly-reconcile-meta">当前记录已与本行账单一致。</p>
   const tradeFields = fields.filter(field => field !== 'executions')
+    .filter(field => field !== 'initialStopLoss' || after.stopLoss !== after.initialStopLoss || !fields.includes('stopLoss'))
   return (
     <>
       <table className="weekly-reconcile-comparison" aria-label={trade.ref + ' 保存变更'}>
@@ -126,7 +137,7 @@ function CorrectionPreview({ trade, preview, masked }: {
         ))}
       </table>
       {fields.includes('rMultiple') && after.rMultiple === null && (
-        <p className="weekly-reconcile-meta">缺少开仓时的风险金额，保存后 R 留空。</p>
+        <p className="weekly-reconcile-meta">缺少开仓风险和阶段基准，保存后 R 留空。</p>
       )}
     </>
   )
@@ -141,6 +152,11 @@ function ReportDisclosure({ label, children }: { label: string; children: ReactN
   )
 }
 
+function stopDistanceLabel(trade: Trade) {
+  const ticks = initialStopDistance(trade).value
+  return ticks === null ? empty : ticks + ' ticks'
+}
+
 function OpeningPreview({ records, showNewRefs, masked, label }: {
   records: readonly PlannedBrokerTrade[]
   showNewRefs: boolean
@@ -151,15 +167,21 @@ function OpeningPreview({ records, showNewRefs, masked, label }: {
     <table className="weekly-reconcile-comparison weekly-reconcile-openings" aria-label={label}>
       <thead><tr><th scope="col">保存操作</th><th scope="col">开仓／平仓</th><th scope="col">净盈亏／佣金</th><th scope="col">R 倍数</th></tr></thead>
       <tbody>{records.map(({ before, after, evidence }) => (
-        <tr key={evidence.id}>
-          <th scope="row"><strong>{before ? before.ref : showNewRefs ? after.ref : '新记录'}</strong>
-            <small>{before ? '更新原记录' : '新增已平仓记录'}</small></th>
-          <td><strong>{fmtFullDateTime(after.openedAt, 'second')}</strong>
-            <small>{fmtFullDateTime(evidence.closedAt, 'second')}</small></td>
-          <td><strong>{formatTradeCashPnl(after, null, masked)}</strong>
-            <small>{settlementMoney(after.settlement?.commission, masked, true)}</small></td>
-          <td>{fmtR(after.rMultiple, 4)}</td>
-        </tr>
+        <Fragment key={evidence.id}>
+          <tr>
+            <th scope="row"><strong>{before ? before.ref : showNewRefs ? after.ref : '新记录'}</strong>
+              <small>{before ? '更新原记录' : '新增已平仓记录'}</small></th>
+            <td><strong>{fmtFullDateTime(after.openedAt, 'second')}</strong>
+              <small>{fmtFullDateTime(evidence.closedAt, 'second')}</small></td>
+            <td><strong>{formatTradeCashPnl(after, null, masked)}</strong>
+              <small>{settlementMoney(after.settlement?.commission, masked, true)}</small></td>
+            <td>{fmtR(after.rMultiple, 4)}</td>
+          </tr>
+          <tr>
+            <th scope="row">{getTradeSessionMeta(after)?.label ?? '时段未设置'}</th>
+            <td colSpan={3}>初始止损价 {correctionValue('initialStopLoss', after, masked)} · 距离 {stopDistanceLabel(after)}</td>
+          </tr>
+        </Fragment>
       ))}</tbody>
     </table>
   )
@@ -192,7 +214,11 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
   const fileInput = useRef<HTMLInputElement>(null)
   const busy = activity !== null
 
-  const rows = useMemo(() => report ? reconcileBrokerWeek(report.results, trades, scope) : [], [report, trades, scope])
+  const { currentTradingDayKey } = useBusinessDateAnchor()
+  const context = { trades, riskPolicies, stageId: scope.stageId, startHour: scope.startHour, currentTradingDayKey }
+  const riskAmount = brokerRiskAmount(context)
+  const rows = useMemo(() => report ? reconcileBrokerWeek(report.results, trades, scope, riskAmount) : [],
+    [report, trades, scope, riskAmount])
   const matched = rows.filter(row => row.state === 'same')
   const differences = rows.filter(row => row.state === 'changed')
   const splits = rows.filter(row => row.state === 'split')
@@ -205,7 +231,7 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
     const chosen = selection[id] ?? trade?.id ?? ''
     const targets = [trade, ...candidates].filter((item): item is Trade => item !== null)
     const current = targets.find(item => item.id === chosen)
-    const preview = current ? previewBrokerCorrection(current, evidence, scope.startHour) : null
+    const preview = current ? previewBrokerCorrection(current, evidence, scope.startHour, riskAmount) : null
     const strategy = chosen === 'new' ? strategies.find(item => item.id === newStrategies[id]) : undefined
     const canAdd = !trade && !blocked && scope.stageId === currentStage && hasCompleteBrokerOpening(evidence)
     const options = [
@@ -229,7 +255,6 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
       return strategy ? [{ kind: 'create', strategyId: strategy.id, evidence }] : []
     }),
   ]
-  const context = { trades, riskPolicies, stageId: scope.stageId, startHour: scope.startHour }
   const plan = prepareBrokerReconciliationPlan(selected, context)
   const pendingCount = pending.length + splits.length
   const selectedCount = plan.updateCount + plan.createCount
@@ -398,6 +423,9 @@ export function WeeklyReconciliationDialog({ scope, librarySession, readOnly, op
             {pendingCount > 0 && (
               <section className="weekly-reconcile-preview" aria-labelledby="weekly-reconcile-preview-heading">
                 <h3 id="weekly-reconcile-preview-heading">{readOnly ? '账单差异' : '保存前预览'}</h3>
+                {riskAmount !== null && !masked && <p className="weekly-reconcile-meta">
+                  未确认单笔开仓风险时，按阶段基准 1R = {fmtMoney(riskAmount, 'USD').replace(/^\+/, '')} 计算。
+                </p>}
                 {readOnly && <InlineStatus compact tone="info" title="本周复盘已完成。重新打开周复盘后可保存修正。" />}
                 {receipt > 0 && <InlineStatus compact tone="success" title={'已保存 ' + receipt + ' 笔核对结果'} />}
                 {plan.issue && <InlineStatus compact tone="error" title={plan.issue} />}

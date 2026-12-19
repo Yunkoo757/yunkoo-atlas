@@ -1,6 +1,8 @@
 import type { Trade } from '@/data/trades'
 import { applyBrokerResult, previewBrokerCorrection, readBrokerReport, readOandaOpeningOrders, reconcileBrokerWeek } from '@/lib/brokerReconciliation'
-import { prepareBrokerReconciliationPlan } from '@/lib/brokerReconciliationPlan'
+import { brokerSession } from '@/lib/brokerSession'
+import { initialStopDistance } from '@/lib/initialStopDistance'
+import { brokerRiskAmount, prepareBrokerReconciliationPlan } from '@/lib/brokerReconciliationPlan'
 import { makeBrokerReportCsv } from '@/lib/fixtures/brokerReport'
 import { isTradeSettlement, migrateLegacySettlement } from '@/lib/tradeSettlement'
 import { prepareTradeClose } from '@/lib/tradeClose'
@@ -255,4 +257,72 @@ export function testOandaOverlappingOpensStillRequireManualEvidence() {
   const overlapping = secondRows.map(row => row['订单编号'] === '104' ? { ...row, '时间（UTC）': '2026-12-02T15:12:00Z' } : row)
   const report = readBrokerReport(makeBrokerReportCsv([...combinedRows, ...overlapping]))
   assert(report.results.length === 0 && report.unmatched.length > 0, '无法区分重叠开仓时不得按推测拆分')
+}
+
+export function testBrokerSessionUsesLocalClocksAndIndependentDstChanges() {
+  const cases = [
+    ['2026-12-15T14:22:07Z', 'New York'],
+    ['2026-12-15T13:00:00Z', 'New York Open'],
+    ['2026-12-15T13:59:59Z', 'New York Open'],
+    ['2026-12-15T14:00:00Z', 'New York'],
+    ['2026-12-15T21:30:00Z', 'New York Close'],
+    ['2026-12-15T22:00:00Z', 'Out of Session'],
+    ['2026-07-15T07:30:00Z', 'London Open'],
+    ['2026-07-15T15:00:00Z', 'London Close'],
+    ['2026-07-15T10:30:00Z', 'London'],
+    ['2026-03-16T08:15:00Z', 'London Open'],
+    ['2026-03-16T12:30:00Z', 'New York Open'],
+    ['2026-03-16T16:30:00Z', 'London Close'],
+    ['2026-03-16T20:30:00Z', 'New York Close'],
+    ['2026-03-16T00:00:00Z', 'Asia'],
+    ['2026-03-15T13:00:00Z', 'Out of Session'],
+  ]
+  for (const [at, expected] of cases) {
+    assert(at && brokerSession(at) === expected, '应按开仓瞬间匹配当地时段 ' + at)
+  }
+  assert(brokerSession('2026-12-15') === undefined && brokerSession(null) === undefined, '缺时刻不推算时段')
+}
+
+export function testBrokerImportAndRepeatUseCurrentStageRiskAndOpeningStop() {
+  const evidence = readBrokerReport(combinedCsv).results[0]!
+  const policy = {
+    id: 'today', liveStageId: scope.stageId, sourceWeekStart: '2026-12-07', effectiveTradingDay: '2026-12-07',
+    confirmedAt: '2026-12-07T00:00:00Z', riskAmount: 50, riskPercent: 0.5, capitalBase: 10000,
+    dailyLossLimitR: 2, weeklyLossLimitR: 5, monthlyLossLimitRDefault: 10, disciplineText: '',
+  }
+  const context = { ...scope, trades: [], currentTradingDayKey: '2026-12-08', riskPolicies: [
+    policy, { ...policy, id: 'later', effectiveTradingDay: '2026-12-09', riskAmount: 100, riskPercent: 1 },
+    { ...policy, id: 'wrong-stage', liveStageId: 'other', riskAmount: 100, riskPercent: 1 },
+  ] }
+  const amount = brokerRiskAmount(context)
+  assert(amount === 50, '使用当前阶段已生效的风险基准')
+  const plan = prepareBrokerReconciliationPlan([{ kind: 'create', strategyId: base.strategyId, evidence }], context)
+  const trade = plan.batches[0]!.records[0]!.after
+  assert(trade.rMultiple === 0.304 && !trade.openingRisk && trade.resultSource === 'imported', '按净额换算，不伪造开仓风险')
+  assert(trade.session === 'New York' && trade.initialStopLoss === 1.088 && trade.stopLoss === 1.088 &&
+    trade.stopLossPips === 22.3 && initialStopDistance(trade).value === 223, '使用开仓单止损，不使用止损平仓价')
+  const legacy: Trade = { ...trade, stopLoss: null, initialStopLoss: null, stopLossPips: null, session: undefined,
+    rMultiple: null, resultSource: 'pnl' }
+  const [row] = reconcileBrokerWeek([evidence], [legacy], scope, amount)
+  assert(row?.state === 'changed', '原有成交相同时仍须检查缺少的字段')
+  const preview = previewBrokerCorrection(legacy, evidence, scope.startHour, amount)
+  const updated = prepareBrokerReconciliationPlan([{ kind: 'update', trade: legacy, evidence }],
+    { ...context, trades: [legacy] }).batches[0]!.records[0]!.after
+  assert(JSON.stringify(preview.after) === JSON.stringify(updated) && updated.rMultiple === 0.304 &&
+    updated.stopLoss === trade.stopLoss && updated.session === trade.session, '补齐结果与预览一致')
+  assert(reconcileBrokerWeek([evidence], [updated], scope, amount)[0]?.state === 'same', '重复对账无新增或变更')
+  assert(reconcileBrokerWeek([evidence], [updated], scope, 100)[0]?.state === 'changed', '仅 R 口径变化也需要提示')
+  const manual = { ...updated, stopLoss: 1.081, stopLossPips: 20, session: 'London',
+    openingRisk: { confirmedAt: base.openedAt, amountUsd: 100 } }
+  const checked = applyBrokerResult(manual, evidence, 6, amount)
+  assert(checked.rMultiple === 0.152 && checked.session === 'London' && checked.stopLossPips === 20 &&
+    checked.stopLoss === 1.081 && checked.initialStopLoss === 1.088, '保留单笔风险、移动止损、手动距离和时段')
+}
+
+export function testBrokerDoesNotInferStopsFromClosingFills() {
+  const [evidence] = readBrokerReport(makeBrokerReportCsv(combinedRows.map(row => ({ ...row, '止损价': '' })))).results
+  assert(evidence, '可以还原开平仓')
+  const trade = applyBrokerResult(base, evidence, 6, 50)
+  assert(trade.stopLoss == null && trade.initialStopLoss == null && trade.stopLossPips == null,
+    '即使平仓原因是止损也不能用成交价猜测初始止损')
 }
